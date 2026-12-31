@@ -302,10 +302,10 @@ static void test_unavailable_json_and_text(void)
 	assert(strstr(json, "\"probe_cpu\": null") != NULL);
 	assert(strstr(json, "\"cycles\": false") != NULL);
 	assert(strstr(json, "\"cycles_errno\": 13") != NULL);
-	assert(strstr(json, "\"cycles_error\": \"") != NULL);
+	assert(strstr(json, "\"cycles_error\": \"Permission denied\",\n") != NULL);
 	assert(strstr(json, "\"requested_open\": false") != NULL);
 	assert(strstr(json, "\"requested_errno\": 22") != NULL);
-	assert(strstr(json, "\"requested_error\": \"") != NULL);
+	assert(strstr(json, "\"requested_error\": \"Invalid argument\",\n") != NULL);
 	assert(strstr(json, "\"policy\": \"none\"") != NULL);
 	assert(strstr(json, "\"sensor_count\": 0") != NULL);
 	assert(strstr(json, "\"cpu_temp_mapping\": false") != NULL);

@@ -923,7 +923,7 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 			report->pmu_cycles_errno);
 		fputs("    \"cycles_error\": ", out);
 		print_json_string(out, strerror(report->pmu_cycles_errno));
-		fputc('\n', out);
+		fputs(",\n", out);
 	} else {
 		fputs("    \"cycles_errno\": null,\n", out);
 		fputs("    \"cycles_error\": null,\n", out);
@@ -947,7 +947,7 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 			fputs("    \"requested_error\": ", out);
 			print_json_string(out,
 					  strerror(report->pmu_requested_errno));
-			fputc('\n', out);
+			fputs(",\n", out);
 		} else {
 			fputs("    \"requested_errno\": null,\n", out);
 			fputs("    \"requested_error\": null,\n", out);
