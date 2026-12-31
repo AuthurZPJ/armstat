@@ -300,24 +300,6 @@ int resolve_pmu_event(const char *event, int *type,
 	return 0;
 }
 
-static int pmu_event_list_has_empty_token(const char *events)
-{
-	int need_value = 1;
-
-	for (const char *p = events; p && *p; p++) {
-		if (*p == ',') {
-			if (need_value)
-				return 1;
-			need_value = 1;
-			continue;
-		}
-		if (*p != ' ' && *p != '\t')
-			need_value = 0;
-	}
-
-	return need_value;
-}
-
 static void clear_pmu_metadata(void)
 {
 	for (int i = 0; i < pmu_event_count; i++) {
@@ -325,11 +307,8 @@ static void clear_pmu_metadata(void)
 			free((void *)pmu_events[i].name);
 			pmu_events[i].name = NULL;
 		}
-		pmu_events[i].fd = -1;
 		pmu_events[i].type = 0;
 		pmu_events[i].config = 0;
-		pmu_events[i].value = 0;
-		pmu_events[i].prev_value = 0;
 	}
 
 	pmu_event_count = 0;
@@ -343,7 +322,7 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 	char *saveptr = NULL;
 	int idx = 0;
 
-	if (!events || !*events || pmu_event_list_has_empty_token(events)) {
+	if (!events || !*events || list_has_empty_token(events, 1)) {
 		fprintf(stderr, "Error: PMU event list must not be empty\n");
 		return -1;
 	}
@@ -394,11 +373,8 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 			pmu_events[idx].name = strdup(event);
 			if (!pmu_events[idx].name)
 				goto fail;
-			pmu_events[idx].fd = -1;
 			pmu_events[idx].type = type;
 			pmu_events[idx].config = config;
-			pmu_events[idx].value = 0;
-			pmu_events[idx].prev_value = 0;
 			pmu_event_count = idx + 1;
 		}
 
@@ -568,11 +544,6 @@ int probe_pmu_event_detailed(const char *event_name, int *cpu_id_out,
 	close(fd);
 	errno = 0;
 	return 0;
-}
-
-int probe_pmu_event(const char *event_name)
-{
-	return probe_pmu_event_detailed(event_name, NULL, NULL);
 }
 
 int probe_pmu_events(const char *events, int *cpu_id_out, int *err_out,

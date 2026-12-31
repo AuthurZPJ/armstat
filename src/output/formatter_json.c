@@ -17,45 +17,6 @@ static const char *json_layout(int compact, const char *pretty)
 	return compact ? "" : pretty;
 }
 
-static void print_json_escaped_string(const char *value)
-{
-	const unsigned char *p = (const unsigned char *)(value ? value : "");
-
-	putchar('"');
-	for (; *p; p++) {
-		switch (*p) {
-		case '\\':
-			fputs("\\\\", stdout);
-			break;
-		case '"':
-			fputs("\\\"", stdout);
-			break;
-		case '\b':
-			fputs("\\b", stdout);
-			break;
-		case '\f':
-			fputs("\\f", stdout);
-			break;
-		case '\n':
-			fputs("\\n", stdout);
-			break;
-		case '\r':
-			fputs("\\r", stdout);
-			break;
-		case '\t':
-			fputs("\\t", stdout);
-			break;
-		default:
-			if (*p < 0x20)
-				printf("\\u%04x", *p);
-			else
-				putchar(*p);
-			break;
-		}
-	}
-	putchar('"');
-}
-
 static void print_json_field_value(const struct field_desc *field,
 				   const struct interval_record *rec,
 				   int row_idx)
@@ -70,9 +31,6 @@ static void print_json_field_value(const struct field_desc *field,
 			printf("%.*f", field->decimals, value);
 		break;
 	}
-	case FIELD_TYPE_LLONG:
-		printf("%lld", field->getter.get_llong(rec, row_idx));
-		break;
 	case FIELD_TYPE_INT:
 		printf("%d", field->getter.get_int(rec, row_idx));
 		break;
@@ -82,7 +40,7 @@ static void print_json_field_value(const struct field_desc *field,
 		if (!value)
 			printf("null");
 		else
-			print_json_escaped_string(value);
+			machine_write_json_string(stdout, value);
 		break;
 	}
 	case FIELD_TYPE_BOOL: {
@@ -102,7 +60,7 @@ static void print_json_inline_field(const struct field_desc *field,
 				    int row_idx)
 {
 	printf(", ");
-	print_json_escaped_string(field->json_label);
+	machine_write_json_string(stdout, field->json_label);
 	printf(": ");
 	print_json_field_value(field, rec, row_idx);
 }
@@ -114,7 +72,7 @@ static void print_json_multiline_field(const struct field_desc *field,
 	if (*needs_comma)
 		printf(",%s", json_layout(compact, "\n"));
 	fputs(json_layout(compact, "      "), stdout);
-	print_json_escaped_string(field->json_label);
+	machine_write_json_string(stdout, field->json_label);
 	printf(": ");
 	print_json_field_value(field, rec, row_idx);
 	*needs_comma = 1;
@@ -135,7 +93,7 @@ static void print_pmu_json_summary_object(const struct interval_record *rec,
 		const char *name = get_pmu_event_name(i);
 
 		fputs(json_layout(compact, "        "), stdout);
-		print_json_escaped_string(name ? name : "event");
+		machine_write_json_string(stdout, name ? name : "event");
 		printf(": %llu%s%s", rec->summary.pmu[i],
 		       i < pmu_count - 1 ? "," : "",
 		       json_layout(compact, "\n"));
@@ -159,7 +117,7 @@ static void print_pmu_json_cpu_object(const struct interval_record *rec,
 		const char *name = get_pmu_event_name(i);
 
 		printf("%s", i ? ", " : "");
-		print_json_escaped_string(name ? name : "event");
+		machine_write_json_string(stdout, name ? name : "event");
 		printf(": %llu", rec->cpu_rows[row_idx].pmu[i]);
 	}
 	printf("}");
@@ -269,7 +227,7 @@ static void serialize_json_sample(const struct interval_record *rec, int compact
 	       machine_record_timestamp_ns(rec), json_layout(compact, "\n"));
 	machine_format_timestamp_iso(rec, timestamp_iso, sizeof(timestamp_iso));
 	printf("%s\"timestamp_iso\": ", json_layout(compact, "    "));
-	print_json_escaped_string(timestamp_iso);
+	machine_write_json_string(stdout, timestamp_iso);
 	printf("%s%s", emit_package || emit_cpu || emit_summary ? "," : "",
 	       json_layout(compact, "\n"));
 

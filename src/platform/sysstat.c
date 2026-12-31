@@ -311,7 +311,9 @@ static void refresh_proc_stat(void)
 	proc_stat_valid = 1;
 }
 
-int read_ctx_switches(unsigned long long *count)
+static int read_proc_stat_counter(unsigned long long *count,
+				  const unsigned long long *value,
+				  const int *valid)
 {
 	if (!count)
 		return -1;
@@ -319,38 +321,26 @@ int read_ctx_switches(unsigned long long *count)
 	/* Only refresh if not yet cached this interval (single read for all fields) */
 	if (!proc_stat_valid)
 		refresh_proc_stat();
-	if (!proc_stat_valid || !cached_ctxt_valid)
+	if (!proc_stat_valid || !*valid)
 		return -1;
-	*count = cached_ctxt;
+	*count = *value;
 	return 0;
+}
+
+int read_ctx_switches(unsigned long long *count)
+{
+	return read_proc_stat_counter(count, &cached_ctxt, &cached_ctxt_valid);
 }
 
 int read_interrupts(unsigned long long *count)
 {
-	if (!count)
-		return -1;
-
-	/* Only refresh if not yet cached this interval (single read for all fields) */
-	if (!proc_stat_valid)
-		refresh_proc_stat();
-	if (!proc_stat_valid || !cached_intr_valid)
-		return -1;
-	*count = cached_intr;
-	return 0;
+	return read_proc_stat_counter(count, &cached_intr, &cached_intr_valid);
 }
 
 int read_soft_interrupts(unsigned long long *count)
 {
-	if (!count)
-		return -1;
-
-	/* Only refresh if not yet cached this interval (single read for all fields) */
-	if (!proc_stat_valid)
-		refresh_proc_stat();
-	if (!proc_stat_valid || !cached_softirq_valid)
-		return -1;
-	*count = cached_softirq;
-	return 0;
+	return read_proc_stat_counter(count, &cached_softirq,
+				      &cached_softirq_valid);
 }
 
 int read_all_proc_stat_cpu_idle_checked(unsigned long long *idles,

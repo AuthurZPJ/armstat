@@ -20,7 +20,6 @@
 #define ARRAY_SIZE(arr) ((int)(sizeof(arr) / sizeof((arr)[0])))
 
 static enum busy_source_mode global_busy_source_mode = BUSY_SOURCE_AUTO;
-static unsigned char nohz_full_cpus[MAX_CPUS];
 static int nohz_full_valid;
 static int nohz_full_count;
 
@@ -29,8 +28,9 @@ static void refresh_nohz_full_mask(void)
 	FILE *fp;
 	char *line = NULL;
 	size_t line_size = 0;
+	unsigned char nohz_full_mask[MAX_CPUS];
 
-	memset(nohz_full_cpus, 0, sizeof(nohz_full_cpus));
+	memset(nohz_full_mask, 0, sizeof(nohz_full_mask));
 	nohz_full_count = 0;
 
 	fp = fopen("/sys/devices/system/cpu/nohz_full", "r");
@@ -44,8 +44,8 @@ static void refresh_nohz_full_mask(void)
 
 		if (nl)
 			*nl = '\0';
-		if (parse_cpu_list_mask(line, nohz_full_cpus,
-					ARRAY_SIZE(nohz_full_cpus),
+		if (parse_cpu_list_mask(line, nohz_full_mask,
+					ARRAY_SIZE(nohz_full_mask),
 					&nohz_full_count) < 0)
 			nohz_full_count = 0;
 	}
@@ -116,15 +116,6 @@ const char *get_busy_source_effective_name(void)
 int busy_source_uses_schedstat_cpu(int cpu_id)
 {
 	return should_use_schedstat(cpu_id);
-}
-
-int cpu_is_nohz_full(int cpu_id)
-{
-	if (cpu_id < 0 || cpu_id >= MAX_CPUS)
-		return 0;
-	if (!nohz_full_valid)
-		refresh_nohz_full_mask();
-	return nohz_full_cpus[cpu_id] ? 1 : 0;
 }
 
 int get_nohz_full_cpu_count(void)

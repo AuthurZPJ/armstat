@@ -36,21 +36,29 @@ from armstat_loader import (  # noqa: E402
     resolve_field_name,
 )
 from plot_utils import (  # noqa: E402
+    add_label_and_recovery_arguments,
+    add_metric_output_arguments,
+    add_preset_argument,
     align_comparison_x_axes,
     comparison_label_component,
-    configure_time_axis,
-    downsample_series,
+    create_plot_axes,
     field_axis_label,
     field_list_label,
+    finish_plot,
     is_finite_number,
     is_number,
-    finalize_figure_layout,
     load_plotting_modules,
+    new_plot_axes,
+    plot_series_line,
     require_comparable_x_axes,
+    require_plot_field,
+    resolve_common_preset as resolve_common_preset_shared,
     resolve_input_labels,
+    resolve_output_path,
     save_figure,
     smooth_series,
     to_float,
+    validate_common_plot_options,
 )
 
 PRESET_NAMES = ("freq", "temp", "idle", "busy", "iowait", "ipc")
@@ -82,22 +90,9 @@ def resolve_common_preset(
     preset: str,
 ) -> Tuple[str, Optional[str], str]:
     """Require a CPU preset to resolve to identical fields on every input."""
-    if len(series_list) != len(sources):
-        raise ValueError("sources must match series_list.")
-    resolved = [
-        resolve_preset(series, preset, source=source)
-        for series, source in zip(series_list, sources)
-    ]
-    first_left, first_right, title = resolved[0]
-    for source, (left, right, _title) in zip(sources[1:], resolved[1:]):
-        if (left, right) != (first_left, first_right):
-            raise SystemExit(
-                f"The '{preset}' preset resolves to different fields across "
-                f"inputs: {sources[0]} -> left {first_left}, right {first_right}; "
-                f"{source} -> left {left}, right {right}. Use matching exports or "
-                "explicit --y/--y2 fields."
-            )
-    return first_left, first_right, title
+    return resolve_common_preset_shared(
+        series_list, sources, preset, resolve_preset
+    )
 
 
 def parse_cpu_list(expr: Optional[str]) -> Optional[List[int]]:
@@ -324,27 +319,20 @@ def format_bounded_list(values: Sequence[object], limit: int = 16) -> str:
     return f"{visible},... (+{remaining} more)" if remaining else visible
 
 
-def average_field_value(series: CpuSeriesData, cpu_id: int, field: str) -> float:
-    values = [value for value in extract_series(series.samples, cpu_id, field)
-              if not math.isnan(value)]
+def _finite_values(values: Sequence[float]) -> List[float]:
+    return [value for value in values if not math.isnan(value)]
+
+
+def _rank_values(values: Sequence[float], rank_by: str) -> float:
     if not values:
         return float("-inf")
-    return sum(values) / len(values)
-
-
-def max_field_value(series: CpuSeriesData, cpu_id: int, field: str) -> float:
-    values = [value for value in extract_series(series.samples, cpu_id, field)
-              if not math.isnan(value)]
-    if not values:
-        return float("-inf")
-    return max(values)
-
-
-def last_field_value(series: CpuSeriesData, cpu_id: int, field: str) -> float:
-    for value in reversed(extract_series(series.samples, cpu_id, field)):
-        if not math.isnan(value):
-            return value
-    return float("-inf")
+    if rank_by == "avg":
+        return sum(values) / len(values)
+    if rank_by == "max":
+        return max(values)
+    if rank_by == "last":
+        return values[-1]
+    raise SystemExit(f"Unsupported ranking mode '{rank_by}'.")
 
 
 def apply_top_selection(series: CpuSeriesData,
@@ -359,16 +347,15 @@ def apply_top_selection(series: CpuSeriesData,
     if top_n >= len(cpu_ids):
         return list(cpu_ids)
 
-    rankers = {
-        "avg": average_field_value,
-        "max": max_field_value,
-        "last": last_field_value,
-    }
-    rank_fn = rankers[rank_by]
-
     ranked = sorted(
         cpu_ids,
-        key=lambda cpu_id: (rank_fn(series, cpu_id, field), -cpu_id),
+        key=lambda cpu_id: (
+            _rank_values(
+                _finite_values(extract_series(series.samples, cpu_id, field)),
+                rank_by,
+            ),
+            -cpu_id,
+        ),
         reverse=True,
     )
     selected = ranked[:top_n]
@@ -406,18 +393,9 @@ def aggregate_group_value(series: CpuSeriesData,
                           field: str,
                           rank_by: str,
                           aggregate_mode: str) -> float:
-    values = [value for value in aggregate_group_series(
-        series.samples, cpu_ids, field, aggregate_mode)
-              if not math.isnan(value)]
-    if not values:
-        return float("-inf")
-    if rank_by == "avg":
-        return sum(values) / len(values)
-    if rank_by == "max":
-        return max(values)
-    if rank_by == "last":
-        return values[-1]
-    raise SystemExit(f"Unsupported ranking mode '{rank_by}'.")
+    values = _finite_values(aggregate_group_series(
+        series.samples, cpu_ids, field, aggregate_mode))
+    return _rank_values(values, rank_by)
 
 
 def apply_top_group_selection(series: CpuSeriesData,
@@ -573,31 +551,18 @@ def plot_cpu_series(series: CpuSeriesData,
                     smooth_window: int,
                     *,
                     input_label: Optional[str] = None) -> None:
-    plt, mdates = load_plotting_modules()
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax1.set_xlabel(series.x_label)
-    ax1.grid(True, linestyle="--", alpha=0.35)
-
+    plt, mdates, fig, ax1 = new_plot_axes(series.x_label)
     color_map = plt.get_cmap("tab20")
-    handles = []
-    labels = []
+    handles, labels = [], []
 
     for index, cpu_id in enumerate(cpu_ids):
-        color = color_map(index % 20)
-        values = smooth_series(extract_series(series.samples, cpu_id, left_field),
-                               smooth_window)
-        plot_x, plot_y = downsample_series(series.x_values, values)
-        label = cpu_series_label(input_label, cpu_id, left_field)
-        line = ax1.plot(
-            plot_x,
-            plot_y,
+        plot_series_line(
+            ax1, handles, labels, series.x_values,
+            extract_series(series.samples, cpu_id, left_field), smooth_window,
+            label=cpu_series_label(input_label, cpu_id, left_field),
+            color=color_map(index % 20),
             linewidth=1.8,
-            color=color,
-            label=label,
-        )[0]
-        handles.append(line)
-        labels.append(label)
+        )
 
     ax1.set_ylabel(field_axis_label([left_field]))
 
@@ -606,30 +571,18 @@ def plot_cpu_series(series: CpuSeriesData,
         for index, cpu_id in enumerate(cpu_ids):
             if not entity_has_field_data(series, [cpu_id], right_field):
                 continue
-            color = color_map(index % 20)
-            values = smooth_series(extract_series(series.samples, cpu_id, right_field),
-                                   smooth_window)
-            plot_x, plot_y = downsample_series(series.x_values, values)
-            label = cpu_series_label(input_label, cpu_id, right_field)
-            line = ax2.plot(
-                plot_x,
-                plot_y,
-                linewidth=1.6,
-                linestyle="--",
-                color=color,
-                label=label,
-            )[0]
-            handles.append(line)
-            labels.append(label)
+            plot_series_line(
+                ax2, handles, labels, series.x_values,
+                extract_series(series.samples, cpu_id, right_field),
+                smooth_window,
+                label=cpu_series_label(input_label, cpu_id, right_field),
+                color=color_map(index % 20),
+                linewidth=1.6, linestyle="--",
+            )
         ax2.set_ylabel(field_axis_label([right_field]))
 
-    configure_time_axis(ax1, series.x_values, mdates)
-
-    finalize_figure_layout(fig, handles, labels, title or "armstat CPUs")
-    try:
-        save_figure(fig, output_path)
-    finally:
-        plt.close(fig)
+    finish_plot(fig, plt, mdates, ax1, series.x_values, handles, labels,
+                title or "armstat CPUs", output_path, save_figure)
 
 
 def plot_cpu_comparison(
@@ -648,13 +601,9 @@ def plot_cpu_comparison(
         raise ValueError("labels must match series_list.")
     plt, mdates = load_plotting_modules()
     aligned_x, x_label = align_comparison_x_axes(series_list, sources)
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax1.set_xlabel(x_label)
-    ax1.grid(True, linestyle="--", alpha=0.35)
+    fig, ax1 = create_plot_axes(plt, x_label)
     color_map = plt.get_cmap("tab20")
-    handles = []
-    legend_labels = []
+    handles, legend_labels = [], []
     input_count = len(series_list)
 
     for cpu_index, cpu_id in enumerate(cpu_ids):
@@ -663,26 +612,16 @@ def plot_cpu_comparison(
         ):
             if not entity_has_field_data(series, [cpu_id], left_field):
                 continue
-            color = color_map(
-                (cpu_index * input_count + input_index) % 20
-            )
-            values = smooth_series(
+            plot_series_line(
+                ax1, handles, legend_labels, aligned_x[input_index],
                 extract_series(series.samples, cpu_id, left_field),
                 smooth_window,
-            )
-            plot_x, plot_y = downsample_series(
-                aligned_x[input_index], values
-            )
-            label = cpu_series_label(input_label, cpu_id, left_field)
-            line = ax1.plot(
-                plot_x,
-                plot_y,
+                label=cpu_series_label(input_label, cpu_id, left_field),
+                color=color_map(
+                    (cpu_index * input_count + input_index) % 20
+                ),
                 linewidth=1.8,
-                color=color,
-                label=label,
-            )[0]
-            handles.append(line)
-            legend_labels.append(label)
+            )
 
     ax1.set_ylabel(field_axis_label([left_field]))
 
@@ -694,40 +633,21 @@ def plot_cpu_comparison(
             ):
                 if not entity_has_field_data(series, [cpu_id], right_field):
                     continue
-                color = color_map(
-                    (cpu_index * input_count + input_index) % 20
-                )
-                values = smooth_series(
+                plot_series_line(
+                    ax2, handles, legend_labels, aligned_x[input_index],
                     extract_series(series.samples, cpu_id, right_field),
                     smooth_window,
+                    label=cpu_series_label(input_label, cpu_id, right_field),
+                    color=color_map(
+                        (cpu_index * input_count + input_index) % 20
+                    ),
+                    linewidth=1.6, linestyle="--",
                 )
-                plot_x, plot_y = downsample_series(
-                    aligned_x[input_index], values
-                )
-                label = cpu_series_label(input_label, cpu_id, right_field)
-                line = ax2.plot(
-                    plot_x,
-                    plot_y,
-                    linewidth=1.6,
-                    linestyle="--",
-                    color=color,
-                    label=label,
-                )[0]
-                handles.append(line)
-                legend_labels.append(label)
         ax2.set_ylabel(field_axis_label([right_field]))
 
-    configure_time_axis(ax1, aligned_x[0], mdates)
-    finalize_figure_layout(
-        fig,
-        handles,
-        legend_labels,
-        title or "armstat CPUs (comparison)",
-    )
-    try:
-        save_figure(fig, output_path)
-    finally:
-        plt.close(fig)
+    finish_plot(fig, plt, mdates, ax1, aligned_x[0], handles,
+                legend_labels, title or "armstat CPUs (comparison)",
+                output_path, save_figure)
 
 
 def plot_group_series(series: CpuSeriesData,
@@ -741,37 +661,23 @@ def plot_group_series(series: CpuSeriesData,
                       aggregate_mode: str,
                       *,
                       input_label: Optional[str] = None) -> None:
-    plt, mdates = load_plotting_modules()
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax1.set_xlabel(series.x_label)
-    ax1.grid(True, linestyle="--", alpha=0.35)
-
+    plt, mdates, fig, ax1 = new_plot_axes(series.x_label)
     color_map = plt.get_cmap("tab20")
-    handles = []
-    labels = []
+    handles, labels = [], []
 
     ordered_group_values = sort_entity_keys(groups.keys())
     for index, group_value in enumerate(ordered_group_values):
-        color = color_map(index % 20)
-        values = smooth_series(
+        plot_series_line(
+            ax1, handles, labels, series.x_values,
             aggregate_group_series(
                 series.samples, groups[group_value], left_field, aggregate_mode),
             smooth_window,
-        )
-        label = group_series_label(
-            input_label, group_label, group_value, left_field
-        )
-        plot_x, plot_y = downsample_series(series.x_values, values)
-        line = ax1.plot(
-            plot_x,
-            plot_y,
+            label=group_series_label(
+                input_label, group_label, group_value, left_field
+            ),
+            color=color_map(index % 20),
             linewidth=1.8,
-            color=color,
-            label=label,
-        )[0]
-        handles.append(line)
-        labels.append(label)
+        )
 
     ax1.set_ylabel(field_axis_label([left_field]))
 
@@ -782,40 +688,22 @@ def plot_group_series(series: CpuSeriesData,
                 series, groups[group_value], right_field
             ):
                 continue
-            color = color_map(index % 20)
-            values = smooth_series(
+            plot_series_line(
+                ax2, handles, labels, series.x_values,
                 aggregate_group_series(
                     series.samples, groups[group_value], right_field, aggregate_mode),
                 smooth_window,
+                label=group_series_label(
+                    input_label, group_label, group_value, right_field
+                ),
+                color=color_map(index % 20),
+                linewidth=1.6, linestyle="--",
             )
-            label = group_series_label(
-                input_label, group_label, group_value, right_field
-            )
-            plot_x, plot_y = downsample_series(series.x_values, values)
-            line = ax2.plot(
-                plot_x,
-                plot_y,
-                linewidth=1.6,
-                linestyle="--",
-                color=color,
-                label=label,
-            )[0]
-            handles.append(line)
-            labels.append(label)
         ax2.set_ylabel(field_axis_label([right_field]))
 
-    configure_time_axis(ax1, series.x_values, mdates)
-
-    finalize_figure_layout(
-        fig,
-        handles,
-        labels,
-        title or f"armstat CPUs grouped by {group_label}",
-    )
-    try:
-        save_figure(fig, output_path)
-    finally:
-        plt.close(fig)
+    finish_plot(fig, plt, mdates, ax1, series.x_values, handles, labels,
+                title or f"armstat CPUs grouped by {group_label}",
+                output_path, save_figure)
 
 
 def parse_args() -> argparse.Namespace:
@@ -833,26 +721,10 @@ def parse_args() -> argparse.Namespace:
             "inputs to overlay and compare the same CPUs."
         ),
     )
-    parser.add_argument(
-        "--label",
-        action="append",
-        metavar="LABEL",
-        help=(
-            "Legend label for an input; repeat once per input. Defaults to the "
-            "input file stem; duplicate labels are numbered automatically."
-        ),
-    )
-    parser.add_argument(
-        "--recover-tail", action="store_true",
-        help="Discard one truncated final NDJSON record without a newline; report it on stderr",
-    )
-    parser.add_argument(
-        "--preset",
-        choices=PRESET_NAMES,
-        help=(
-            "Convenience preset: freq, temp, idle, busy, iowait, or ipc. "
-            "Do not combine with --y/--y2."
-        ),
+    add_label_and_recovery_arguments(parser)
+    add_preset_argument(
+        parser, PRESET_NAMES,
+        "freq, temp, idle, busy, iowait, or ipc",
     )
     parser.add_argument(
         "--cpu-filter",
@@ -899,48 +771,7 @@ def parse_args() -> argparse.Namespace:
             "'last' uses the last visible sample. Default: avg."
         ),
     )
-    parser.add_argument("--y", help="Primary CPU field to plot")
-    parser.add_argument("--y2", help="Optional secondary CPU field for a right-side axis")
-    parser.add_argument("-o", "--output", help="Output image path")
-    parser.add_argument("--output-dir", help="Directory for auto-generated output files")
-    parser.add_argument(
-        "--format",
-        choices=("png", "svg", "pdf"),
-        default="png",
-        help="Output image format used for auto-generated files or suffix-less -o paths",
-    )
-    parser.add_argument("--title", help="Custom plot title")
-    parser.add_argument(
-        "--sample-range",
-        help="One-based sample range START:END to plot, for example 10:100",
-    )
-    parser.add_argument(
-        "--start-time",
-        metavar="TIME",
-        help=(
-            "Closed window start as ISO 8601 (with offset or naive local time) "
-            "or Unix seconds, for example 2026-03-28T10:40:00+08:00"
-        ),
-    )
-    parser.add_argument(
-        "--end-time",
-        metavar="TIME",
-        help=(
-            "Closed window end as ISO 8601 (with offset or naive local time) "
-            "or Unix seconds"
-        ),
-    )
-    parser.add_argument(
-        "--smooth",
-        type=int,
-        default=1,
-        help="Rolling-average window in samples. Default: 1 (disabled).",
-    )
-    parser.add_argument(
-        "--list-fields",
-        action="store_true",
-        help="List numeric CPU fields available in the single input and exit",
-    )
+    add_metric_output_arguments(parser, "CPU")
     parser.add_argument(
         "--list-cpus",
         action="store_true",
@@ -1008,12 +839,7 @@ def main() -> int:
         list_cpus(series)
         return 0
 
-    if args.preset and (args.y or args.y2):
-        raise SystemExit("Do not combine --preset with --y/--y2.")
-    if args.output and args.output_dir:
-        raise SystemExit("Do not combine -o/--output with --output-dir.")
-    if args.smooth <= 0:
-        raise SystemExit("--smooth must be a positive integer.")
+    validate_common_plot_options(args)
     if args.group_by is None and args.aggregate != "avg":
         raise SystemExit("--aggregate is only meaningful together with --group-by.")
 
@@ -1028,11 +854,7 @@ def main() -> int:
             )
             default_title = f"{default_title} (comparison)"
         else:
-            if not args.y:
-                raise SystemExit(
-                    "Specify at least one field with --y, use --preset, "
-                    "or use --list-fields first."
-                )
+            require_plot_field(args)
             left_field = resolve_common_field(
                 args.y, series_list, input_paths
             )
@@ -1104,22 +926,13 @@ def main() -> int:
                 file=sys.stderr,
             )
 
-        if args.output:
-            output_path = Path(args.output)
-            if output_path.suffix == "":
-                output_path = output_path.with_suffix(f".{args.format}")
-        else:
-            output_dir = Path(args.output_dir) if args.output_dir else None
-            output_path = build_comparison_output_path(
-                input_paths,
-                labels,
-                cpu_ids,
-                left_field,
-                right_field,
-                args.preset,
-                output_dir,
-                args.format,
-            )
+        output_path = resolve_output_path(
+            args,
+            lambda output_dir: build_comparison_output_path(
+                input_paths, labels, cpu_ids, left_field, right_field,
+                args.preset, output_dir, args.format,
+            ),
+        )
 
         plot_cpu_comparison(
             series_list,
@@ -1141,11 +954,7 @@ def main() -> int:
     if args.preset:
         left_field, right_field, default_title = resolve_preset(series, args.preset)
     else:
-        if not args.y:
-            raise SystemExit(
-                "Specify at least one field with --y, use --preset, "
-                "or use --list-fields first."
-            )
+        require_plot_field(args)
         left_field = resolve_field_name(args.y, series.numeric_fields)
         right_field = resolve_field_name(args.y2, series.numeric_fields) if args.y2 else None
         default_title = None
@@ -1239,24 +1048,15 @@ def main() -> int:
                 file=sys.stderr,
             )
 
-    if args.output:
-        output_path = Path(args.output)
-        if output_path.suffix == "":
-            output_path = output_path.with_suffix(f".{args.format}")
-    else:
-        output_dir = Path(args.output_dir) if args.output_dir else None
-        output_path = build_output_path(
+    output_path = resolve_output_path(
+        args,
+        lambda output_dir: build_output_path(
             input_path,
             sort_entity_keys(groups.keys()) if group_label is not None else cpu_ids,
-            left_field,
-            right_field,
-            args.preset,
-            args.top,
-            args.group_by,
-            output_dir,
-            args.format,
-        )
-
+            left_field, right_field, args.preset, args.top, args.group_by,
+            output_dir, args.format,
+        ),
+    )
 
     if group_label is None:
         plot_cpu_series(

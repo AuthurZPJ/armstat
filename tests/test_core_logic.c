@@ -49,6 +49,14 @@ static void seed_two_cpus_sparse_packages(void)
 	cpu_inventory_seed(cpus, 2);
 }
 
+static void init_single_cpu_snapshot(struct sys_snapshot *snap)
+{
+	memset(snap, 0, sizeof(*snap));
+	snap->cpu_count = 1;
+	snap->effective_cpu_count = 1;
+	snap->interval_delta_us = 1000000ULL;
+}
+
 static void replace_test_file_contents(int fd, const char *text)
 {
 	size_t len = strlen(text);
@@ -200,6 +208,58 @@ static double jiffies_percent(unsigned long long jiffies,
 	return (double)delta_jiffies_us * 100.0 / (double)delta_us;
 }
 
+static void assert_procstat_ratio(int schedstat,
+				  unsigned long long baseline_idle,
+				  unsigned long long idle_delta,
+				  unsigned long long iowait_delta,
+				  int check_iowait)
+{
+	struct sys_snapshot snap;
+	struct interval_stats stats;
+	unsigned long long idle_jiffies = baseline_idle;
+	unsigned long long iowait_jiffies = 0;
+	unsigned long long runtime_ns = 0;
+	unsigned char runtime_valid = 1;
+
+	seed_one_cpu();
+	set_busy_source_mode(schedstat ? BUSY_SOURCE_SCHEDSTAT :
+			     BUSY_SOURCE_PROCSTAT);
+	init_aggregator();
+	init_single_cpu_snapshot(&snap);
+	snap.authoritative_idle_jiffies = &idle_jiffies;
+	snap.authoritative_iowait_jiffies = &iowait_jiffies;
+	snap.authoritative_runtime_ns = &runtime_ns;
+	if (schedstat)
+		snap.authoritative_runtime_valid = &runtime_valid;
+	calculate_interval_stats(&snap, &stats);
+
+	if (schedstat) {
+		/* Runtime above wall clock must clamp to 100% busy. */
+		runtime_ns = 2000000000ULL;
+		calculate_interval_stats(&snap, &stats);
+		assert(fabs(stats.per_cpu_idle[0] - 0.0) < 0.01);
+		assert(fabs(stats.per_cpu_busy[0] - 100.0) < 0.01);
+	} else {
+		double expected_idle;
+		double expected_iowait;
+
+		idle_jiffies += idle_delta;
+		iowait_jiffies += iowait_delta;
+		calculate_interval_stats(&snap, &stats);
+		expected_idle = jiffies_percent(idle_delta,
+					       snap.interval_delta_us);
+		expected_iowait = jiffies_percent(iowait_delta,
+						 snap.interval_delta_us);
+		assert(fabs(stats.per_cpu_idle[0] - expected_idle) < 0.01);
+		assert(fabs(stats.per_cpu_busy[0] -
+			   (100.0 - expected_idle)) < 0.01);
+		if (check_iowait)
+			assert(fabs(stats.per_cpu_iowait[0] -
+				   expected_iowait) < 0.01);
+	}
+	cleanup_aggregator();
+}
+
 static void test_frequency_sample_handles_max_value(void)
 {
 	struct cpu_freq_info freq;
@@ -230,157 +290,18 @@ static void test_frequency_sample_handles_max_value(void)
  * Aggregator idle% tests
  * ============================================================================ */
 
-static void test_aggregator_idle_100_pct(void)
+static void test_aggregator_ratios(void)
 {
-	struct sys_snapshot snap;
-	struct interval_stats stats;
+	unsigned long long hz = (unsigned long long)get_kernel_hz();
 
-	seed_one_cpu();
-	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
-	init_aggregator();
-
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count          = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us   = 1000000ULL; /* 1 second */
-
-	/* Authoritative idle baseline. */
-	unsigned long long idle_jiffies  = (unsigned long long)get_kernel_hz();
-	unsigned long long iowait_jiffies = 0;
-	unsigned long long runtime_ns    = 0;
-
-	snap.authoritative_idle_jiffies  = &idle_jiffies;
-	snap.authoritative_iowait_jiffies = &iowait_jiffies;
-	snap.authoritative_runtime_ns    = &runtime_ns;
-
-	/* First call sets baseline, second calculates delta */
-	calculate_interval_stats(&snap, &stats);
-
-	idle_jiffies += (unsigned long long)get_kernel_hz();
-	calculate_interval_stats(&snap, &stats);
-
-	/* 1s idle out of 1s interval = 100% idle */
-	assert(fabs(stats.per_cpu_idle[0] - 100.0) < 0.01);
-	assert(fabs(stats.per_cpu_busy[0] - 0.0)   < 0.01);
-
-	cleanup_aggregator();
-}
-
-static void test_aggregator_busy_50_pct(void)
-{
-	struct sys_snapshot snap;
-	struct interval_stats stats;
-
-	seed_one_cpu();
-	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
-	init_aggregator();
-
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count          = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us   = 1000000ULL;
-
-	unsigned long long idle_jiffies   = (unsigned long long)get_kernel_hz();
-	unsigned long long iowait_jiffies = 0;
-	unsigned long long runtime_ns     = 0;
-	unsigned long long idle_delta;
-	double expected_idle;
-
-	snap.authoritative_idle_jiffies   = &idle_jiffies;
-	snap.authoritative_iowait_jiffies = &iowait_jiffies;
-	snap.authoritative_runtime_ns     = &runtime_ns;
-
-	calculate_interval_stats(&snap, &stats);
-	idle_delta = (unsigned long long)get_kernel_hz() / 2ULL;
-	idle_jiffies += idle_delta;
-	calculate_interval_stats(&snap, &stats);
-
-	expected_idle = jiffies_percent(idle_delta, snap.interval_delta_us);
-	assert(fabs(stats.per_cpu_idle[0] - expected_idle) < 0.01);
-	assert(fabs(stats.per_cpu_busy[0] - (100.0 - expected_idle)) < 0.01);
-
-	cleanup_aggregator();
-}
-
-static void test_aggregator_iowait_independent(void)
-{
-	struct sys_snapshot snap;
-	struct interval_stats stats;
-
-	seed_one_cpu();
-	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
-	init_aggregator();
-
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count          = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us   = 1000000ULL;
-
-	unsigned long long idle_jiffies   = (unsigned long long)get_kernel_hz();
-	unsigned long long iowait_jiffies = 0;
-	unsigned long long runtime_ns     = 0;
-	unsigned long long idle_delta;
-	unsigned long long iowait_delta;
-	double expected_idle;
-	double expected_iowait;
-
-	snap.authoritative_idle_jiffies   = &idle_jiffies;
-	snap.authoritative_iowait_jiffies = &iowait_jiffies;
-	snap.authoritative_runtime_ns     = &runtime_ns;
-
-	calculate_interval_stats(&snap, &stats);
-
+	/* 1s idle out of 1s interval = 100% idle. */
+	assert_procstat_ratio(0, hz, hz, 0, 0);
+	/* Half an interval idle. */
+	assert_procstat_ratio(0, hz, hz / 2ULL, 0, 0);
 	/* iowait is a subset of idle. */
-	idle_delta = (unsigned long long)get_kernel_hz() / 5ULL;
-	iowait_delta = (unsigned long long)get_kernel_hz() / 10ULL;
-	idle_jiffies += idle_delta;
-	iowait_jiffies += iowait_delta;
-	calculate_interval_stats(&snap, &stats);
-
-	expected_idle = jiffies_percent(idle_delta, snap.interval_delta_us);
-	expected_iowait = jiffies_percent(iowait_delta, snap.interval_delta_us);
-	assert(fabs(stats.per_cpu_idle[0] - expected_idle) < 0.01);
-	assert(fabs(stats.per_cpu_busy[0] - (100.0 - expected_idle)) < 0.01);
-	assert(fabs(stats.per_cpu_iowait[0] - expected_iowait) < 0.01);
-
-	cleanup_aggregator();
-}
-
-static void test_aggregator_schedstat_clamp(void)
-{
-	/* Verify that schedstat runtime > wall clock is clamped */
-	struct sys_snapshot snap;
-	struct interval_stats stats;
-
-	seed_one_cpu();
-	set_busy_source_mode(BUSY_SOURCE_SCHEDSTAT);
-	init_aggregator();
-
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count          = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us   = 1000000ULL; /* 1 second */
-
-	unsigned long long idle_jiffies   = 0;
-	unsigned long long iowait_jiffies = 0;
-	unsigned long long runtime_ns     = 0;
-	unsigned char runtime_valid       = 1;
-
-	snap.authoritative_idle_jiffies   = &idle_jiffies;
-	snap.authoritative_iowait_jiffies = &iowait_jiffies;
-	snap.authoritative_runtime_ns     = &runtime_ns;
-	snap.authoritative_runtime_valid  = &runtime_valid;
-
-	calculate_interval_stats(&snap, &stats);
-
-	/* runtime_ns = 2 seconds (exceeds wall clock) — should be clamped */
-	runtime_ns = 2000000000ULL;
-	calculate_interval_stats(&snap, &stats);
-
-	assert(fabs(stats.per_cpu_idle[0] - 0.0)   < 0.01);
-	assert(fabs(stats.per_cpu_busy[0] - 100.0) < 0.01);
-
-	cleanup_aggregator();
+	assert_procstat_ratio(0, hz, hz / 5ULL, hz / 10ULL, 1);
+	/* schedstat runtime above wall clock clamps to 100% busy. */
+	assert_procstat_ratio(1, 0, 0, 0, 0);
 }
 
 static void test_aggregator_sparse_package_ids(void)
@@ -454,10 +375,7 @@ static void test_procstat_failure_is_unavailable_and_rebaselines(void)
 	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
 	init_aggregator();
 
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000ULL;
+	init_single_cpu_snapshot(&snap);
 	idle_jiffies = (unsigned long long)get_kernel_hz();
 	snap.authoritative_idle_jiffies = &idle_jiffies;
 	snap.authoritative_iowait_jiffies = &iowait_jiffies;
@@ -503,10 +421,7 @@ static void test_procstat_jiffy_conversion_overflow_is_unavailable(void)
 	seed_one_cpu();
 	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
 	init_aggregator();
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000ULL;
+	init_single_cpu_snapshot(&snap);
 	snap.authoritative_idle_jiffies = &idle_jiffies;
 	snap.authoritative_iowait_jiffies = &iowait_jiffies;
 	snap.authoritative_procstat_valid = &procstat_valid;
@@ -741,10 +656,7 @@ static void test_sysstat_failure_is_unavailable_and_rebaselines(void)
 
 	seed_one_cpu();
 	init_aggregator();
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000ULL;
+	init_single_cpu_snapshot(&snap);
 	snap.counters.ctx_switches = 100;
 	snap.counters.interrupts = 200;
 	snap.counters.soft_interrupts = 300;
@@ -792,10 +704,7 @@ static void test_pmu_failure_and_counter_reset_are_unavailable(void)
 
 	seed_one_cpu();
 	init_aggregator();
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000ULL;
+	init_single_cpu_snapshot(&snap);
 	snap.counters.pmu_count = 1;
 	snap.counters.pmu_per_cpu = per_cpu;
 	snap.counters.pmu_per_cpu_valid = per_cpu_valid;
@@ -839,7 +748,7 @@ static void test_pmu_scaling_is_exact_and_overflow_recovers(void)
 {
 	uint64_t totals[2] = {0, 0};
 	uint64_t deltas[2] = {9007199254740993ULL, 7};
-	struct sys_snapshot snap = {0};
+	struct sys_snapshot snap;
 	struct interval_stats stats;
 	uint64_t per_cpu[1][MAX_PMU_EVENTS] = {{0}};
 	unsigned char valid[1] = {1};
@@ -877,9 +786,7 @@ static void test_pmu_scaling_is_exact_and_overflow_recovers(void)
 	/* Verify an epoch reset reaches the aggregator as a gap, then recovers. */
 	seed_one_cpu();
 	init_aggregator();
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000;
+	init_single_cpu_snapshot(&snap);
 	snap.counters.pmu_count = 2;
 	snap.counters.pmu_per_cpu = per_cpu;
 	snap.counters.pmu_per_cpu_valid = valid;
@@ -957,10 +864,7 @@ static void test_ipc_requires_cycles_and_instructions(void)
 	init_aggregator();
 	(void)init_pmu_events("cycles");
 	assert(get_pmu_event_count() == 1);
-	memset(&snap, 0, sizeof(snap));
-	snap.cpu_count = 1;
-	snap.effective_cpu_count = 1;
-	snap.interval_delta_us = 1000000ULL;
+	init_single_cpu_snapshot(&snap);
 	snap.counters.pmu_count = 1;
 	snap.counters.pmu_valid = 1;
 	snap.counters.pmu[0] = 100;
@@ -1145,10 +1049,7 @@ int main(void)
 	test_idle_states_are_independent();
 	test_cpuidle_interval_delta_helpers();
 	test_frequency_sample_handles_max_value();
-	test_aggregator_idle_100_pct();
-	test_aggregator_busy_50_pct();
-	test_aggregator_iowait_independent();
-	test_aggregator_schedstat_clamp();
+	test_aggregator_ratios();
 	test_aggregator_sparse_package_ids();
 	test_package_aggregation_does_not_silently_stop_at_sixteen();
 	test_package_mapping_refreshes_topology_and_output_selection();

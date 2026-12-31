@@ -21,6 +21,7 @@
 #include "cpufreq.h"
 #include "cpuidle.h"
 #include "cpu_inventory.h"
+#include "formatter_machine.h"
 #include "idle_backend.h"
 #include "pmu.h"
 #include "power.h"
@@ -647,52 +648,13 @@ void probe_report_print_text(const struct probe_report *report)
 	printf("  pmu_note: %s\n", report->pmu_note);
 }
 
-static void print_json_string(FILE *out, const char *value)
-{
-	const unsigned char *p = (const unsigned char *)(value ? value : "");
-
-	fputc('"', out);
-	for (; *p; p++) {
-		switch (*p) {
-		case '\\':
-			fputs("\\\\", out);
-			break;
-		case '"':
-			fputs("\\\"", out);
-			break;
-		case '\b':
-			fputs("\\b", out);
-			break;
-		case '\f':
-			fputs("\\f", out);
-			break;
-		case '\n':
-			fputs("\\n", out);
-			break;
-		case '\r':
-			fputs("\\r", out);
-			break;
-		case '\t':
-			fputs("\\t", out);
-			break;
-		default:
-			if (*p < 0x20)
-				fprintf(out, "\\u%04x", *p);
-			else
-				fputc(*p, out);
-			break;
-		}
-	}
-	fputc('"', out);
-}
-
 static void print_json_optional_string(FILE *out, int present,
 				       const char *value)
 {
 	if (!present || !value || !*value)
 		fputs("null", out);
 	else
-		print_json_string(out, value);
+		machine_write_json_string(out, value);
 }
 
 static void print_json_top_prefix(FILE *out, const char *key, int *first)
@@ -734,13 +696,13 @@ static void print_json_idle(FILE *out, const struct probe_report *report)
 {
 	fputs("{\n", out);
 	fputs("    \"backend\": ", out);
-	print_json_string(out, report->idle_backend);
+	machine_write_json_string(out, report->idle_backend);
 	fprintf(out, ",\n    \"states\": %d,\n", report->idle_states);
 	fputs("    \"names\": [", out);
 	for (int i = 0; i < report->idle_state_name_count; i++) {
 		if (i)
 			fputs(", ", out);
-		print_json_string(out, report->idle_state_names[i]);
+		machine_write_json_string(out, report->idle_state_names[i]);
 	}
 	fputs("]\n  }", out);
 }
@@ -749,9 +711,9 @@ static void print_json_busy_source(FILE *out,
 				   const struct probe_report *report)
 {
 	fputs("{\n    \"requested\": ", out);
-	print_json_string(out, report->busy_source_requested);
+	machine_write_json_string(out, report->busy_source_requested);
 	fputs(",\n    \"effective\": ", out);
-	print_json_string(out, report->busy_source_effective);
+	machine_write_json_string(out, report->busy_source_effective);
 	fputs("\n  }", out);
 }
 
@@ -770,7 +732,7 @@ static void print_json_cpufreq(FILE *out, const struct probe_report *report)
 		fprintf(out, "    \"scaling_cur_freq\": %s,\n",
 			report->scaling_cur_freq_available ? "true" : "false");
 		fputs("    \"source\": ", out);
-		print_json_string(out, report->freq_source[0] ?
+		machine_write_json_string(out, report->freq_source[0] ?
 				  report->freq_source : "none");
 		fputc('\n', out);
 	} else {
@@ -803,7 +765,7 @@ static void print_json_uncore(FILE *out, const struct probe_report *report)
 	     i < PROBE_MAX_CANDIDATES; i++) {
 		if (i)
 			fputs(", ", out);
-		print_json_string(out, report->uncore_freq_candidates[i]);
+		machine_write_json_string(out, report->uncore_freq_candidates[i]);
 	}
 	fputs("]\n  }", out);
 }
@@ -828,7 +790,8 @@ static void print_json_package_power(FILE *out,
 	     i < PROBE_MAX_CANDIDATES; i++) {
 		if (i)
 			fputs(", ", out);
-		print_json_string(out, report->package_power_candidates[i]);
+		machine_write_json_string(out,
+					  report->package_power_candidates[i]);
 	}
 	fputs("]\n  }", out);
 }
@@ -838,7 +801,7 @@ static void print_json_temperature(FILE *out,
 {
 	fputs("{\n", out);
 	fputs("    \"policy\": ", out);
-	print_json_string(out, report->temperature_policy);
+	machine_write_json_string(out, report->temperature_policy);
 	fprintf(out, ",\n    \"sensor_count\": %d,\n",
 		report->temp_sensor_count);
 	fprintf(out, "    \"per_core_power\": %s,\n",
@@ -853,11 +816,11 @@ static void print_json_temperature(FILE *out,
 			fputs(", ", out);
 		fputs("{\"slot\": ", out);
 		fprintf(out, "%d, \"label\": ", sensor->slot);
-		print_json_string(out, sensor->label);
+		machine_write_json_string(out, sensor->label);
 		fputs(", \"source\": ", out);
-		print_json_string(out, sensor->source);
+		machine_write_json_string(out, sensor->source);
 		fputs(", \"path\": ", out);
-		print_json_string(out, sensor->path);
+		machine_write_json_string(out, sensor->path);
 		fputs(", \"value_mc\": ", out);
 		if (sensor->has_value)
 			fprintf(out, "%d", sensor->value_mc);
@@ -883,7 +846,7 @@ static void print_json_mem_bw(FILE *out, const struct probe_report *report)
 	     i < PROBE_MAX_CANDIDATES; i++) {
 		if (i)
 			fputs(", ", out);
-		print_json_string(out, report->mem_bw_candidates[i]);
+		machine_write_json_string(out, report->mem_bw_candidates[i]);
 	}
 	fputs("]\n  }", out);
 }
@@ -903,7 +866,8 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 		fprintf(out, "    \"cycles_errno\": %d,\n",
 			report->pmu_cycles_errno);
 		fputs("    \"cycles_error\": ", out);
-		print_json_string(out, strerror(report->pmu_cycles_errno));
+		machine_write_json_string(out,
+					  strerror(report->pmu_cycles_errno));
 		fputs(",\n", out);
 	} else {
 		fputs("    \"cycles_errno\": null,\n", out);
@@ -914,7 +878,8 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 		for (int i = 0; i < report->pmu_requested_event_count; i++) {
 			if (i)
 				fputs(", ", out);
-			print_json_string(out, report->pmu_requested_events[i]);
+			machine_write_json_string(out,
+						  report->pmu_requested_events[i]);
 		}
 		fputs("],\n", out);
 		if (report->pmu_requested_open >= 0)
@@ -926,7 +891,7 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 			fprintf(out, "    \"requested_errno\": %d,\n",
 				report->pmu_requested_errno);
 			fputs("    \"requested_error\": ", out);
-			print_json_string(out,
+			machine_write_json_string(out,
 					  strerror(report->pmu_requested_errno));
 			fputs(",\n", out);
 		} else {
@@ -940,7 +905,7 @@ static void print_json_pmu(FILE *out, const struct probe_report *report)
 		fputs("    \"requested_error\": null,\n", out);
 	}
 	fputs("    \"note\": ", out);
-	print_json_string(out, report->pmu_note);
+	machine_write_json_string(out, report->pmu_note);
 	fputc('\n', out);
 	fputs("  }", out);
 }

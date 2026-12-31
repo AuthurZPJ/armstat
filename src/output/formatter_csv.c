@@ -25,14 +25,6 @@ static struct csv_layout initial_csv_layout;
 static struct csv_layout active_csv_layout;
 static char active_csv_timestamp_iso[64];
 
-static void csv_get_cached_fields(enum field_scope scope,
-				  struct field_desc **fields, int *count)
-{
-	*count = active_csv_layout.counts[scope];
-	memcpy(fields, active_csv_layout.fields[scope],
-	       (size_t)*count * sizeof(*fields));
-}
-
 static void get_csv_layout(struct csv_layout *layout)
 {
 	const enum field_scope scopes[] = {
@@ -84,7 +76,7 @@ static void print_csv_cell(const char *value)
 	putchar('"');
 }
 
-static void print_pmu_csv_headers(void)
+static void print_pmu_csv_headers(const char *prefix, const char *fallback)
 {
 	char header[128];
 
@@ -92,21 +84,12 @@ static void print_pmu_csv_headers(void)
 		const char *name = get_pmu_event_name(i);
 
 		putchar(',');
-		snprintf(header, sizeof(header), "pmu.%s", name ? name : "event");
-		print_csv_cell(header);
-	}
-}
-
-static void print_prefixed_pmu_csv_headers(const char *scope_prefix)
-{
-	char header[128];
-
-	for (int i = 0; i < get_pmu_event_count(); i++) {
-		const char *name = get_pmu_event_name(i);
-
-		putchar(',');
-		snprintf(header, sizeof(header), "%s.pmu.%s", scope_prefix,
-			 name ? name : "pmu");
+		if (prefix)
+			snprintf(header, sizeof(header), "%s.pmu.%s", prefix,
+				 name ? name : fallback);
+		else
+			snprintf(header, sizeof(header), "pmu.%s",
+				 name ? name : fallback);
 		print_csv_cell(header);
 	}
 }
@@ -140,6 +123,7 @@ static void print_csv_metadata_header(void)
 static void print_csv_metadata_prefix(const struct interval_record *rec)
 {
 	const char *timestamp_iso = active_csv_timestamp_iso;
+
 	printf("%d,%llu,%llu,%ld,%llu,", MACHINE_SCHEMA_VERSION, rec->interval,
 	       rec->duration_us, (long)rec->timestamp,
 	       machine_record_timestamp_ns(rec));
@@ -164,125 +148,93 @@ static void print_mixed_scope_csv_field_name(const char *scope_prefix,
 	print_csv_cell(name);
 }
 
-static void serialize_csv_mixed_header(int summary_section,
-				       int package_section, int cpu_section)
+static void csv_print_fields(enum field_scope scope,
+			     const struct interval_record *rec,
+			     int row_idx, int first)
 {
-	struct field_desc *system_fields[MACHINE_FIELD_CAPACITY];
-	struct field_desc *package_fields[MACHINE_FIELD_CAPACITY];
-	struct field_desc *cpu_fields[MACHINE_FIELD_CAPACITY];
-	int system_count = 0;
-	int package_count = 0;
-	int cpu_count = 0;
+	const struct csv_layout *layout = &active_csv_layout;
 
-	if (summary_section)
-		csv_get_cached_fields(FIELD_SCOPE_SYSTEM, system_fields,
-					      &system_count);
-	if (package_section)
-		csv_get_cached_fields(FIELD_SCOPE_PACKAGE, package_fields,
-					      &package_count);
-	if (cpu_section)
-		csv_get_cached_fields(FIELD_SCOPE_CPU, cpu_fields,
-					      &cpu_count);
+	for (int i = 0; i < layout->counts[scope]; i++) {
+		char value[64];
 
+		format_field_value(layout->fields[scope][i], rec, row_idx, "",
+				   value, sizeof(value));
+		printf("%s", first ? "" : ",");
+		print_csv_cell(value);
+		first = 0;
+	}
+}
+
+static void serialize_csv_mixed_header(const struct csv_layout *layout)
+{
 	print_csv_metadata_header();
 	printf("Scope,CPU,Package");
-	for (int i = 0; i < system_count; i++) {
+	for (int i = 0; i < layout->counts[FIELD_SCOPE_SYSTEM]; i++) {
 		putchar(',');
-		print_mixed_scope_csv_field_name("summary", system_fields[i]);
+		print_mixed_scope_csv_field_name("summary",
+						 layout->fields[FIELD_SCOPE_SYSTEM][i]);
 	}
-	for (int i = 0; i < package_count; i++) {
+	for (int i = 0; i < layout->counts[FIELD_SCOPE_PACKAGE]; i++) {
 		putchar(',');
-		print_mixed_scope_csv_field_name("package", package_fields[i]);
+		print_mixed_scope_csv_field_name("package",
+						 layout->fields[FIELD_SCOPE_PACKAGE][i]);
 	}
-	for (int i = 0; i < cpu_count; i++) {
+	for (int i = 0; i < layout->counts[FIELD_SCOPE_CPU]; i++) {
 		putchar(',');
-		print_mixed_scope_csv_field_name("cpu", cpu_fields[i]);
+		print_mixed_scope_csv_field_name("cpu",
+						 layout->fields[FIELD_SCOPE_CPU][i]);
 	}
-	if (is_pmu_enabled()) {
-		if (summary_section)
-			print_prefixed_pmu_csv_headers("summary");
-		if (cpu_section)
-			print_prefixed_pmu_csv_headers("cpu");
+	if (layout->pmu_count) {
+		if (layout->sections[FIELD_SCOPE_SYSTEM])
+			print_pmu_csv_headers("summary", "pmu");
+		if (layout->sections[FIELD_SCOPE_CPU])
+			print_pmu_csv_headers("cpu", "pmu");
 	}
 	printf("\n");
 }
 
-static void serialize_csv_header(void)
+static void serialize_csv_header(const struct csv_layout *layout)
 {
-	struct field_desc *system_fields[MACHINE_FIELD_CAPACITY];
-	struct field_desc *package_fields[MACHINE_FIELD_CAPACITY];
-	struct field_desc *cpu_fields[MACHINE_FIELD_CAPACITY];
-	int system_count = 0;
-	int package_count = 0;
-	int cpu_count = 0;
-	int summary_section = section_is_summary_mode() ||
-		section_emit_default_summary();
-	int package_section = !section_is_summary_mode() &&
-		section_emit_package();
-	int cpu_section = !section_is_summary_mode() && section_emit_cpu();
-
-	if (section_emit_mixed_csv()) {
-		serialize_csv_mixed_header(summary_section, package_section,
-					   cpu_section);
+	if (layout->mixed) {
+		serialize_csv_mixed_header(layout);
 		return;
 	}
 
 	print_csv_metadata_header();
-	if (summary_section) {
-		csv_get_cached_fields(FIELD_SCOPE_SYSTEM, system_fields,
-					      &system_count);
+	if (layout->sections[FIELD_SCOPE_SYSTEM]) {
 		printf("Scope");
-		for (int i = 0; i < system_count; i++) {
+		for (int i = 0; i < layout->counts[FIELD_SCOPE_SYSTEM]; i++) {
 			putchar(',');
-			print_csv_cell(system_fields[i]->json_label);
+			print_csv_cell(layout->fields[FIELD_SCOPE_SYSTEM][i]->json_label);
 		}
-	} else if (package_section) {
-		csv_get_cached_fields(FIELD_SCOPE_PACKAGE, package_fields,
-					      &package_count);
+	} else if (layout->sections[FIELD_SCOPE_PACKAGE]) {
 		printf("Package");
-		for (int i = 0; i < package_count; i++) {
+		for (int i = 0; i < layout->counts[FIELD_SCOPE_PACKAGE]; i++) {
 			putchar(',');
-			print_csv_cell(package_fields[i]->json_label);
+			print_csv_cell(layout->fields[FIELD_SCOPE_PACKAGE][i]->json_label);
 		}
-	} else if (cpu_section && section_emit_cpu_identity()) {
-		csv_get_cached_fields(FIELD_SCOPE_CPU, cpu_fields,
-					      &cpu_count);
+	} else if (layout->sections[FIELD_SCOPE_CPU] && layout->cpu_identity) {
 		printf("CPU");
-		for (int i = 0; i < cpu_count; i++) {
+		for (int i = 0; i < layout->counts[FIELD_SCOPE_CPU]; i++) {
 			putchar(',');
-			print_csv_cell(cpu_fields[i]->json_label);
+			print_csv_cell(layout->fields[FIELD_SCOPE_CPU][i]->json_label);
 		}
 	}
 
 	/* PMU data is defined at summary and CPU scope, not package scope. */
-	if (is_pmu_enabled() && !package_section)
-		print_pmu_csv_headers();
+	if (is_pmu_enabled() && !layout->sections[FIELD_SCOPE_PACKAGE])
+		print_pmu_csv_headers(NULL, "event");
 	printf("\n");
 }
 
 static void serialize_csv_cpu_row(const struct interval_record *rec,
 				  int row_idx)
 {
-	struct field_desc *fields[MACHINE_FIELD_CAPACITY];
-	int count;
-	int first = 1;
-
 	print_csv_metadata_prefix(rec);
-	if (section_emit_cpu_identity()) {
+	if (active_csv_layout.cpu_identity)
 		printf("%d", get_cpu_row_id(rec, row_idx));
-		first = 0;
-	}
-
-	csv_get_cached_fields(FIELD_SCOPE_CPU, fields, &count);
-	for (int i = 0; i < count; i++) {
-		char value[64];
-
-		format_field_value(fields[i], rec, row_idx, "", value,
-				   sizeof(value));
-		printf("%s", first ? "" : ",");
-		print_csv_cell(value);
-		first = 0;
-	}
+	csv_print_fields(FIELD_SCOPE_CPU, rec, row_idx,
+			 !active_csv_layout.cpu_identity);
 
 	if (is_pmu_enabled())
 		print_pmu_csv_cpu_values(rec, row_idx);
@@ -292,66 +244,33 @@ static void serialize_csv_cpu_row(const struct interval_record *rec,
 static void serialize_csv_package_row(const struct interval_record *rec,
 				      int package_idx)
 {
-	struct field_desc *fields[MACHINE_FIELD_CAPACITY];
-	int count;
-
-	csv_get_cached_fields(FIELD_SCOPE_PACKAGE, fields, &count);
 	print_csv_metadata_prefix(rec);
 	printf("%d", rec->packages[package_idx].package_id);
-	for (int i = 0; i < count; i++) {
-		char value[64];
-
-		format_field_value(fields[i], rec, package_idx, "", value,
-				   sizeof(value));
-		putchar(',');
-		print_csv_cell(value);
-	}
+	csv_print_fields(FIELD_SCOPE_PACKAGE, rec, package_idx, 0);
 	printf("\n");
 }
 
 static void serialize_csv_summary_row(const struct interval_record *rec)
 {
-	struct field_desc *fields[MACHINE_FIELD_CAPACITY];
-	int count;
-
-	csv_get_cached_fields(FIELD_SCOPE_SYSTEM, fields, &count);
 	print_csv_metadata_prefix(rec);
 	printf("SUM");
-	for (int i = 0; i < count; i++) {
-		char value[64];
-
-		format_field_value(fields[i], rec, 0, "", value, sizeof(value));
-		putchar(',');
-		print_csv_cell(value);
-	}
+	csv_print_fields(FIELD_SCOPE_SYSTEM, rec, 0, 0);
 	if (is_pmu_enabled())
 		print_pmu_csv_summary_values(rec);
 	printf("\n");
 }
 
 static void serialize_csv_mixed_cpu_row(const struct interval_record *rec,
-					int row_idx, int system_count,
-					int package_count,
-					int summary_section)
+					int row_idx)
 {
-	struct field_desc *cpu_fields[MACHINE_FIELD_CAPACITY];
-	int cpu_count;
+	const struct csv_layout *layout = &active_csv_layout;
 
 	print_csv_metadata_prefix(rec);
 	printf("CPU,%d,", get_cpu_row_id(rec, row_idx));
-	print_empty_csv_cells(system_count);
-	print_empty_csv_cells(package_count);
-
-	csv_get_cached_fields(FIELD_SCOPE_CPU, cpu_fields, &cpu_count);
-	for (int i = 0; i < cpu_count; i++) {
-		char value[64];
-
-		format_field_value(cpu_fields[i], rec, row_idx, "", value,
-				   sizeof(value));
-		putchar(',');
-		print_csv_cell(value);
-	}
-	if (is_pmu_enabled() && summary_section)
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_SYSTEM]);
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_PACKAGE]);
+	csv_print_fields(FIELD_SCOPE_CPU, rec, row_idx, 0);
+	if (is_pmu_enabled() && layout->sections[FIELD_SCOPE_SYSTEM])
 		print_empty_csv_cells(rec->pmu_event_count);
 	if (is_pmu_enabled())
 		print_pmu_csv_cpu_values(rec, row_idx);
@@ -359,109 +278,57 @@ static void serialize_csv_mixed_cpu_row(const struct interval_record *rec,
 }
 
 static void serialize_csv_mixed_package_row(const struct interval_record *rec,
-					    int package_idx,
-					    int system_count,
-					    int cpu_count,
-					    int summary_section,
-					    int cpu_section)
+					    int package_idx)
 {
-	struct field_desc *package_fields[MACHINE_FIELD_CAPACITY];
-	int package_count;
+	const struct csv_layout *layout = &active_csv_layout;
 
-	csv_get_cached_fields(FIELD_SCOPE_PACKAGE, package_fields,
-				      &package_count);
 	print_csv_metadata_prefix(rec);
 	printf("PKG,,%d", rec->packages[package_idx].package_id);
-	print_empty_csv_cells(system_count);
-	for (int i = 0; i < package_count; i++) {
-		char value[64];
-
-		format_field_value(package_fields[i], rec, package_idx, "", value,
-				   sizeof(value));
-		putchar(',');
-		print_csv_cell(value);
-	}
-	print_empty_csv_cells(cpu_count);
-	if (is_pmu_enabled() && summary_section)
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_SYSTEM]);
+	csv_print_fields(FIELD_SCOPE_PACKAGE, rec, package_idx, 0);
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_CPU]);
+	if (is_pmu_enabled() && layout->sections[FIELD_SCOPE_SYSTEM])
 		print_empty_csv_cells(rec->pmu_event_count);
-	if (is_pmu_enabled() && cpu_section)
+	if (is_pmu_enabled() && layout->sections[FIELD_SCOPE_CPU])
 		print_empty_csv_cells(rec->pmu_event_count);
 	printf("\n");
 }
 
-static void serialize_csv_mixed_summary_row(const struct interval_record *rec,
-					    int package_count,
-					    int cpu_count,
-					    int cpu_section)
+static void serialize_csv_mixed_summary_row(const struct interval_record *rec)
 {
-	struct field_desc *system_fields[MACHINE_FIELD_CAPACITY];
-	int system_count;
+	const struct csv_layout *layout = &active_csv_layout;
 
-	csv_get_cached_fields(FIELD_SCOPE_SYSTEM, system_fields,
-				      &system_count);
 	print_csv_metadata_prefix(rec);
 	printf("SUM,,");
-	for (int i = 0; i < system_count; i++) {
-		char value[64];
-
-		format_field_value(system_fields[i], rec, 0, "", value,
-				   sizeof(value));
-		putchar(',');
-		print_csv_cell(value);
-	}
-	print_empty_csv_cells(package_count);
-	print_empty_csv_cells(cpu_count);
+	csv_print_fields(FIELD_SCOPE_SYSTEM, rec, 0, 0);
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_PACKAGE]);
+	print_empty_csv_cells(layout->counts[FIELD_SCOPE_CPU]);
 	if (is_pmu_enabled())
 		print_pmu_csv_summary_values(rec);
-	if (is_pmu_enabled() && cpu_section)
+	if (is_pmu_enabled() && layout->sections[FIELD_SCOPE_CPU])
 		print_empty_csv_cells(rec->pmu_event_count);
 	printf("\n");
 }
 
-static void serialize_csv_mixed_rows(const struct interval_record *rec,
-				     int summary_section,
-				     int package_section,
-				     int cpu_section)
+static void serialize_csv_mixed_rows(const struct interval_record *rec)
 {
-	struct field_desc *fields[MACHINE_FIELD_CAPACITY];
-	int system_count = 0;
-	int package_count = 0;
-	int cpu_count = 0;
+	const struct csv_layout *layout = &active_csv_layout;
 
-	if (summary_section)
-		csv_get_cached_fields(FIELD_SCOPE_SYSTEM, fields,
-					      &system_count);
-	if (package_section)
-		csv_get_cached_fields(FIELD_SCOPE_PACKAGE, fields,
-					      &package_count);
-	if (cpu_section)
-		csv_get_cached_fields(FIELD_SCOPE_CPU, fields, &cpu_count);
-
-	if (summary_section)
-		serialize_csv_mixed_summary_row(rec, package_count, cpu_count,
-						cpu_section);
-	if (package_section) {
+	if (layout->sections[FIELD_SCOPE_SYSTEM])
+		serialize_csv_mixed_summary_row(rec);
+	if (layout->sections[FIELD_SCOPE_PACKAGE]) {
 		for (int i = 0; i < rec->package_count; i++)
-			serialize_csv_mixed_package_row(rec, i, system_count,
-							cpu_count, summary_section,
-							cpu_section);
+			serialize_csv_mixed_package_row(rec, i);
 	}
-	if (cpu_section) {
+	if (layout->sections[FIELD_SCOPE_CPU]) {
 		for (int i = 0; i < rec->cpu_row_count; i++)
-			serialize_csv_mixed_cpu_row(rec, i, system_count,
-						     package_count,
-						     summary_section);
+			serialize_csv_mixed_cpu_row(rec, i);
 	}
 }
 
 int serialize_csv(const struct interval_record *rec)
 {
 	struct csv_layout layout;
-	int summary_section = section_is_summary_mode() ||
-		section_emit_default_summary();
-	int package_section = !section_is_summary_mode() &&
-		section_emit_package();
-	int cpu_section = !section_is_summary_mode() && section_emit_cpu();
 
 	get_csv_layout(&layout);
 	if (csv_header_printed &&
@@ -478,19 +345,18 @@ int serialize_csv(const struct interval_record *rec)
 				      sizeof(active_csv_timestamp_iso));
 	if (!csv_header_printed) {
 		initial_csv_layout = layout;
-		serialize_csv_header();
+		serialize_csv_header(&layout);
 		csv_header_printed = 1;
 	}
 
-	if (section_emit_mixed_csv()) {
-		serialize_csv_mixed_rows(rec, summary_section, package_section,
-					 cpu_section);
-	} else if (summary_section) {
+	if (layout.mixed)
+		serialize_csv_mixed_rows(rec);
+	else if (layout.sections[FIELD_SCOPE_SYSTEM])
 		serialize_csv_summary_row(rec);
-	} else if (package_section) {
+	else if (layout.sections[FIELD_SCOPE_PACKAGE]) {
 		for (int i = 0; i < rec->package_count; i++)
 			serialize_csv_package_row(rec, i);
-	} else if (cpu_section) {
+	} else if (layout.sections[FIELD_SCOPE_CPU]) {
 		for (int i = 0; i < rec->cpu_row_count; i++)
 			serialize_csv_cpu_row(rec, i);
 	}

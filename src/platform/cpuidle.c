@@ -108,20 +108,6 @@ void configure_cpuidle_fd_cache(int fd_cap, unsigned int residency_mask,
 	}
 }
 
-static void copy_idle_state_name(char dest[32], const char *src)
-{
-	size_t len;
-
-	if (!src) {
-		dest[0] = '\0';
-		return;
-	}
-
-	len = strnlen(src, 31);
-	memcpy(dest, src, len);
-	dest[len] = '\0';
-}
-
 static void refresh_disable_bits_for_cpu(int tracked_idx)
 {
 	char path[256];
@@ -506,7 +492,8 @@ int init_cpuidle(void)
 					continue;
 
 				if (!idle_state_names[s][0]) {
-					copy_idle_state_name(idle_state_names[s], name);
+					copy_cstring(idle_state_names[s],
+						     sizeof(idle_state_names[s]), name);
 					continue;
 				}
 

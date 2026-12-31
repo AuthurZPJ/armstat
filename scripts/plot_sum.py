@@ -35,28 +35,38 @@ from armstat_loader import (  # noqa: E402
     resolve_field_name,
 )
 from plot_utils import (  # noqa: E402
+    add_label_and_recovery_arguments,
+    add_metric_output_arguments,
+    add_preset_argument,
     align_comparison_x_axes,
     comparison_label_component,
-    configure_time_axis,
-    downsample_series,
+    create_plot_axes,
     field_axis_label,
     field_list_label,
-    finalize_figure_layout,
+    finish_plot,
     load_plotting_modules,
+    new_plot_axes,
+    plot_series_line,
     require_comparable_x_axes,
+    require_plot_field,
+    resolve_common_preset as resolve_common_preset_shared,
     resolve_input_labels,
+    resolve_output_path,
     save_figure,
     smooth_series,
     to_float,
+    validate_common_plot_options,
 )
 
 PRESET_NAMES = ("freq", "power", "temp", "power-temp", "idle-lpi", "sysstat")
+PRESET_TEMP_FIELDS = tuple(f"temp{i}" for i in range(4))
+PRESET_LPI_FIELDS = tuple(f"lpi{i}" for i in range(8))
 PRESET_FIELDS = {
     "freq": ["freq", "uncore_freq"],
     "power": ["power"],
-    "temp": [f"temp{i}" for i in range(4)],
-    "power-temp": ["power", *[f"temp{i}" for i in range(4)]],
-    "idle-lpi": ["busy_percent", "idle_percent", *[f"lpi{i}" for i in range(8)]],
+    "temp": list(PRESET_TEMP_FIELDS),
+    "power-temp": ["power", *PRESET_TEMP_FIELDS],
+    "idle-lpi": ["busy_percent", "idle_percent", *PRESET_LPI_FIELDS],
     "sysstat": ["ctx_switches", "interrupts", "soft_interrupts", "mem_bw"],
 }
 
@@ -77,14 +87,10 @@ def list_fields(series: SeriesData) -> None:
         print(f"  {field_list_label(field)}")
 
 
-def get_available_temp_fields(series: SeriesData) -> List[str]:
-    temp_candidates = ("temp0", "temp1", "temp2", "temp3")
-    return [field for field in temp_candidates if field in set(series.numeric_fields)]
-
-
-def get_available_lpi_fields(series: SeriesData) -> List[str]:
-    lpi_candidates = tuple(f"lpi{i}" for i in range(8))
-    return [field for field in lpi_candidates if field in set(series.numeric_fields)]
+def available_preset_fields(series: SeriesData,
+                            candidates: Sequence[str]) -> List[str]:
+    available = set(series.numeric_fields)
+    return [field for field in candidates if field in available]
 
 
 def require_preset_fields(series: SeriesData,
@@ -103,14 +109,15 @@ def require_preset_fields(series: SeriesData,
 
 def resolve_preset(series: SeriesData, preset: str,
                    *, source: Optional[Path] = None) -> Tuple[List[str], List[str], str]:
-    temp_fields = get_available_temp_fields(series)
-    lpi_fields = get_available_lpi_fields(series)
+    available = set(series.numeric_fields)
+    temp_fields = available_preset_fields(series, PRESET_TEMP_FIELDS)
+    lpi_fields = available_preset_fields(series, PRESET_LPI_FIELDS)
     location = f"{source}" if source is not None else "The selected export"
 
     if preset == "freq":
         require_preset_fields(series, preset, ["freq"], source=source)
         fields = ["freq"]
-        if "uncore_freq" in set(series.numeric_fields):
+        if "uncore_freq" in available:
             fields.append("uncore_freq")
         return fields, [], "armstat summary: frequency"
     if preset == "power":
@@ -143,9 +150,10 @@ def resolve_preset(series: SeriesData, preset: str,
             "armstat summary: busy/idle/lpi"
         )
     if preset == "sysstat":
-        system_fields = ["ctx_switches", "interrupts", "soft_interrupts"]
+        system_fields = PRESET_FIELDS["sysstat"][:3]
         require_preset_fields(series, preset, system_fields, source=source)
-        right_fields = ["mem_bw"] if "mem_bw" in set(series.numeric_fields) else []
+        memory_field = PRESET_FIELDS["sysstat"][3]
+        right_fields = [memory_field] if memory_field in available else []
         return system_fields, right_fields, (
             "armstat summary: sysstat"
         )
@@ -159,22 +167,9 @@ def resolve_common_preset(
     preset: str,
 ) -> Tuple[List[str], List[str], str]:
     """Require a preset to resolve to identical fields for every input."""
-    if len(series_list) != len(sources):
-        raise ValueError("sources must match series_list.")
-    resolved = [
-        resolve_preset(series, preset, source=source)
-        for series, source in zip(series_list, sources)
-    ]
-    first_left, first_right, title = resolved[0]
-    for source, (left, right, _title) in zip(sources[1:], resolved[1:]):
-        if left != first_left or right != first_right:
-            raise SystemExit(
-                f"The '{preset}' preset resolves to different fields across "
-                f"inputs: {sources[0]} -> left {first_left}, right {first_right}; "
-                f"{source} -> left {left}, right {right}. Use matching exports "
-                "or explicit --y/--y2 fields."
-            )
-    return first_left, first_right, title
+    return resolve_common_preset_shared(
+        series_list, sources, preset, resolve_preset
+    )
 
 
 def summary_metric_label(left_fields: Sequence[str],
@@ -232,30 +227,18 @@ def plot_summary(
     *,
     input_label: Optional[str] = None,
 ) -> None:
-    plt, mdates = load_plotting_modules()
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
+    plt, mdates, fig, ax1 = new_plot_axes(series.x_label)
     color_map = plt.get_cmap("tab10")
-
-    ax1.set_xlabel(series.x_label)
-    ax1.grid(True, linestyle="--", alpha=0.35)
-
-    handles = []
-    labels = []
+    handles, labels = [], []
 
     for index, field in enumerate(left_fields):
-        values = smooth_series(extract_series(series.rows, field), smooth_window)
-        plot_x, plot_y = downsample_series(series.x_values, values)
-        label = summary_series_label(input_label, field)
-        line = ax1.plot(
-            plot_x,
-            plot_y,
-            linewidth=2,
-            label=label,
+        plot_series_line(
+            ax1, handles, labels, series.x_values,
+            extract_series(series.rows, field), smooth_window,
+            label=summary_series_label(input_label, field),
             color=color_map(index % color_map.N),
-        )[0]
-        handles.append(line)
-        labels.append(label)
+            linewidth=2,
+        )
 
     left_axis_color = color_map(0)
     ax1.set_ylabel(field_axis_label(left_fields), color=left_axis_color)
@@ -264,30 +247,20 @@ def plot_summary(
     if right_fields:
         ax2 = ax1.twinx()
         for index, field in enumerate(right_fields):
-            values = smooth_series(extract_series(series.rows, field), smooth_window)
-            plot_x, plot_y = downsample_series(series.x_values, values)
-            label = summary_series_label(input_label, field)
-            line = ax2.plot(
-                plot_x,
-                plot_y,
-                linewidth=2,
-                label=label,
+            plot_series_line(
+                ax2, handles, labels, series.x_values,
+                extract_series(series.rows, field), smooth_window,
+                label=summary_series_label(input_label, field),
                 color=color_map((len(left_fields) + index) % color_map.N),
-            )[0]
-            handles.append(line)
-            labels.append(label)
+                linewidth=2,
+            )
 
         right_axis_color = color_map(len(left_fields) % color_map.N)
         ax2.set_ylabel(field_axis_label(right_fields), color=right_axis_color)
         ax2.tick_params(axis="y", labelcolor=right_axis_color)
 
-    configure_time_axis(ax1, series.x_values, mdates)
-
-    finalize_figure_layout(fig, handles, labels, title)
-    try:
-        save_figure(fig, output_path)
-    finally:
-        plt.close(fig)
+    finish_plot(fig, plt, mdates, ax1, series.x_values, handles, labels,
+                title, output_path, save_figure)
 
 
 def plot_summary_comparison(
@@ -305,38 +278,24 @@ def plot_summary_comparison(
         raise ValueError("labels must match series_list.")
     plt, mdates = load_plotting_modules()
     aligned_x, x_label = align_comparison_x_axes(series_list, sources)
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
+    fig, ax1 = create_plot_axes(plt, x_label)
     color_map = plt.get_cmap("tab10")
-
-    ax1.set_xlabel(x_label)
-    ax1.grid(True, linestyle="--", alpha=0.35)
-
-    handles = []
-    legend_labels = []
+    handles, legend_labels = [], []
     input_count = len(series_list)
 
     for field_index, field in enumerate(left_fields):
         for input_index, (series, input_label) in enumerate(
             zip(series_list, labels)
         ):
-            values = smooth_series(
-                extract_series(series.rows, field), smooth_window
-            )
-            plot_x, plot_y = downsample_series(
-                aligned_x[input_index], values
-            )
-            label = summary_series_label(input_label, field)
-            color_index = field_index * input_count + input_index
-            line = ax1.plot(
-                plot_x,
-                plot_y,
+            plot_series_line(
+                ax1, handles, legend_labels, aligned_x[input_index],
+                extract_series(series.rows, field), smooth_window,
+                label=summary_series_label(input_label, field),
+                color=color_map(
+                    (field_index * input_count + input_index) % color_map.N
+                ),
                 linewidth=2,
-                label=label,
-                color=color_map(color_index % color_map.N),
-            )[0]
-            handles.append(line)
-            legend_labels.append(label)
+            )
 
     left_axis_color = color_map(0)
     ax1.set_ylabel(field_axis_label(left_fields), color=left_axis_color)
@@ -349,37 +308,23 @@ def plot_summary_comparison(
             for input_index, (series, input_label) in enumerate(
                 zip(series_list, labels)
             ):
-                values = smooth_series(
-                    extract_series(series.rows, field), smooth_window
-                )
-                plot_x, plot_y = downsample_series(
-                    aligned_x[input_index], values
-                )
-                label = summary_series_label(input_label, field)
-                color_index = (
-                    left_color_count + field_index * input_count + input_index
-                )
-                line = ax2.plot(
-                    plot_x,
-                    plot_y,
+                plot_series_line(
+                    ax2, handles, legend_labels, aligned_x[input_index],
+                    extract_series(series.rows, field), smooth_window,
+                    label=summary_series_label(input_label, field),
+                    color=color_map(
+                        (left_color_count + field_index * input_count +
+                         input_index) % color_map.N
+                    ),
                     linewidth=2,
-                    label=label,
-                    color=color_map(color_index % color_map.N),
-                )[0]
-                handles.append(line)
-                legend_labels.append(label)
+                )
 
         right_axis_color = color_map(left_color_count % color_map.N)
         ax2.set_ylabel(field_axis_label(right_fields), color=right_axis_color)
         ax2.tick_params(axis="y", labelcolor=right_axis_color)
 
-    configure_time_axis(ax1, aligned_x[0], mdates)
-
-    finalize_figure_layout(fig, handles, legend_labels, title)
-    try:
-        save_figure(fig, output_path)
-    finally:
-        plt.close(fig)
+    finish_plot(fig, plt, mdates, ax1, aligned_x[0], handles,
+                legend_labels, title, output_path, save_figure)
 
 
 def parse_args() -> argparse.Namespace:
@@ -396,70 +341,12 @@ def parse_args() -> argparse.Namespace:
             "inputs to overlay and compare them."
         ),
     )
-    parser.add_argument(
-        "--label",
-        action="append",
-        metavar="LABEL",
-        help=(
-            "Legend label for an input; repeat once per input. Defaults to the "
-            "input file stem; duplicate labels are numbered automatically."
-        ),
+    add_label_and_recovery_arguments(parser)
+    add_preset_argument(
+        parser, PRESET_NAMES,
+        "freq, power, temp, power-temp, idle-lpi, or sysstat",
     )
-    parser.add_argument(
-        "--recover-tail", action="store_true",
-        help="Discard one truncated final NDJSON record without a newline; report it on stderr",
-    )
-    parser.add_argument(
-        "--preset",
-        choices=PRESET_NAMES,
-        help=(
-            "Convenience preset: freq, power, temp, power-temp, idle-lpi, "
-            "or sysstat. "
-            "Do not combine with --y/--y2."
-        ),
-    )
-    parser.add_argument("--y", help="Primary summary field to plot")
-    parser.add_argument("--y2", help="Optional secondary summary field for a right-side axis")
-    parser.add_argument("-o", "--output", help="Output image path")
-    parser.add_argument("--output-dir", help="Directory for auto-generated output files")
-    parser.add_argument(
-        "--format",
-        choices=("png", "svg", "pdf"),
-        default="png",
-        help="Output image format used for auto-generated files or suffix-less -o paths",
-    )
-    parser.add_argument("--title", help="Custom plot title")
-    parser.add_argument(
-        "--sample-range",
-        help="One-based sample range START:END to plot, for example 10:100",
-    )
-    parser.add_argument(
-        "--start-time",
-        metavar="TIME",
-        help=(
-            "Closed window start as ISO 8601 (with offset or naive local time) "
-            "or Unix seconds, for example 2026-03-28T10:40:00+08:00"
-        ),
-    )
-    parser.add_argument(
-        "--end-time",
-        metavar="TIME",
-        help=(
-            "Closed window end as ISO 8601 (with offset or naive local time) "
-            "or Unix seconds"
-        ),
-    )
-    parser.add_argument(
-        "--smooth",
-        type=int,
-        default=1,
-        help="Rolling-average window in samples. Default: 1 (disabled).",
-    )
-    parser.add_argument(
-        "--list-fields",
-        action="store_true",
-        help="List numeric summary fields available in the single input and exit",
-    )
+    add_metric_output_arguments(parser, "summary")
     return parser.parse_args()
 
 
@@ -499,12 +386,7 @@ def main() -> int:
         list_fields(series)
         return 0
 
-    if args.preset and (args.y or args.y2):
-        raise SystemExit("Do not combine --preset with --y/--y2.")
-    if args.output and args.output_dir:
-        raise SystemExit("Do not combine -o/--output with --output-dir.")
-    if args.smooth <= 0:
-        raise SystemExit("--smooth must be a positive integer.")
+    validate_common_plot_options(args)
 
     if multiple_inputs:
         require_comparable_x_axes(series_list, input_paths)
@@ -514,11 +396,7 @@ def main() -> int:
             )
             default_title = f"{default_title} (comparison)"
         else:
-            if not args.y:
-                raise SystemExit(
-                    "Specify at least one field with --y, use --preset, "
-                    "or use --list-fields first."
-                )
+            require_plot_field(args)
             left_fields = [
                 resolve_common_field(args.y, series_list, input_paths)
             ]
@@ -533,11 +411,7 @@ def main() -> int:
                 series, args.preset
             )
         else:
-            if not args.y:
-                raise SystemExit(
-                    "Specify at least one field with --y, use --preset, "
-                    "or use --list-fields first."
-                )
+            require_plot_field(args)
             left_fields = [resolve_field_name(args.y, series.numeric_fields)]
             right_fields = (
                 [resolve_field_name(args.y2, series.numeric_fields)]
@@ -545,31 +419,22 @@ def main() -> int:
             )
             default_title = None
 
-    if args.output:
-        output_path = Path(args.output)
-        if output_path.suffix == "":
-            output_path = output_path.with_suffix(f".{args.format}")
+    if multiple_inputs:
+        output_path = resolve_output_path(
+            args,
+            lambda output_dir: build_comparison_output_path(
+                input_paths, labels, left_fields, right_fields,
+                args.preset, output_dir, args.format,
+            ),
+        )
     else:
-        output_dir = Path(args.output_dir) if args.output_dir else None
-        if multiple_inputs:
-            output_path = build_comparison_output_path(
-                input_paths,
-                labels,
-                left_fields,
-                right_fields,
-                args.preset,
-                output_dir,
-                args.format,
-            )
-        else:
-            output_path = build_output_path(
-                input_paths[0],
-                left_fields,
-                right_fields,
-                args.preset,
-                output_dir,
-                args.format,
-            )
+        output_path = resolve_output_path(
+            args,
+            lambda output_dir: build_output_path(
+                input_paths[0], left_fields, right_fields,
+                args.preset, output_dir, args.format,
+            ),
+        )
 
     if multiple_inputs:
         plot_summary_comparison(

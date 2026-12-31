@@ -23,6 +23,7 @@
 #include "collector.h"
 #include "aggregator.h"
 #include "formatter.h"
+#include "formatter_machine.h"
 #include "formatter_section.h"
 #include "pmu.h"
 
@@ -183,8 +184,6 @@ static const char *field_type_name(enum field_type type)
 	switch (type) {
 	case FIELD_TYPE_INT:
 		return "int";
-	case FIELD_TYPE_LLONG:
-		return "int64";
 	case FIELD_TYPE_DOUBLE:
 		return "number";
 	case FIELD_TYPE_STRING:
@@ -294,45 +293,6 @@ void list_counters(void)
 	list_builtin_pmu_events();
 }
 
-static void print_list_json_string(const char *value)
-{
-	const unsigned char *p = (const unsigned char *)(value ? value : "");
-
-	putchar('"');
-	for (; *p; p++) {
-		switch (*p) {
-		case '\\':
-			fputs("\\\\", stdout);
-			break;
-		case '"':
-			fputs("\\\"", stdout);
-			break;
-		case '\b':
-			fputs("\\b", stdout);
-			break;
-		case '\f':
-			fputs("\\f", stdout);
-			break;
-		case '\n':
-			fputs("\\n", stdout);
-			break;
-		case '\r':
-			fputs("\\r", stdout);
-			break;
-		case '\t':
-			fputs("\\t", stdout);
-			break;
-		default:
-			if (*p < 0x20)
-				printf("\\u%04x", *p);
-			else
-				putchar(*p);
-			break;
-		}
-	}
-	putchar('"');
-}
-
 static void print_list_json_groups(unsigned int mask)
 {
 	int first = 1;
@@ -343,7 +303,7 @@ static void print_list_json_groups(unsigned int mask)
 			continue;
 		if (!first)
 			fputs(", ", stdout);
-		print_list_json_string(list_group_descs[i].name);
+		machine_write_json_string(stdout, list_group_descs[i].name);
 		first = 0;
 	}
 	putchar(']');
@@ -366,20 +326,20 @@ void list_counters_json(void)
 		int has_unit = field->unit && field->unit[0];
 
 		fputs("    {\"id\": ", stdout);
-		print_list_json_string(field->id);
+		machine_write_json_string(stdout, field->id);
 		fputs(", \"scope\": ", stdout);
-		print_list_json_string(field_scope_name(field->scope));
+		machine_write_json_string(stdout, field_scope_name(field->scope));
 		fputs(", \"type\": ", stdout);
-		print_list_json_string(field_type_name(field->type));
+		machine_write_json_string(stdout, field_type_name(field->type));
 		fputs(", \"unit\": ", stdout);
 		if (has_unit)
-			print_list_json_string(field->unit);
+			machine_write_json_string(stdout, field->unit);
 		else
 			fputs("null", stdout);
 		fputs(", \"label\": ", stdout);
-		print_list_json_string(field->label);
+		machine_write_json_string(stdout, field->label);
 		fputs(", \"json_key\": ", stdout);
-		print_list_json_string(field->json_label);
+		machine_write_json_string(stdout, field->json_label);
 		fputs(", \"groups\": ", stdout);
 		print_list_json_groups(field->group_mask);
 		fputs(i + 1 < field_count ? "},\n" : "}\n", stdout);
@@ -389,7 +349,7 @@ void list_counters_json(void)
 	for (int i = 0; i < get_builtin_pmu_event_count(); i++) {
 		if (i)
 			fputs(", ", stdout);
-		print_list_json_string(get_builtin_pmu_event_name(i));
+		machine_write_json_string(stdout, get_builtin_pmu_event_name(i));
 	}
 	fputs("]\n}\n", stdout);
 }
@@ -809,9 +769,6 @@ int parse_column_option(const char *arg, int enable)
 			}
 			continue;
 		}
-
-		if (strcasecmp(token, "idle") == 0)
-			clear_idle_state_overrides();
 
 		int matched = 0;
 		for (int i = 0; i < ARRAY_SIZE(groups); i++) {

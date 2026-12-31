@@ -45,55 +45,31 @@ int get_cpu_row_id(const struct interval_record *rec, int row_idx)
 /*
  * Get CPU package ID
  */
-int get_cpu_package(const struct interval_record *rec, int row_idx)
-{
-	return get_package_id(get_cpu_row_id(rec, row_idx));
+#define DEFINE_CPU_TOPOLOGY_GETTER(name, lookup)			\
+int get_cpu_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	return lookup(get_cpu_row_id(rec, row_idx));			\
 }
 
-/*
- * Get CPU core ID
- */
-int get_cpu_core(const struct interval_record *rec, int row_idx)
-{
-	return get_core_id(get_cpu_row_id(rec, row_idx));
-}
-
-/*
- * Get CPU NUMA node
- */
-int get_cpu_numa_node(const struct interval_record *rec, int row_idx)
-{
-	return get_numa_node(get_cpu_row_id(rec, row_idx));
-}
+DEFINE_CPU_TOPOLOGY_GETTER(package, get_package_id)
+DEFINE_CPU_TOPOLOGY_GETTER(core, get_core_id)
+DEFINE_CPU_TOPOLOGY_GETTER(numa_node, get_numa_node)
 
 /* --- Frequency getters --- */
 
-double get_cpu_freq_mhz(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row || !row->freq.cur_freq_valid)
-		return NAN;
-	return row->freq.cur_freq / 1000.0;
+#define DEFINE_CPU_FREQ_GETTER(name, member, valid_member)		\
+double get_cpu_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	const struct cpu_row *row = get_cpu_row(rec, row_idx);		\
+									\
+	if (!row || !row->freq.valid_member)				\
+		return NAN;						\
+	return row->freq.member / 1000.0;				\
 }
 
-double get_cpu_min_freq_mhz(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row || !row->freq.min_freq_valid)
-		return NAN;
-	return row->freq.min_freq / 1000.0;
-}
-
-double get_cpu_max_freq_mhz(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row || !row->freq.max_freq_valid)
-		return NAN;
-	return row->freq.max_freq / 1000.0;
-}
+DEFINE_CPU_FREQ_GETTER(freq_mhz, cur_freq, cur_freq_valid)
+DEFINE_CPU_FREQ_GETTER(min_freq_mhz, min_freq, min_freq_valid)
+DEFINE_CPU_FREQ_GETTER(max_freq_mhz, max_freq, max_freq_valid)
 
 const char *get_cpu_governor(const struct interval_record *rec, int row_idx)
 {
@@ -115,32 +91,17 @@ int get_cpu_boost(const struct interval_record *rec, int row_idx)
 
 /* --- Idle/busy getters --- */
 
-double get_cpu_busy_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row)
-		return 0;
-	return row->busy_percent;
+#define DEFINE_CPU_PERCENT_GETTER(name, member)				\
+double get_cpu_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	const struct cpu_row *row = get_cpu_row(rec, row_idx);		\
+									\
+	return row ? row->member : 0;					\
 }
 
-double get_cpu_idle_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row)
-		return 0;
-	return row->idle_percent;
-}
-
-double get_cpu_iowait_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row)
-		return 0;
-	return row->iowait_percent;
-}
+DEFINE_CPU_PERCENT_GETTER(busy_percent, busy_percent)
+DEFINE_CPU_PERCENT_GETTER(idle_percent, idle_percent)
+DEFINE_CPU_PERCENT_GETTER(iowait_percent, iowait_percent)
 
 double get_cpu_ipc(const struct interval_record *rec, int row_idx)
 {
@@ -232,74 +193,42 @@ static const struct package_row *get_package_row(
 	return &rec->packages[pkg_idx];
 }
 
-int get_pkg_package_id(const struct interval_record *rec, int row_idx)
-{
-	/* cpu parameter is actually package index for package-scope fields */
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->package_id : 0;
+/* cpu parameter is actually package index for package-scope fields */
+#define DEFINE_PKG_INT_GETTER(name, member)				\
+int get_pkg_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	const struct package_row *pkg = get_package_row(rec, row_idx);	\
+	return pkg ? pkg->member : 0;					\
 }
 
-double get_pkg_avg_mhz(const struct interval_record *rec, int row_idx)
-{
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->avg_mhz : 0;
+#define DEFINE_PKG_DOUBLE_GETTER(name, member)				\
+double get_pkg_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	const struct package_row *pkg = get_package_row(rec, row_idx);	\
+	return pkg ? pkg->member : 0;					\
 }
 
-double get_pkg_idle_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->idle_percent : 0;
-}
-
-double get_pkg_busy_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->busy_percent : 0;
-}
-
-double get_pkg_iowait_percent(const struct interval_record *rec, int row_idx)
-{
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->iowait_percent : 0;
-}
-
-int get_pkg_cpu_count(const struct interval_record *rec, int row_idx)
-{
-	const struct package_row *pkg = get_package_row(rec, row_idx);
-	return pkg ? pkg->cpu_count : 0;
-}
+DEFINE_PKG_INT_GETTER(package_id, package_id)
+DEFINE_PKG_DOUBLE_GETTER(avg_mhz, avg_mhz)
+DEFINE_PKG_DOUBLE_GETTER(idle_percent, idle_percent)
+DEFINE_PKG_DOUBLE_GETTER(busy_percent, busy_percent)
+DEFINE_PKG_DOUBLE_GETTER(iowait_percent, iowait_percent)
+DEFINE_PKG_INT_GETTER(cpu_count, cpu_count)
 
 /* --- Summary getters --- */
 
-double get_summary_avg_mhz(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.avg_mhz : NAN;
+#define DEFINE_SUMMARY_GETTER(name, member, fallback)			\
+double get_summary_##name(const struct interval_record *rec, int row_idx)	\
+{									\
+	(void)row_idx;							\
+	return rec ? rec->summary.member : (fallback);			\
 }
 
-double get_summary_uncore_freq_mhz(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.uncore_freq_mhz : NAN;
-}
-
-double get_summary_busy_percent(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.busy_percent : 0;
-}
-
-double get_summary_idle_percent(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.idle_percent : 0;
-}
-
-double get_summary_iowait_percent(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.iowait_percent : 0;
-}
+DEFINE_SUMMARY_GETTER(avg_mhz, avg_mhz, NAN)
+DEFINE_SUMMARY_GETTER(uncore_freq_mhz, uncore_freq_mhz, NAN)
+DEFINE_SUMMARY_GETTER(busy_percent, busy_percent, 0)
+DEFINE_SUMMARY_GETTER(idle_percent, idle_percent, 0)
+DEFINE_SUMMARY_GETTER(iowait_percent, iowait_percent, 0)
 
 #define DEFINE_SUMMARY_IDLE_STATE_GETTER(state_idx)				\
 double get_summary_idle_state##state_idx(const struct interval_record *rec,	\
@@ -320,41 +249,12 @@ DEFINE_SUMMARY_IDLE_STATE_GETTER(5)
 DEFINE_SUMMARY_IDLE_STATE_GETTER(6)
 DEFINE_SUMMARY_IDLE_STATE_GETTER(7)
 
-double get_summary_power_mw(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.power_mw : NAN;
-}
-
-double get_summary_energy_joules(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.energy_joules : 0;
-}
-
-double get_summary_mem_bw(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.mem_bw : NAN;
-}
-
-double get_summary_ctx_switches(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.ctx_switches : NAN;
-}
-
-double get_summary_interrupts(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.interrupts : NAN;
-}
-
-double get_summary_soft_interrupts(const struct interval_record *rec, int row_idx)
-{
-	(void)row_idx;
-	return rec ? rec->summary.soft_interrupts : NAN;
-}
+DEFINE_SUMMARY_GETTER(power_mw, power_mw, NAN)
+DEFINE_SUMMARY_GETTER(energy_joules, energy_joules, 0)
+DEFINE_SUMMARY_GETTER(mem_bw, mem_bw, NAN)
+DEFINE_SUMMARY_GETTER(ctx_switches, ctx_switches, NAN)
+DEFINE_SUMMARY_GETTER(interrupts, interrupts, NAN)
+DEFINE_SUMMARY_GETTER(soft_interrupts, soft_interrupts, NAN)
 
 double get_summary_ipc(const struct interval_record *rec, int row_idx)
 {

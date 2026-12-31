@@ -974,22 +974,21 @@ class PlotLoaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "summary.json"
             path.write_text(json.dumps(data), encoding="utf-8")
-            series = plot_sum.load_summary_series(path)
-            series = armstat_loader.slice_summary_series(series, "2:2")
+            series = plot_sum.load_summary_series(path, "2:2")
 
         self.assertNotIn("freq", series.numeric_fields)
         self.assertIn("power", series.numeric_fields)
 
     def test_sample_range_rejects_start_beyond_input(self):
-        series = plot_sum.SeriesData(
-            x_values=[1, 2],
-            x_label="sample",
-            rows=[{"freq": 2100.0}, {"freq": 2200.0}],
-            numeric_fields=["freq"],
-        )
-
-        with self.assertRaises(SystemExit):
-            armstat_loader.slice_summary_series(series, "3:4")
+        data = [
+            {"schema_version": 9, "interval": 1, "summary": {"freq": 2100.0}},
+            {"schema_version": 9, "interval": 2, "summary": {"freq": 2200.0}},
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "summary.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                plot_sum.load_summary_series(path, "3:4")
 
     def test_sysstat_preset_treats_memory_bandwidth_as_optional(self):
         fields = ["ctx_switches", "interrupts", "soft_interrupts"]

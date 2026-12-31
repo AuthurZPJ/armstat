@@ -82,7 +82,6 @@ struct summary_data {
 
 	/* PMU events (aggregated in summary mode) */
 	unsigned long long pmu[MAX_PMU_EVENTS];
-	int pmu_count;
 	int pmu_valid;
 
 	/* IPC */

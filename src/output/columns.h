@@ -92,7 +92,6 @@ static inline int field_series_is_idle_state(enum field_series series)
  */
 enum field_type {
 	FIELD_TYPE_INT,
-	FIELD_TYPE_LLONG,
 	FIELD_TYPE_DOUBLE,
 	FIELD_TYPE_STRING,
 	FIELD_TYPE_BOOL,
@@ -111,7 +110,6 @@ struct summary_data;
  * package-scope fields, and ignored for system-scope fields.
  */
 typedef double (*getter_double)(const struct interval_record *rec, int row_idx);
-typedef long long (*getter_llong)(const struct interval_record *rec, int row_idx);
 typedef int (*getter_int)(const struct interval_record *rec, int row_idx);
 typedef const char *(*getter_string)(const struct interval_record *rec, int row_idx);
 
@@ -135,7 +133,6 @@ struct field_desc {
 	/* Getter functions - based on type */
 	union {
 		getter_double get_double;
-		getter_llong get_llong;
 		getter_int get_int;
 		getter_string get_string;
 	} getter;
@@ -217,12 +214,8 @@ void select_default_cpu_fields(void);
 /* Hide automatic IPC after startup failure; runtime failures retain the layout. */
 void set_ipc_field_availability(int available);
 
-/*
- * Idle-state series visibility + overrides.
- */
+/* Idle-state series visibility. */
 void update_idle_state_visibility(void);
-void clear_idle_state_overrides(void);
-void set_idle_state_override(int state_idx, int enable, int whitelist);
 
 /*
  * Enable/disable column groups (written by CLI parsing).

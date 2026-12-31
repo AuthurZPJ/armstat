@@ -7,6 +7,7 @@ functions that are common to both summary and per-CPU plotting workflows.
 
 from __future__ import annotations
 
+import argparse
 import math
 import os
 import re
@@ -15,7 +16,7 @@ import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Protocol, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 
 SUPPORTED_SCHEMA_VERSION = 9
@@ -64,14 +65,16 @@ def load_plotting_modules():
     return plt, mdates
 
 
-def flatten_dict(prefix: str, value: object, out: Dict[str, object]) -> None:
+def flatten_dict(prefix: str, value: object, out: Dict[str, object],
+                 include: Optional[Callable[[str], bool]] = None) -> None:
     if isinstance(value, dict):
         for key, nested in value.items():
             name = f"{prefix}.{key}" if prefix else key
-            flatten_dict(name, nested, out)
+            flatten_dict(name, nested, out, include)
         return
 
-    out[prefix] = value
+    if include is None or include(prefix):
+        out[prefix] = value
 
 
 def normalize_field_name(name: str) -> str:
@@ -168,9 +171,11 @@ def validate_schema_version(value: object, source: Path) -> None:
         )
 
 
-def parse_sample_range(expr: Optional[str], total: int) -> Optional[Tuple[int, int]]:
+def parse_sample_range(expr: Optional[str], total: Optional[int] = None
+                       ) -> Optional[Tuple[int, Optional[int]]]:
+    """Parse a one-based range, validating against *total* when supplied."""
     if not expr:
-        return None
+        return None if total is not None else (1, None)
 
     sep = ":" if ":" in expr else "-"
     if sep not in expr:
@@ -179,14 +184,21 @@ def parse_sample_range(expr: Optional[str], total: int) -> Optional[Tuple[int, i
     start_str, end_str = expr.split(sep, 1)
     try:
         start = int(start_str) if start_str else 1
-        end = int(end_str) if end_str else total
+        if end_str:
+            end = int(end_str)
+        elif total is not None:
+            end = total
+        else:
+            end = None
     except ValueError as exc:
         raise SystemExit(
             "Invalid --sample-range. Expected one-based START:END."
         ) from exc
 
-    if start < 1 or end < start:
+    if start < 1 or (end is not None and end < start):
         raise SystemExit("Invalid --sample-range. Expected one-based START:END.")
+    if total is None:
+        return start, end
     if total <= 0:
         raise SystemExit("No samples available in the selected input.")
     if start > total:
@@ -195,8 +207,7 @@ def parse_sample_range(expr: Optional[str], total: int) -> Optional[Tuple[int, i
             f"{total} samples."
         )
 
-    end = min(end, total)
-    return start, end
+    return start, min(end if end is not None else total, total)
 
 
 class XSeries(Protocol):
@@ -327,6 +338,31 @@ def align_comparison_x_axes(
         ]
         return aligned, series_list[0].x_label
     return [list(series.x_values) for series in series_list], series_list[0].x_label
+
+
+def resolve_common_preset(
+    series_list: Sequence[object],
+    sources: Sequence[Path],
+    preset: str,
+    resolver: Callable[..., Tuple[object, object, str]],
+) -> Tuple[object, object, str]:
+    """Require a preset to resolve to identical fields for every input."""
+    if len(series_list) != len(sources):
+        raise ValueError("sources must match series_list.")
+    resolved = [
+        resolver(series, preset, source=source)
+        for series, source in zip(series_list, sources)
+    ]
+    first_left, first_right, title = resolved[0]
+    for source, (left, right, _title) in zip(sources[1:], resolved[1:]):
+        if (left, right) != (first_left, first_right):
+            raise SystemExit(
+                f"The '{preset}' preset resolves to different fields across "
+                f"inputs: {sources[0]} -> left {first_left}, right {first_right}; "
+                f"{source} -> left {left}, right {right}. Use matching exports "
+                "or explicit --y/--y2 fields."
+            )
+    return first_left, first_right, title
 
 
 def smooth_series(values: Sequence[float], window: int) -> List[float]:
@@ -562,3 +598,114 @@ def finalize_figure_layout(fig,
         return
 
     fig.tight_layout(rect=(0, 0, 1, 0.94))
+
+
+def create_plot_axes(plt, x_label: str):
+    fig, ax1 = plt.subplots(figsize=(12, 6))
+    ax1.set_xlabel(x_label)
+    ax1.grid(True, linestyle="--", alpha=0.35)
+    return fig, ax1
+
+
+def new_plot_axes(x_label: str):
+    plt, mdates = load_plotting_modules()
+    fig, ax1 = create_plot_axes(plt, x_label)
+    return plt, mdates, fig, ax1
+
+
+def plot_series_line(ax, handles, labels, x_values, values, smooth_window,
+                     *, label, color, linewidth, linestyle="-") -> None:
+    smoothed = smooth_series(values, smooth_window)
+    plot_x, plot_y = downsample_series(x_values, smoothed)
+    line = ax.plot(
+        plot_x,
+        plot_y,
+        linewidth=linewidth,
+        linestyle=linestyle,
+        color=color,
+        label=label,
+    )[0]
+    handles.append(line)
+    labels.append(label)
+
+
+def finish_plot(fig, plt, mdates, ax1, x_values, handles, labels, title,
+                output_path: Path, save) -> None:
+    configure_time_axis(ax1, x_values, mdates)
+    finalize_figure_layout(fig, handles, labels, title)
+    try:
+        save(fig, output_path)
+    finally:
+        plt.close(fig)
+
+
+def add_label_and_recovery_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--label", action="append", metavar="LABEL",
+        help=("Legend label for an input; repeat once per input. Defaults to the "
+              "input file stem; duplicate labels are numbered automatically."),
+    )
+    parser.add_argument(
+        "--recover-tail", action="store_true",
+        help="Discard one truncated final NDJSON record without a newline; report it on stderr",
+    )
+
+
+def add_preset_argument(parser: argparse.ArgumentParser,
+                        names: Sequence[str],
+                        choices_text: str) -> None:
+    parser.add_argument(
+        "--preset", choices=names,
+        help=f"Convenience preset: {choices_text}. Do not combine with --y/--y2.",
+    )
+
+
+def add_metric_output_arguments(parser: argparse.ArgumentParser,
+                                field_kind: str) -> None:
+    parser.add_argument("--y", help=f"Primary {field_kind} field to plot")
+    parser.add_argument("--y2",
+                        help=f"Optional secondary {field_kind} field for a right-side axis")
+    parser.add_argument("-o", "--output", help="Output image path")
+    parser.add_argument("--output-dir", help="Directory for auto-generated output files")
+    parser.add_argument("--format", choices=("png", "svg", "pdf"), default="png",
+                        help="Output image format used for auto-generated files or suffix-less -o paths")
+    parser.add_argument("--title", help="Custom plot title")
+    parser.add_argument("--sample-range",
+                        help="One-based sample range START:END to plot, for example 10:100")
+    parser.add_argument("--start-time", metavar="TIME",
+                        help=("Closed window start as ISO 8601 (with offset or naive local time) "
+                              "or Unix seconds, for example 2026-03-28T10:40:00+08:00"))
+    parser.add_argument("--end-time", metavar="TIME",
+                        help=("Closed window end as ISO 8601 (with offset or naive local time) "
+                              "or Unix seconds"))
+    parser.add_argument("--smooth", type=int, default=1,
+                        help="Rolling-average window in samples. Default: 1 (disabled).")
+    parser.add_argument("--list-fields", action="store_true",
+                        help=f"List numeric {field_kind} fields available in the single input and exit")
+
+
+def validate_common_plot_options(args) -> None:
+    if args.preset and (args.y or args.y2):
+        raise SystemExit("Do not combine --preset with --y/--y2.")
+    if args.output and args.output_dir:
+        raise SystemExit("Do not combine -o/--output with --output-dir.")
+    if args.smooth <= 0:
+        raise SystemExit("--smooth must be a positive integer.")
+
+
+def require_plot_field(args) -> None:
+    if not args.y:
+        raise SystemExit(
+            "Specify at least one field with --y, use --preset, "
+            "or use --list-fields first."
+        )
+
+
+def resolve_output_path(args, fallback: Callable[[Optional[Path]], Path]) -> Path:
+    if args.output:
+        output_path = Path(args.output)
+        if output_path.suffix == "":
+            output_path = output_path.with_suffix(f".{args.format}")
+        return output_path
+    output_dir = Path(args.output_dir) if args.output_dir else None
+    return fallback(output_dir)

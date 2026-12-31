@@ -21,9 +21,6 @@ struct cpu_desc {
 	int package_id;
 	int core_id;
 	int numa_node;
-	int cpu_id_in_core;      /* Position within core for SMT */
-	int cores_per_socket;
-	int cpus_per_core;
 };
 
 /*

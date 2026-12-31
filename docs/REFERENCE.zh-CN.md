@@ -8,75 +8,50 @@
 本文集中说明实现、指标公式、集成和验证。[README](../README.zh-CN.md) 负责日常
 使用，安装后可用 `man armstat` 查询命令选项。
 
-## 仓库布局
+## 仓库布局与运行架构
 
 | 目录 | 职责 |
 |---|---|
-| `src/app/` | 命令行与进程生命周期 |
-| `src/core/` | 采集、聚合、CPU 清单、采样时刻管理 |
-| `src/platform/` | Linux/ARM 数据源后端 |
-| `src/output/` | 字段注册、独立记录、序列化 |
-| `scripts/` | 导出加载器与绘图 |
+| `src/app/` | 命令行、启动、采样循环、信号、输出生命周期与命令进程组 |
+| `src/core/` | 快照采集、缓存、区间聚合、CPU 清单与采样时刻 |
+| `src/platform/` | Linux/ARM procfs、sysfs、hwmon、cpufreq/cpuidle、功耗与 PMU 后端 |
+| `src/output/` | 字段注册、独立区间记录、文本/JSON/CSV/NDJSON 序列化 |
+| `scripts/` | 导出加载器与绘图辅助 |
 | `tests/` | 回归测试与 ARM64 目标机验收 |
-| `man/`、`docs/` | 安装后的手册与参考 |
 
-头文件是对应实现旁的内部接口，项目不提供公开 C 库 API。
+头文件是对应实现旁的内部接口，项目不提供公开 C 库 API。数据流为
+`collect sys_snapshot -> calculate interval_stats -> build interval_record ->
+serialize`：采集读取原始样本，聚合计算区间增量、百分比和速率，序列化器使用
+自包含记录，不持有可变快照指针。原始诊断在一次快照后直接使用
+`output/formatter_raw.c`，绕过聚合与显示字段选择。
 
-## 运行架构
+首份快照建立基线。后续采样时刻锚定单调时钟，采集/输出耗时从下一次等待中扣除，
+错过整个周期时跳过，公式始终使用实测 `interval_delta_us`。`-d` 在 stderr
+报告每个输出区间的采集、聚合、输出耗时（含记录构造和刷新）及跳过的采样时点；
+输出同步执行，读取阻塞会延长实测区间。
 
-```text
-采集 sys_snapshot -> 计算 interval_stats -> 构造 interval_record -> 序列化
-```
-
-| 模块 | 负责的工作 |
-|---|---|
-| `app/armstat_cli.c`、`app/armstat.c` | 参数、启动、采样循环、信号、输出收尾与清理 |
-| `app/command.c` | 命令进程组、启动门、终端访问、信号转发与等待状态 |
-| `core/collector.c` | 编排原始快照，提供共享读取接口 |
-| `core/sample_cache.c` | 复用缓冲区、缓存读取、慢速刷新 |
-| `core/aggregator.c` | 区间增量、有效性、CPU/插槽聚合、提交下一轮基线 |
-| `output/columns.c` | 字段描述与可见性 |
-| `output/formatter_record.c`、`formatter_values.c` | 保存记录自身的数据，提供按类型读取字段的接口 |
-| `output/formatter_text.c`、`formatter_json.c`、`formatter_csv.c` | 序列化；机器输出共用辅助函数在 `formatter_machine.c` |
-
-采集阶段读取原始样本，聚合阶段计算区间增量、百分比和速率。序列化器使用一份独立记录，
-不持有指向可变快照数据的指针。
-原始诊断在一次快照后直接使用 `output/formatter_raw.c`，不经过区间聚合或显示
-字段筛选。
-
-首份快照建立基线。后续采样时刻锚定单调时钟，采集与输出耗时从下一次等待中
-扣除；错过整个周期时跳过该时刻，不突发追赶。公式始终使用实测 `interval_delta_us`。
-`-d` 在 stderr 报告每个输出区间的采集、聚合、输出耗时及跳过的采样时点数；
-输出耗时包括记录构造、序列化和刷新。输出仍同步执行，读取阻塞会延长实测区间。
-
-命令模式（`armstat [选项] -- command [参数...]`）先完成初始化，再在放行子进程
-执行前建立新基线。等待并回收命令后，结束快照形成一个区间，包含少量采集、启动
-和等待开销。命令独立成进程组；INT/TERM/QUIT 转发给该组，继承的 SIGHUP
-忽略状态会在 armstat 与命令两侧保留（`nohup` 风格），否则 HUP 也会转发；
-前台终端访问及 shell 停止/继续行为保留。初始化期间收到停止请求时，命令不会
-启动，并报告中断信号。
-初始化失败时不执行命令。CPU 热插拔重置窗口、采集失败或输出失败返回 1，不声称
-得到有效样本。测量和输出成功时保留命令状态，包括非零退出：找不到命令为 127，
-其他 exec 失败为 126，信号终止为 128 加信号编号。统计仍覆盖所选 CPU/平台，
-不代表仅该进程的工作量。
-
-区间模式自行处理 INT、TERM、HUP 和 QUIT。信号处理器在采集器初始化前安装，
-因此基线准备期间到达的停止请求仍能完整收尾。即使非交互后台任务继承了
-SIG_IGN，INT、TERM 和 QUIT 也会被安装；继承的 HUP 忽略状态会保留，供
-`nohup` 风格运行使用。部分采集语义见“输出生命周期”。
+命令模式先完成初始化，再在放行子进程执行前建立新基线，等待并回收后由一个结束
+快照形成一个区间，包含采集、启动与等待开销。命令独立成进程组；INT/TERM/QUIT
+转发给该组，双方继承的 SIGHUP 忽略状态会保留（`nohup` 风格），否则 HUP 也
+转发；前台终端访问及 shell 停止/继续行为保留。初始化期间收到停止请求时命令
+不会启动，并报告中断信号。初始化失败时不执行命令。CPU 热插拔重置窗口、采集
+失败或输出失败返回 1，不声称得到有效样本。测量和输出成功时保留命令状态，包括
+非零退出：找不到命令 127、其他 exec 失败 126、信号终止 128 加信号编号；统计
+仍覆盖所选 CPU/平台，不代表仅该进程。区间模式自行处理 INT、TERM、HUP 和 QUIT，
+处理器在采集器初始化前安装，因此基线准备期间的停止请求也能完整收尾；即使
+非交互后台任务继承 SIG_IGN，INT/TERM/QUIT 仍会安装，继承的 HUP 忽略状态保留。
+部分采集语义见“输出生命周期”。
 
 ### CPU 身份
 
-`cpu_id` 是内核路径和输出中的真实 Linux 编号；`tracked_idx` 是所选在线 CPU
-集合中的连续下标。`cpu_inventory.c` 管理存在、在线与所选 CPU 清单，内部使用
-`for_each_tracked_cpu` 遍历。`--cpu` 过滤采集和由 CPU 数据计算的汇总值；全局
-计数器与平台传感器保留自身范围。编译表示范围为 ID `0..1023`，更大的清单会报告截断。
-CPU ID、采集下标查询及筛选集合查询都是常数时间操作。只有能输出插槽行时才
-计算插槽聚合。
-
-热插拔检查读取紧凑的 online 掩码，仅在变化或读取失败后扫描目录，并用两次观察
-消除短暂变化。重建会重置 CPU 相关缓存、拓扑、PMU 与聚合状态。重建样本作为
-新基线，完成后重新采集时钟，避免重建耗时计入下一测量窗口。
+`cpu_id` 是内核路径和输出中的真实 Linux 编号；`tracked_idx` 是所选在线集合中的
+连续下标。`cpu_inventory.c` 管理存在、在线与所选 CPU 清单，内部使用
+`for_each_tracked_cpu` 遍历。ID、采集下标和筛选集合查询都是常数时间操作；只有
+能输出插槽行时才计算插槽聚合。`--cpu` 过滤采集和由 CPU 数据计算的汇总值；全局
+计数器与平台传感器保留自身范围。编译表示范围为 ID `0..1023`，更大的清单会报告
+截断。热插拔检查读取紧凑的 online 掩码，仅在变化或读取失败后扫描目录，并用
+两次观察消除短暂变化。重建会重置 CPU 相关缓存、拓扑、PMU 与聚合状态；重建样本
+作为新基线，完成后重新采集时钟，避免重建耗时计入下一测量窗口。
 
 ### 三层采样
 
@@ -91,25 +66,24 @@ CPU ID、采集下标查询及筛选集合查询都是常数时间操作。只�
 policy 目录的 CPU 共用 Min/Max/Governor 读取与缓存；当前频率仍逐 CPU 读取。
 每轮重新核对 policy 身份，也能发现 CPU 集合未变时的目录替换。
 频率配置与 cpuidle disable 刷新共用实测耗时预算：区间的 1%，限制在
-50 us–2 ms。根据单元成本估计避免启动预计无法完成的工作，未用额度保留到后续
-样本。单次后端读取无法中断，可能超出预算；五秒是轮询目标，不保证刷新时限。
-
-配置读取失败会使相关值失效；超过 `max(2 × 目标轮询周期, 2 × 采样区间)`
-未成功刷新的缓存也变为不可用。刷新发生在快速快照之后，更新或读取失败通常在
-下一样本可见；复制快照时检查年龄。`-d` 描述刷新后的缓存，报告单元数、实际耗时
-与预算、最近完整轮询时长、最大配置年龄和过期/不可用 CPU 数。运行中修改
-disable 标志随游标推进生效。
+50 us–2 ms；根据单元成本估计避免启动预计无法完成的工作，未用额度保留到后续
+样本；单次后端读取无法中断，可能超出预算；五秒是轮询目标，不保证刷新时限。
+配置读取失败会使相关值失效；超过 `max(2 × 目标轮询周期, 2 × 采样区间)` 未成功
+刷新的缓存也变为不可用。刷新发生在快速快照之后，更新或失败通常在下一样本
+可见；复制快照时检查年龄。`-d` 报告刷新后的单元数、实际耗时与预算、最近完整
+轮询时长、最大配置年龄和过期/不可用 CPU 数；运行中修改 disable 标志随游标
+推进生效。
 
 读取按字段和输出层级选择。只有 Busy/Idle/IOWait 或系统计数器需要时，才在该
-区间解析一次 `/proc/stat`；仅选择 LPI 不需要它。cpuidle 只读选中的状态和计数器：
-驻留统计不需要 usage，usage 也不需要 time。没有 LPI 需求时不初始化 cpuidle，
+区间解析一次 `/proc/stat`；仅选择 LPI 不需要它。cpuidle 只读选中的状态和计数器
+（驻留不需要 usage，usage 也不需要 time）；没有 LPI 需求时不初始化 cpuidle，
 也不发出其可用性告警；`--probe` 的能力发现不受 `-s`/`-H` 限制。
-cpufreq/cpuidle 的 FD 缓存与 procstat 流缓存减少重复打开和解析。频率采集区分当前
-频率、uncore 和各配置字段。计数器 FD 预算扣除已打开的 PMU/继承描述符，并预留
-64 个运行时槽位；超出缓存预算的计数器使用临时描述符。缺失或无权限的计数器路径
-按 250 ms 到 5 s 退避重试，CPU 重建时清空退避；schedstat 失败时每轮也只尝试一次。
-不能输出的 CPU/插槽层级也不构造记录。采样前会尝试
-降低自身 nice 值，失败不影响继续运行。
+cpufreq/cpuidle 的 FD 缓存与 procstat 流缓存减少重复打开和解析；频率采集区分
+当前频率、uncore 和各配置字段。计数器 FD 预算扣除已打开的 PMU/继承描述符，并
+预留 64 个运行时槽位；超出缓存预算的计数器使用临时描述符。缺失或无权限的计数器
+路径按 250 ms 到 5 s 退避重试，CPU 重建时清空退避；schedstat 失败时每轮只尝试
+一次。不能输出的 CPU/插槽层级不构造记录。采样前会尝试降低自身 nice 值，失败
+不影响继续运行。
 
 ## 指标来源与计算
 
@@ -516,44 +490,30 @@ armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
 ```
 
 发现与采集应使用相同权限。`probe.json`（`probe_schema_version: 2`）记录身份、
-拓扑、候选来源、cpufreq 可用性、温度策略与传感器列表，以及 open-only PMU
-结果；`fields.json`
-（`list_schema_version: 1`）记录静态字段注册表。它们都是侧车文件：区间采集仍为
-`schema_version=9`，随附绘图加载器只读取采集。探测不能证明调度或每 CPU PMU
-可用性，需由采集确认。若采集请求了事件，请对 `--probe` 使用相同的显式 PMU/IPC
-选择（`-p`、`-I` 或 `-s ipc`），让侧车记录 requested group 的 open 结果。
-自动化采集使用有界的 `-n N`、`-o FILE` 以及 JSON/NDJSON；`-n 0` 为无限。
-命令模式下使用机器格式时应配合 `-o`，避免子进程 stderr 与统计混流。
-探测与列表文件描述某一时刻的状态，采集不会内嵌它们，因此应与采集一起保存，
-并记录所用命令行或字段选择。有界采集被信号中断时仍以 0 退出，但会在 stderr
-报告已完成数量；需要确认完整性时应检查该诊断或样本数。
+拓扑、候选源、cpufreq 可用性、温度策略与传感器列表及 open-only PMU 结果；
+`fields.json`（`list_schema_version: 1`）记录静态字段注册表。两者都是侧车文件：
+采集仍为 `schema_version=9`，绘图加载器只读取采集。探测不能证明调度或每 CPU
+PMU 可用性，需由采集确认；采集请求事件时，请对 `--probe` 使用相同的显式
+PMU/IPC 选择（`-p`、`-I` 或 `-s ipc`），让侧车记录 requested group 的 open
+结果。自动化采集使用有界 `-n N`、`-o FILE` 与 JSON/NDJSON（`-n 0` 为无限）；
+命令模式机器格式应配合 `-o`。侧车只描述某一时刻，不内嵌于采集，应与采集同放
+并记录命令行或字段选择；有界采集被信号中断仍以 0 退出，但会在 stderr 报告
+已完成数量。
 
-### CLI 迁移
-
-规范选项为 `-n`/`--num_iterations`、`-N`/`--header_iterations`、
-`-S`/`--Summary`、`-J`/`--Joules`、`-o`/`--out` 和 `-D`/`--Dump`。
-长选项区分大小写，旧拼写与 `-O` 不再接受。探测只用 `--probe`，`-P` 现禁用
-perf；`--probe` 与 `--list` 支持 text 和 JSON。`-q` 保留文本表格，原来无装饰
-的文本输出改用 `--quiet-all`。
-
-CLI 采用部分 turbostat 惯例，保留原生视图、格式和一秒区间。`Freq` 是 sysfs
-瞬时采样，不是 Avg_MHz/Bzy_MHz；默认 Busy 来自软件 procstat 记账，不是硬件
-C0。LPI 列与 Idle% 独立。功耗为 mW，`-J` 在旁边增加估算的区间焦耳数。README
-提供简短迁移表。
 
 ## 范围边界
 
-armstat 是面向 ARM64 Linux 服务器的区间采样工具。它报告 Linux
-sysfs/procfs/hwmon/perf 数据源，不替代 cpupower（频率与 governor 策略管理）、
-lm-sensors（完整传感器发现与配置）或 perf（任意事件跟踪与调用栈）。它不是
-守护进程、远程采集器、时序数据库或 Web 仪表盘，也不提供逐核功耗或逐核温度。
-绘图辅助工具只离线处理已保存的采集，不进行远程采集，也不增加交互式监控。
+armstat 是面向 ARM64 Linux 服务器的区间采样工具。它报告 Linux sysfs/procfs/
+hwmon/perf 数据源，不替代 cpupower（频率与 governor 策略管理）、lm-sensors
+（完整传感器发现与配置）或 perf（任意事件跟踪与调用栈）；不是守护进程、远程
+采集器、时序数据库或 Web 仪表盘，也不提供逐核功耗或温度。绘图辅助工具只离线
+处理已保存的采集。
 
-证据包是保存在采集旁边的普通文件。`--probe` 与 `--list` 是某一时刻的发现
-侧车，不是内嵌的采集元数据；区间导出 schema 仍为 9。PMU 探测只做 open-only
-检查，列表是静态元数据，两者都不能证明调度、每 CPU 可用性或硬件行为。这些
-必须在采集样本和目标服务器上确认。虚拟机/容器运行与主机结构检查只验证契约
-与可移植性。
+证据包是保存在采集旁的普通文件；`--probe`/`--list` 是发现侧车，不是内嵌的
+采集元数据，区间 schema 仍为 9。open-only PMU 结果与静态列表都不能证明调度、
+每 CPU 可用性或硬件行为，需在采集样本和目标服务器上确认。虚拟机/容器运行和
+主机结构检查只验证契约与可移植性。
+
 
 ## 导出画图
 
@@ -696,20 +656,16 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 | `ARMSTAT_REQUIRE_POWER`、`ARMSTAT_REQUIRE_TEMP` | 功耗/温度 |
 | `ARMSTAT_REQUIRE_MEMBW`、`ARMSTAT_REQUIRE_UNCORE` | 内存带宽/uncore 频率 |
 
-目标测试还检查选项、输出失败、probe 文本 schema 2、JSON probe 结构（身份、
-拓扑、空闲状态名、cpufreq、候选来源与 PMU）、温度策略与传感器列表（文本
-`temperature_policy: sensors`、`temp_sensors`，JSON `temperature.policy: sensors`
-且 `temperature.sensors` 槽位唯一且不含 `numa_node`）、raw dump 的
-温度段（仅存在传感器时输出 `Slot Label` 表）、
-输出和字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` 的
-requested events 探测、`-P` 的 JSON 探测、list JSON（`list_schema_version: 1`、
-groups、fields 与 PMU events）、文本 `--list` 的 `groups=` 行、区间/list/probe
-的 `-o -` 输出且不创建 `-` 文件、
-`-H all` 下的探测发现独立性、文本、JSON/CSV、时间戳、缺失值与资源用量。
-INT/TERM/HUP/QUIT 在 `-n 0` 下的优雅停止、`-n N` 有界部分捕获（JSON/NDJSON/
-CSV 输出合法、样本少于 N、stderr 完成数量与样本数一致）、继承 SIGHUP 忽略状态
-的保留，以及继承 INT/TERM/QUIT 忽略状态被覆盖后的停止行为也在检查范围内。
-稳定性采样检查 Busy/Idle 和所有强制能力的有效样本比例，默认至少 95%。
+目标测试还检查选项、输出失败、probe 文本 schema 2 与 JSON 结构（身份、拓扑、
+空闲状态名、cpufreq、候选来源、温度传感器与 PMU）、raw dump 温度行、输出和
+字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` requested events
+探测、`-P` JSON 探测、list JSON（`list_schema_version: 1`）与文本 `groups=`、
+区间/list/probe 的 `-o -` 且不创建 `-` 文件、`-H all` 下的探测独立性、
+文本/JSON/CSV、时间戳、缺失值、资源用量、INT/TERM/HUP/QUIT 在 `-n 0` 下的
+优雅停止、`-n N` 有界部分捕获（JSON/NDJSON/CSV 输出合法、样本少于 N、stderr
+完成数量与样本数一致）、继承 SIGHUP 忽略状态保留，以及继承 INT/TERM/QUIT
+忽略状态被覆盖后的停止行为。稳定性采样检查 Busy/Idle 和所有强制能力的有效样本
+比例，默认至少 95%。
 可调整 `ARMSTAT_MIN_VALID_PERCENT`、`ARMSTAT_MAX_RSS_KIB`、`ARMSTAT_MAX_OPEN_FDS`
 和 `ARMSTAT_MAX_DIAGNOSTIC_LINES`。汇总稳定性采样按独立的源库存计算 FD 上限：
 
@@ -749,18 +705,6 @@ make DESTDIR=/tmp/armstat-stage PREFIX=/usr install
 make DESTDIR=/tmp/armstat-stage PREFIX=/usr uninstall
 ```
 
-`PREFIX` 默认为 `/usr`。采集器和两个绘图命令位于 `bin`，共享绘图模块位于
-`share/armstat`，man 手册位于 `share/man/man8`，中英文 README/参考、`VERSION`
-和原样 `COPYING` 位于 `share/doc/armstat`。
-
-## 文档维护
-
-行为更新按以下顺序同步：
-
-```text
-代码 -> README.md -> README.zh-CN.md -> man/armstat.8
-     -> docs/REFERENCE.md -> docs/REFERENCE.zh-CN.md -> tests
-```
-
-README 保存用法，本文保存完整公式/契约，man 手册保存参数，AGENTS.md 保存
-维护规则。优先更新已有文档，精简时保留有意义的限制与失败语义。
+`PREFIX` 默认为 `/usr`。采集器和两个绘图命令在 `bin`，共享绘图模块在
+`share/armstat`，man 手册在 `share/man/man8`，中英文 README/参考、`VERSION`
+和原样 `COPYING` 在 `share/doc/armstat`。

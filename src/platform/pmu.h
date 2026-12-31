@@ -14,11 +14,8 @@
 
 struct pmu_event {
 	const char *name;
-	int fd;
 	int type;
 	unsigned long long config;
-	uint64_t value;
-	uint64_t prev_value;
 };
 
 /* Runtime diagnostics default on; the setting survives init/rebuild/close. */
@@ -35,8 +32,6 @@ int validate_pmu_event_list(const char *events);
 int resolve_pmu_event(const char *event, int *type,
 			      unsigned long long *config);
 
-/* Probe one event on one tracked CPU without creating runtime PMU state. */
-int probe_pmu_event(const char *event);
 /* Probe one event and report the probed CPU and open errno. */
 int probe_pmu_event_detailed(const char *event, int *cpu_id, int *err_out);
 /*

@@ -382,14 +382,6 @@ int read_cpu_freq(int tracked_idx, unsigned int *freq)
 	return 0;
 }
 
-int read_cpu_min_max_freq_checked(int tracked_idx,
-				  unsigned int *min, int *min_valid,
-				  unsigned int *max, int *max_valid)
-{
-	return read_cpu_min_max_freq_selected(tracked_idx, min, min_valid,
-					     max, max_valid, 1, 1);
-}
-
 int read_cpu_min_max_freq_selected(int tracked_idx,
 				 unsigned int *min, int *min_valid,
 				 unsigned int *max, int *max_valid,

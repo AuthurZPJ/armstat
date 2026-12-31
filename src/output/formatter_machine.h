@@ -7,6 +7,7 @@
 #define ARMSTAT_FORMATTER_MACHINE_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #include "formatter.h"
 
@@ -19,6 +20,7 @@ void machine_format_timestamp_iso(const struct interval_record *rec,
 				  char *buf, size_t buf_size);
 void machine_get_serialized_fields(enum field_scope scope,
 				   struct field_desc **fields, int *count);
+void machine_write_json_string(FILE *out, const char *value);
 
 void reset_json_state(void);
 void reset_csv_state(void);

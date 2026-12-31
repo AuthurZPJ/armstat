@@ -24,6 +24,7 @@
 #include <limits.h>
 #include "power.h"
 #include "power_internal.h"
+#include "collector.h"
 #include "sysfs_util.h"
 
 #define POWER_METER_NAME "power_meter"
@@ -59,33 +60,6 @@ static unsigned int temp_slot_mask;
 /* ============================================================================
  * SENSOR DISCOVERY
  * ============================================================================ */
-
-static void copy_sysfs_path(char dest[POWER_SYSFS_PATH_LEN], const char *src)
-{
-	if (!src) {
-		dest[0] = '\0';
-		return;
-	}
-
-	snprintf(dest, POWER_SYSFS_PATH_LEN, "%s", src);
-}
-
-static void copy_text(char *dest, size_t dest_len, const char *src)
-{
-	size_t len;
-
-	if (!dest || dest_len == 0)
-		return;
-	if (!src) {
-		dest[0] = '\0';
-		return;
-	}
-	len = strlen(src);
-	if (len >= dest_len)
-		len = dest_len - 1;
-	memcpy(dest, src, len);
-	dest[len] = '\0';
-}
 
 static void trim_label(char *text)
 {
@@ -220,18 +194,20 @@ static int discover_package_power_sensor(void)
 			continue;
 
 		if (package_power_candidate_count < POWER_MAX_CANDIDATES)
-			copy_sysfs_path(package_power_candidate_paths[
-					package_power_candidate_count], power_path);
+			copy_cstring(package_power_candidate_paths[
+				     package_power_candidate_count],
+				     POWER_SYSFS_PATH_LEN, power_path);
 		package_power_candidate_count++;
 		if (package_power_candidate_count == 1)
-			copy_sysfs_path(matched_path, power_path);
+			copy_cstring(matched_path, sizeof(matched_path), power_path);
 	}
 
 	closedir(hwmon_dir);
 	if (package_power_candidate_count != 1)
 		return -1;
 
-	copy_sysfs_path(package_power_sensor.sensor_path, matched_path);
+	copy_cstring(package_power_sensor.sensor_path,
+		     sizeof(package_power_sensor.sensor_path), matched_path);
 	package_power_sensor.is_microwatts = 1;
 	package_power_fd = open(matched_path, O_RDONLY | O_CLOEXEC);
 	package_power_available = 1;
@@ -341,7 +317,7 @@ static void store_temp_sensor(int slot, const char *path, const char *label,
 		return;
 	sensor = &temp_sensors[slot];
 
-	copy_text(unique, sizeof(unique), label && *label ? label : "temp");
+	copy_cstring(unique, sizeof(unique), label && *label ? label : "temp");
 	while (temp_label_in_use(unique)) {
 		suffix++;
 		snprintf(unique, sizeof(unique), "%.*s#%d",
@@ -349,9 +325,9 @@ static void store_temp_sensor(int slot, const char *path, const char *label,
 			 label && *label ? label : "temp", suffix);
 	}
 
-	copy_sysfs_path(sensor->sensor_path, path);
-	copy_text(sensor->label, sizeof(sensor->label), unique);
-	copy_text(sensor->source, sizeof(sensor->source), source);
+	copy_cstring(sensor->sensor_path, sizeof(sensor->sensor_path), path);
+	copy_cstring(sensor->label, sizeof(sensor->label), unique);
+	copy_cstring(sensor->source, sizeof(sensor->source), source);
 	sensor->present = 1;
 	sensor->fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (slot + 1 > temp_slot_count)

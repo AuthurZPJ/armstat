@@ -30,7 +30,6 @@ static int previous_terminal_columns;
 
 #define TEXT_COLUMN_GAP 2
 #define TEXT_ROW_KEY_WIDTH 5
-#define TEXT_MAX_SYSTEM_FIELDS 32
 #define TEXT_MAX_CPU_FIELDS 64
 #define TEXT_VALUE_BUF_LEN 128
 #define TEXT_TIMESTAMP_WIDTH 29
@@ -218,9 +217,6 @@ static int get_default_field_width(const struct field_desc *field)
 	switch (field->type) {
 	case FIELD_TYPE_DOUBLE:
 		width = 8;
-		break;
-	case FIELD_TYPE_LLONG:
-		width = 10;
 		break;
 	case FIELD_TYPE_INT:
 		width = 6;
@@ -529,10 +525,6 @@ static void serialize_text_summary_header(const struct text_layout *layout,
 
 static void serialize_text_cpu_header(const struct text_layout *layout)
 {
-	if (!any_fields_enabled(FIELD_SCOPE_CPU) &&
-	    !show_cpu && !is_pmu_enabled())
-			return;
-
 	printf("%-*s", TEXT_ROW_KEY_WIDTH, section_emit_cpu_identity() ? "CPU" : "");
 	for (int i = 0; i < layout->count; i++) {
 		print_text_separator();

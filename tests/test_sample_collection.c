@@ -467,7 +467,6 @@ static int fixture_policy_stat(const char *path, struct stat *st)
 }
 
 #define read_cpu_freq fixture_backend_read_cpu_freq
-#define read_cpu_min_max_freq_checked fixture_backend_read_cpu_min_max_freq_checked
 #define read_cpu_min_max_freq_selected fixture_backend_read_cpu_min_max_freq_selected
 #define configure_cpufreq_fd_cache fixture_backend_configure_cpufreq_fd_cache
 #define get_cpufreq_cached_fd_count fixture_backend_get_cpufreq_cached_fd_count
@@ -491,9 +490,6 @@ static int fixture_policy_stat(const char *path, struct stat *st)
 int read_cpu_freq(int tracked_idx, unsigned int *freq);
 
 /* Read min/max frequency with independent validity for min and max. */
-int read_cpu_min_max_freq_checked(int tracked_idx,
-				  unsigned int *min, int *min_valid,
-				  unsigned int *max, int *max_valid);
 int read_cpu_min_max_freq_selected(int tracked_idx,
 				 unsigned int *min, int *min_valid,
 				 unsigned int *max, int *max_valid,
@@ -543,7 +539,6 @@ void close_cpufreq(void);
 #include "../src/platform/cpufreq.c"
 #undef stat
 #undef read_cpu_freq
-#undef read_cpu_min_max_freq_checked
 #undef read_cpu_min_max_freq_selected
 #undef configure_cpufreq_fd_cache
 #undef get_cpufreq_cached_fd_count

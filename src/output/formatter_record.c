@@ -150,10 +150,9 @@ static void fill_record_summary(struct interval_record *rec,
 	rec->summary.interrupts = stats->interrupts;
 	rec->summary.soft_interrupts = stats->soft_interrupts;
 	rec->summary.ipc = stats->ipc;
-	rec->summary.pmu_count = get_pmu_event_count();
 	rec->summary.pmu_valid = stats->pmu_valid;
 
-	for (int i = 0; i < rec->summary.pmu_count; i++)
+	for (int i = 0; i < rec->pmu_event_count; i++)
 		rec->summary.pmu[i] = stats->pmu_delta[i];
 }
 

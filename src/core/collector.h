@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
+#include <ctype.h>
 #include "cpufreq.h"
 #include "cpuidle.h"
 
@@ -43,6 +44,26 @@ static inline void copy_cstring(char *dst, size_t dst_size, const char *src)
 		return;
 	}
 	snprintf(dst, dst_size, "%s", src);
+}
+
+/* Reject empty comma-separated tokens, including leading/trailing commas. */
+static inline int list_has_empty_token(const char *list, int only_space_tab)
+{
+	int need_value = 1;
+
+	for (const char *p = list; p && *p; p++) {
+		if (*p == ',') {
+			if (need_value)
+				return 1;
+			need_value = 1;
+			continue;
+		}
+		if (!(only_space_tab ? (*p == ' ' || *p == '\t') :
+		      isspace((unsigned char)*p)))
+			need_value = 0;
+	}
+
+	return need_value;
 }
 
 /*

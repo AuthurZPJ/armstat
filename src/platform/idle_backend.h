@@ -52,7 +52,6 @@ const char *get_busy_source_effective_name(void);
  */
 int busy_source_uses_schedstat_cpu(int cpu_id);
 
-int cpu_is_nohz_full(int cpu_id);
 int get_nohz_full_cpu_count(void);
 
 #endif /* ARMSTAT_IDLE_BACKEND_H */

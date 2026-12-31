@@ -9,90 +9,60 @@ This reference covers implementation, metric formulas, integration, and
 validation. The [README](../README.md) covers normal use;
 `man armstat` lists command-line options after installation.
 
-## Repository layout
+## Repository layout and architecture
 
 | Directory | Responsibility |
 |---|---|
-| `src/app/` | CLI and process lifecycle |
-| `src/core/` | Collection, aggregation, CPU inventory, sampling deadlines |
-| `src/platform/` | Linux/ARM telemetry backends |
-| `src/output/` | Field registry, owned records, serializers |
-| `scripts/` | Export loaders and plots |
+| `src/app/` | CLI, startup, sampling loop, signals, output lifecycle, command groups |
+| `src/core/` | Collector snapshots, sample caches, aggregation, CPU inventory, deadlines |
+| `src/platform/` | Linux/ARM procfs, sysfs, hwmon, cpufreq/cpuidle, power, PMU backends |
+| `src/output/` | Field registry, owned interval records, text/JSON/CSV/NDJSON serializers |
+| `scripts/` | Export loaders and plotting helpers |
 | `tests/` | Regression tests and ARM64 target acceptance |
-| `man/`, `docs/` | Installed manual and reference |
 
-Headers are private interfaces beside their implementations; there is no
-public C library API.
+Headers are private interfaces beside their implementations; there is no public C
+library API. The pipeline is `collect sys_snapshot -> calculate interval_stats ->
+build interval_record -> serialize`. Collection reads raw samples, aggregation
+derives deltas/percentages/rates, and serializers consume one self-contained
+record rather than pointers into mutable snapshot data. Raw diagnostics use
+`output/formatter_raw.c` directly after one snapshot, bypassing aggregation and
+display selection.
 
-## Runtime architecture
+The first snapshot is the baseline. Later samples use monotonic deadlines anchored
+to it; collection/output time reduces the next wait, fully missed deadlines are
+skipped, and formulas always use measured `interval_delta_us`. With `-d`, each
+emitted interval reports collection, aggregation, output time (including record
+building and flushing), and skipped deadlines on stderr. Output is synchronous;
+backpressure increases measured intervals.
 
-```text
-collect sys_snapshot -> calculate interval_stats -> build interval_record -> serialize
-```
-
-| Module | Owned work |
-|---|---|
-| `app/armstat_cli.c`, `app/armstat.c` | Options, startup, sampling loop, signals, output finalization, cleanup |
-| `app/command.c` | Command process groups, launch gate, terminal access, signal forwarding, wait status |
-| `core/collector.c` | Raw snapshot orchestration and shared accessors |
-| `core/sample_cache.c` | Reusable buffers, cached reads, slow refresh |
-| `core/aggregator.c` | Interval deltas, validity, CPU/package aggregation, baseline commit |
-| `output/columns.c` | Field descriptors and visibility |
-| `output/formatter_record.c`, `formatter_values.c` | Owned record values and typed accessors |
-| `output/formatter_text.c`, `formatter_json.c`, `formatter_csv.c` | Serialization; machine helpers in `formatter_machine.c` |
-
-Collection reads raw samples; aggregation derives interval deltas, percentages,
-and rates. Serializers consume one self-contained record rather than retaining
-pointers into mutable snapshot data.
-Raw diagnostics use `output/formatter_raw.c` directly after one snapshot,
-bypassing interval aggregation and the selected display fields.
-
-The first snapshot establishes a baseline. Later samples use monotonic deadlines
-anchored to it; collection/output time reduces the next wait. Fully missed
-deadlines are skipped, and formulas always use measured `interval_delta_us`.
-With `-d`, each emitted interval reports collection, aggregation, output time
-(including record construction and flushing), and skipped deadlines on stderr.
-Output remains synchronous; backpressure increases measured intervals.
-
-Command mode (`armstat [options] -- command [args...]`) completes initialization
-before launch, then establishes a fresh baseline immediately before releasing
-the child to exec. After wait/reap, one completion snapshot yields one interval.
-The window includes small collection, launch, and wait overheads.
-The child has its own process group; INT/TERM/QUIT are forwarded, and an
-inherited SIGHUP ignore is preserved for both armstat and the command
-(nohup-style runs); otherwise HUP is forwarded too. Foreground terminal access
-and shell stop/continue behavior are preserved. A stop request received during
-initialization prevents command launch and reports the interruption instead of
-forking the command.
-Initialization failure prevents execution. CPU hotplug that resets the window,
-collection failure, or output failure returns 1 without claiming a valid sample.
-Successful measurement/output preserves the child status, including nonzero
-exits: not found 127, other exec failures 126, signal termination 128+signal.
-Statistics still describe selected CPU/platform activity, not per-process work.
-
-Interval mode handles INT, TERM, HUP, and QUIT itself. Handlers are installed
-before collector setup so a stop request during baseline preparation still
-finalizes output. INT, TERM, and QUIT are installed even when inherited as
-SIG_IGN, such as non-interactive background jobs; an inherited HUP ignore is
-preserved for nohup-style runs. Partial-capture behavior is described under
-output lifecycle.
+Command mode completes initialization, establishes a fresh baseline immediately
+before releasing the child to exec, then emits one interval from a completion
+snapshot after wait/reap; the window includes collection, launch, and wait
+overheads. The child has its own process group; INT/TERM/QUIT are forwarded, and
+an inherited SIGHUP ignore is preserved on both sides (nohup-style), otherwise HUP
+is forwarded too. Foreground terminal access and shell stop/continue behavior are
+preserved. A stop request during initialization prevents launch and reports the
+interruption. Initialization failure prevents execution; hotplug resetting the
+window, collection failure, or output failure returns 1 without claiming a valid
+sample. Successful measurement/output preserves child status: not found 127,
+other exec failures 126, signal termination 128+signal. Statistics describe
+selected CPU/platform activity, not per-process work. Interval mode handles INT,
+TERM, HUP, and QUIT itself; handlers are installed before collector setup so a
+stop during baseline preparation still finalizes output. INT/TERM/QUIT override
+inherited SIG_IGN for background jobs; an inherited HUP ignore is preserved.
 
 ### CPU identity
 
-`cpu_id` is the real Linux ID used in paths and output. `tracked_idx` is the
-dense index into the selected online set. `cpu_inventory.c` owns present,
-online, and selected membership; use `for_each_tracked_cpu` for traversal.
-ID and tracked-index lookups and filter membership take constant time. Package
-aggregation runs only when package rows can be emitted.
-`--cpu` filters collection and CPU-derived aggregates, while global counters
-and platform sensors keep their own scope. IDs `0..1023` are representable;
-larger inventories are reported as truncated.
-
-Hotplug checks the compact online mask, avoiding directory scans until a change
-or read failure; full scans use two observations to debounce changes. A rebuild
-resets CPU-dependent caches, topology, PMU, and aggregation. The rebuild sample
-is a new baseline; clocks are recaptured after it so rebuild time is excluded
-from the next measurement.
+`cpu_id` is the real Linux ID used in paths/output; `tracked_idx` is the dense
+index into the selected online set. `cpu_inventory.c` owns present, online, and
+selected membership; `for_each_tracked_cpu` traverses it. Lookups are constant
+time, and package aggregation runs only when package rows can emit. `--cpu`
+filters collection and CPU-derived aggregates; global counters and platform
+sensors keep their own scope. IDs `0..1023` are representable; larger inventories
+are reported as truncated. Hotplug checks the compact online mask and scans only
+after a change/failure, using two observations to debounce. A rebuild resets
+CPU-dependent caches, topology, PMU, and aggregation; the rebuild sample is a new
+baseline and clocks are recaptured after it.
 
 ### Sampling layers
 
@@ -102,39 +72,32 @@ from the next measurement.
 | Slow refresh | Frequency limits, governor, boost, cpuidle disable flags |
 | Per interval | Selected frequency, Busy/Idle, LPI, power, temperature, bandwidth, PMU inputs |
 
-Slow data starts with a full refresh, then advances a rolling CPU cursor after
-the fast snapshot. Credits accumulate at `selected_cpus / 5s`, permitting zero
-refreshes in a short interval. Verified shared cpufreq policy directories share
-Min/Max/Governor reads and cached values; current frequency remains per CPU.
-Each sweep rechecks policy identities, including replacements without CPU hotplug.
-Frequency configuration and cpuidle disable refreshes share a measured time
-budget: 1% of the interval, bounded to 50 us–2 ms. An estimate of unit cost
-avoids starting work unlikely to fit, retaining unused credits for later samples.
-A single backend read cannot be interrupted and may exceed this budget.
-The five-second sweep is a target, not a guaranteed freshness bound.
+Slow data starts with a full refresh, then advances a rolling CPU cursor after the
+fast snapshot. Credits accumulate at `selected_cpus / 5s`, allowing zero
+refreshes in short intervals. Verified shared cpufreq policy directories share
+Min/Max/Governor reads and cache; current frequency stays per CPU. Each sweep
+rechecks policy identities, including replacements without CPU hotplug.
+Frequency-config and cpuidle-disable refreshes share a budget of 1% of the
+interval, bounded to 50 us–2 ms; a unit-cost estimate retains unused credits, and
+a single backend read cannot be interrupted. The five-second sweep is a target,
+not a guaranteed freshness bound. Failed reads invalidate affected values; cached
+values expire after `max(2 × target sweep, 2 × sample interval)`. Refresh follows
+the fast snapshot, so updates/failures usually appear next sample; age is checked
+while copying. `-d` reports units, work/budget time, last sweep duration, maximum
+age, and stale/unavailable CPU counts; runtime disable changes follow the cursor.
 
-Failed configuration reads invalidate the affected values. Cached values also
-expire after `max(2 × target sweep, 2 × sample interval)` without a successful
-refresh. Since refresh follows the fast snapshot, updated or failed reads
-usually appear in the next sample; age is checked while copying each snapshot.
-`-d` describes the cache after refresh and reports units, work/budget time,
-the last completed sweep duration, maximum configuration age, and
-stale/unavailable CPU counts. Runtime disable changes take effect as the cursor advances.
-
-Reads follow selected fields and scopes. `/proc/stat` is parsed once when
+Reads follow selected fields/scopes. `/proc/stat` is parsed once when
 Busy/Idle/IOWait or system counters need it; LPI-only output does not need it.
-cpuidle reads only selected states and counter families: residency does not
-require usage, and usage alone does not require time. With no LPI demand,
-collection skips cpuidle initialization and its availability warnings;
-`--probe` discovers capabilities independently of `-s`/`-H`. Cached cpufreq/cpuidle
-FDs and a cached procstat stream reduce repeated opens and parsing. Frequency
-reads distinguish current frequency, uncore, and each selected configuration
-field. Counter FD budgets account for the open PMU/inherited descriptors and
-leave 64 runtime slots; excess counters use temporary descriptors. Missing or
-denied counter paths retry with a 250 ms to 5 s backoff and reset on CPU rebuild.
-Schedstat is attempted once per sample even when unavailable. Output
-likewise skips CPU/package record construction when those scopes cannot emit.
-A best-effort nice-value reduction before sampling is nonfatal if denied.
+cpuidle reads only selected states/families (residency does not require usage,
+and vice versa); with no LPI demand, cpuidle initialization and availability
+warnings are skipped, while `--probe` discovers independently of `-s`/`-H`.
+Cached cpufreq/cpuidle FDs and procstat stream reduce opens/parsing. Frequency
+reads distinguish current, uncore, and each configuration field. Counter FD
+budgets cover open PMU/inherited descriptors and leave 64 runtime slots; excess
+counters use temporary descriptors. Missing/denied counter paths retry with
+250 ms–5 s backoff and reset on CPU rebuild; schedstat is attempted once per
+sample. Output skips unselected CPU/package records. Best-effort nice reduction
+is nonfatal.
 
 ## Metric invariants and sources
 
@@ -311,43 +274,41 @@ contracts below.
 
 Default output is SUM; `-a` adds CPU live metrics and Pkg/Core/Node topology,
 without package aggregate rows, frequency configuration, or LPI usage.
-`-s all` adds those omitted groups. These built-in views include available IPC;
-raw PMU counts always require explicit requests.
-`MemBW` requires explicit `-s membw` (or `mem`) or `-s mem_bw`; these can be
-combined with other selections, such as `-s all,membw`. Default, `-S`, `-a`,
-and `-s all` do not enable it.
+`-s all` adds those omitted groups. Built-in views include available IPC; raw PMU
+counts always require explicit requests. `MemBW` requires explicit `-s membw`
+(or `mem`) or `-s mem_bw`, alone or combined with other selections; default,
+`-S`, `-a`, and `-s all` do not enable it.
+
 `freq` selects current frequency/UncoreFreq, `freq-config` selects
 Min/Max/Governor/Boost, `idle` selects residency and Busy/Idle/IOWait, and
-`idle-usage` selects per-CPU state-entry rates.
-`temp` selects summary temperature slots; stable IDs `temp_vdie0`–`temp_vdie3`
-(JSON aliases `temp0`–`temp3`) are the reliable selectors. Runtime text headers
-use the discovered sensor labels, while JSON/CSV keys stay `temp0`–`temp3`.
-`--list` is static metadata and reports the default `TempN` labels.
-Temperatures are summary-only; there is no per-CPU or per-core temperature
-field in the registry or exports.
+`idle-usage` selects per-CPU state-entry rates. `temp` selects summary
+temperature slots; stable IDs `temp_vdie0`–`temp_vdie3` (JSON aliases
+`temp0`–`temp3`) are the reliable selectors. Runtime text headers use discovered
+sensor labels while JSON/CSV keys stay `temp0`–`temp3`; `--list` is static
+metadata and reports the default `TempN` labels. Temperatures are summary-only;
+there is no per-CPU or per-core temperature field in the registry or exports.
 
-Groups match without case and take precedence over exact stable IDs, which
-take precedence over text/JSON aliases. Shared aliases select fields without
-expanding row scopes. Stable CPU field IDs and the `cpu`, `core`, `numa`,
-`freq-config`, and `idle-usage` groups enable CPU rows. Package field IDs and
-`pkg`/`package` enable package rows. CPU-only aliases such as `Min`, `Governor`,
-and `lpi0_usage` also enable CPU rows.
+Groups match without case and take precedence over exact stable IDs, which take
+precedence over text/JSON aliases. Shared aliases select fields without expanding
+row scopes. Stable CPU field IDs and the `cpu`, `core`, `numa`, `freq-config`,
+and `idle-usage` groups enable CPU rows. Package field IDs and `pkg`/`package`
+enable package rows. CPU-only aliases such as `Min`, `Governor`, and `lpi0_usage`
+also enable CPU rows.
+
 `-s cpu` alone supplies common CPU live metrics without SUM and preserves
 explicit hide exclusions; combined selections use the requested fields and
 scopes. Independent PMU/IPC/energy requests retain their required SUM output.
-CPU filtering retains the selected-CPU SUM alongside expanded CPU rows;
-the `-s cpu` shortcut stays CPU-only, and package rows follow selection.
-Global counters and platform sensors keep their own scope.
-The first `-s` replaces earlier views: `-a -s cpu` selects
-the CPU shortcut; `-s cpu -a` selects the expanded live view.
-Repeated `-s` extends the whitelist, including the full `-s all` selection,
-without restoring unrelated groups hidden by `-H`, including explicitly
-requested PMU, IPC, or energy fields; explicitly selecting a hidden group or
-field restores it. Unknown tokens fail at startup and point to
-`armstat --list`. If discovery leaves the selected view with only CPU row IDs
-and no data columns, startup fails and prints Next hints for `--list`,
-`--probe`, and `-S`/summary fields. Visible columns with unavailable sample
-values remain valid selections.
+CPU filtering retains the selected-CPU SUM alongside expanded CPU rows; the
+`-s cpu` shortcut stays CPU-only, and package rows follow selection. Global
+counters and platform sensors keep their own scope. The first `-s` replaces
+earlier views: `-a -s cpu` selects the CPU shortcut; `-s cpu -a` selects the
+expanded live view. Repeated `-s` extends the whitelist, including the full
+`-s all` selection, without restoring unrelated groups hidden by `-H`, including
+explicitly requested PMU, IPC, or energy fields; explicitly selecting a hidden
+group or field restores it. Unknown tokens fail at startup and point to
+`armstat --list`. If discovery leaves only CPU row IDs and no data columns,
+startup fails and prints Next hints for `--list`, `--probe`, and `-S`/summary
+fields. Visible columns with unavailable sample values remain valid selections.
 
 ### Stable interval metadata
 
@@ -641,52 +602,34 @@ armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
 Run discovery and capture with the same permissions. `probe.json`
 (`probe_schema_version: 2`) records identity, topology, candidate sources,
 cpufreq availability, temperature policy and sensor list, and open-only PMU
-results; `fields.json`
-(`list_schema_version: 1`) records the static field registry. They are
-sidecars: the interval capture remains `schema_version=9`, and the bundled plot
-loaders read only the capture. Probe does not prove scheduling or per-CPU PMU
-availability; the capture does. When the capture requests events, use the same
-explicit PMU/IPC selection (`-p`, `-I`, or `-s ipc`) with `--probe` so the
-sidecar records the requested-group open result. For automation, use bounded
-`-n N`, `-o FILE`, and JSON/NDJSON; `-n 0` is unlimited. In command mode, use
-`-o` with machine formats so child stderr cannot mix with statistics.
-Probe and list files describe one moment; captures do not embed them, so keep
-them with the capture and record the command line or selection used. A bounded
-capture interrupted by a signal exits 0 but reports the completed count on
-stderr; check that diagnostic or the sample count when completeness matters.
+results; `fields.json` (`list_schema_version: 1`) records the static registry.
+They are sidecars: the capture remains `schema_version=9`, and plot loaders read
+only the capture. Probe does not prove scheduling or per-CPU availability; the
+capture does. When the capture requests events, use the same explicit PMU/IPC
+selection (`-p`, `-I`, or `-s ipc`) with `--probe` so the sidecar records the
+requested-group open result. For automation, use bounded `-n N`, `-o FILE`, and
+JSON/NDJSON; `-n 0` is unlimited. In command mode use `-o` with machine formats.
+Probe/list files describe one moment and are not embedded; keep them beside the
+capture and record the command line or selection used. A bounded capture
+interrupted by a signal exits 0 but reports the completed count on stderr.
 
-### CLI migration
-
-Canonical aliases are `-n`/`--num_iterations`, `-N`/`--header_iterations`,
-`-S`/`--Summary`, `-J`/`--Joules`, `-o`/`--out`, and `-D`/`--Dump`.
-Long names are case-sensitive; previous spellings and `-O` are not accepted.
-Probe is only `--probe`, and `-P` now disables perf. `-q` keeps the text table;
-use `--quiet-all` for the former undecorated text output. `--probe` and
-`--list` support text and JSON.
-
-The CLI adopts selected turbostat conventions while retaining native views,
-formats, and the one-second interval. `Freq` is a sysfs point sample, not
-Avg_MHz/Bzy_MHz; default Busy is software procstat accounting, not hardware C0.
-LPI columns remain independent of Idle%. Power is mW and `-J` adds estimated
-interval joules alongside it. The README contains the compact migration table.
 
 ## Scope and boundaries
 
 armstat is an interval sampler for ARM64 Linux servers. It reports Linux
-sysfs/procfs/hwmon/perf sources and does not replace cpupower (frequency and
-governor policy management), lm-sensors (full sensor discovery and
-configuration), or perf (arbitrary event tracing and call stacks). It is not a
-daemon, remote collector, time-series database, or web dashboard, and it does
-not provide per-core power or temperature. Plotting helpers operate offline on
-saved captures; they do not collect remotely or add interactive monitoring.
+sysfs/procfs/hwmon/perf sources and does not replace cpupower (frequency/governor
+policy management), lm-sensors (full sensor discovery/configuration), or perf
+(arbitrary tracing/call stacks). It is not a daemon, remote collector,
+time-series database, or web dashboard, and provides no per-core power or
+temperature. Plotting helpers operate offline on saved captures.
 
-Evidence bundles are ordinary files kept beside a capture. `--probe` and
-`--list` are point-in-time discovery sidecars, not embedded capture metadata;
-the interval export schema stays 9. Probe PMU results are open-only, list output
-is static metadata, and neither proves scheduling, per-CPU availability, or
-hardware behavior. Confirm those in the capture and on the target server.
-VM/container runs and host structural checks validate contracts and portability
-only.
+Evidence bundles are ordinary files beside a capture. `--probe`/`--list` are
+point-in-time discovery sidecars, not embedded capture metadata; the interval
+schema stays 9. Open-only PMU results and static list output do not prove
+scheduling, per-CPU availability, or hardware behavior; confirm those in the
+capture and on the target server. VM/container runs and host structural checks
+validate contracts and portability only.
+
 
 ## Plotting exports
 
@@ -730,80 +673,47 @@ mixed exports that contain their required scope. Use their `--help` and input
 
 Multiple positional inputs compare captures. `--label` may be repeated once per
 input; without it, labels default to file stems. Duplicate names (including
-explicit duplicates) are numbered, empty labels and a label count that differs
-from the input count are errors.
+explicit duplicates) are numbered; empty labels and a label count differing from
+the input count are errors.
 
-Summary comparisons resolve the requested preset or `--y`/`--y2` on every input
-and require the resulting fields to match. A preset such as `freq` or `sysstat`
-can resolve differently when optional `uncore_freq` or `mem_bw` is present in
-only one capture; the error asks for matching exports or explicit fields.
-CPU comparisons apply `--cpu-filter` to every input, then overlay the
-intersection of the selected CPU IDs. An empty intersection is an error. Common
-CPUs with no primary-field data in any input are reported and skipped; missing
-per-input primary or secondary lines are reported and skipped, and at least one
-line for each requested field must remain. `--group-by` and `--top` are rejected
-for multiple inputs because grouping and ranking are per capture; compare
-captures separately for those modes, or use `--cpu-filter` to narrow a
-comparison. `--list-fields` and `--list-cpus` accept only a single input.
+Summary comparisons resolve the preset or `--y`/`--y2` on every input and require
+the resulting fields to match. A preset such as `freq` or `sysstat` can resolve
+differently when optional `uncore_freq` or `mem_bw` is present in only one
+capture; the error asks for matching exports or explicit fields. CPU comparisons
+apply `--cpu-filter` to every input, then overlay the intersection of selected
+CPU IDs. An empty intersection is an error. Common CPUs with no primary-field
+data in any input are reported and skipped; missing per-input primary or
+secondary lines are reported and skipped, and at least one line for each
+requested field must remain. `--group-by` and `--top` are rejected for multiple
+inputs because grouping and ranking are per capture; compare separately or use
+`--cpu-filter` to narrow. `--list-fields` and `--list-cpus` accept one input.
 
-Comparison legend labels use `label:field` for summaries and
-`label:cpuN:field` for CPUs. A single input keeps its existing legend
-(`field`, `cpuN:field`, or grouped labels) unless `--label` is supplied, and
-always keeps its existing automatic output name (`stem__...`). Comparison
-output names start with `compare__` and include the labels, a CPU selection for
-CPU plots, and the metric; they are written beside the first input or under
-`--output-dir`. An explicit `-o`/`--output` overrides automatic naming.
+Comparison legends use `label:field` for summaries and `label:cpuN:field` for
+CPUs. A single input keeps its existing legend (`field`, `cpuN:field`, or grouped
+labels) unless `--label` is supplied, and keeps its automatic output name
+(`stem__...`). Comparison names start with `compare__` and include labels, a CPU
+selection for CPU plots, and the metric; they are written beside the first input
+or under `--output-dir`. An explicit `-o`/`--output` overrides automatic naming.
 
-`--start-time` and `--end-time` filter retained samples by their real sample
-timestamps for JSON, NDJSON, and CSV in the loader. Either bound may be omitted;
-both form a closed interval. Accepted values are ISO 8601 with an offset, naive
-ISO 8601 interpreted in the local timezone of the plotting process, or Unix
-seconds. Offsets are recommended for comparable captures across hosts. Bounds
-are compared at nanosecond precision in this order: `timestamp_ns`, `timestamp`,
-then `timestamp_iso`. They are exact instants, so a whole-second end bound does
-not include a sample later within that second; provide fractional seconds when
-that is intended. `--sample-range` is applied first using each input's own
-one-based sample numbering, then the time window. Missing or unparseable
+`--start-time` and `--end-time` filter retained samples by real timestamps for
+JSON, NDJSON, and CSV in the loader. Either bound may be omitted; both form a
+closed interval. Accepted values are ISO 8601 with an offset, naive ISO 8601 in
+the plotting process's local timezone, or Unix seconds; offsets are recommended
+across hosts. Bounds compare at nanosecond precision in this order:
+`timestamp_ns`, `timestamp`, then `timestamp_iso`. They are exact instants, so a
+whole-second end bound excludes a sample later within that second; provide
+fractional seconds when intended. `--sample-range` is applied first using each
+input's own one-based numbering, then the time window. Missing or unparseable
 timestamps on selected samples, an empty result, and a start later than end are
-errors; samples lacking timestamps are not silently reconstructed from sample
-indices. Time-window filtering preserves missing-value gaps and recomputes
-available numeric fields from the retained samples.
+errors; samples lacking timestamps are not reconstructed from sample indices.
+Time-window filtering preserves missing-value gaps and recomputes available
+numeric fields from retained samples.
 
 For comparisons, time axes are aligned by absolute timestamp and normalized to
 the first input's timezone; a mix of real-time and sample-number axes is an
 error. If every input falls back to sample numbers, series are overlaid by
 sample number. A single input retains the existing fallback and timezone
 behavior.
-
-Core grouping uses `(package, core)` identity. Average ranking is the arithmetic
-mean of visible samples, not duration weighted. Entities with no primary data
-are reported and skipped; a missing secondary field skips only that line.
-All formats are scanned completely for validation, decoding JSON/NDJSON one sample
-at a time. Loaders retain only the selected window, CPU filter, and requested
-fields; `--top` ranks the retained CPU series rather than limiting loading.
-Rolling smoothing takes linear work in the sample count. After smoothing,
-large series target about 4000 rendered points per line, retaining first/last
-points and extrema of each bucket plus every gap boundary. Numerous gaps can
-exceed that target. Ranking and aggregation still use all selected samples.
-
-Loaders reject unsupported/fractional schema versions, duplicate JSON keys or
-CPU IDs, malformed sections, nonstandard numeric constants, noncontiguous
-intervals, duplicate CSV columns, and row-width mismatches. Oversized numbers
-outside floating-point range become gaps. Missing data and smoothing never
-substitute stale samples.
-
-Real time is used only when all selected timestamps are valid and increasing;
-otherwise the whole axis uses sample numbers. Export timezone offsets are
-preserved; changing offsets normalize to UTC. Parsing supports nine-digit
-fractions and compact offsets such as `+0800` on Python 3.10 while retaining
-original timestamp metadata.
-
-Fields/axes show canonical units; long same-unit labels use `Value (unit)` with
-field names in the legend. Legend space is measured after rendering, and the
-summary palette covers all ten idle/LPI lines. Headless rendering writes a
-temporary file beside the destination and replaces it atomically on success.
-Existing permissions are preserved; new files use `0666 & ~umask`. Directory
-or rendering failures report a clean error and preserve existing output.
 
 ## Build and validation
 
@@ -855,25 +765,16 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 | `ARMSTAT_REQUIRE_POWER`, `ARMSTAT_REQUIRE_TEMP` | Power / temperature |
 | `ARMSTAT_REQUIRE_MEMBW`, `ARMSTAT_REQUIRE_UNCORE` | Memory bandwidth / uncore frequency |
 
-The target test also checks options, output failures, probe text schema 2,
-JSON probe structure (identity, topology, idle names, cpufreq, candidates, and
-PMU), temperature policy and sensor list (`temperature_policy: sensors`,
-`temp_sensors`; JSON `temperature.policy: sensors` and `temperature.sensors`
-with unique slots and no `numa_node`), raw dump temperature
-section (`Slot Label` table only when sensors
-exist),
-output and field metadata omit `cpu.temp`/`cpu_temp_c`, requested-event probes
-for `-p`, `-I`, and `-s ipc`, no-perf JSON
-probe (`-P`), list JSON
-(`list_schema_version: 1`, groups, fields, and PMU events), text list `groups=`
-rows, `-o -` for interval/list/probe without creating a `-` file, probe discovery
-under `-H all`, text, JSON/CSV, timestamps, missing values, and resources. It
-also checks INT/TERM/HUP/QUIT shutdown with `-n 0` and bounded `-n N` partial
-captures for JSON, NDJSON, and CSV (valid output, fewer than N samples, stderr
-count matching the emitted samples), plus preserved inherited SIGHUP ignore and
-overridden inherited INT/TERM/QUIT ignore. A
-soak checks Busy/Idle and every required capability's valid-sample ratio,
-defaulting to at least 95%.
+The target test also checks options, output failures, probe text/JSON schema 2
+(identity, topology, idle names, cpufreq, candidates, sensors, PMU), raw-dump
+temperature rows, absent `cpu.temp`/`cpu_temp_c`, requested-event probes for
+`-p`/`-I`/`-s ipc`, no-perf JSON probe, list JSON/text `groups=`, `-o -` for
+interval/list/probe without a `-` file, probe under `-H all`, text/JSON/CSV,
+timestamps, missing values, resources, INT/TERM/HUP/QUIT shutdown at `-n 0`,
+bounded partial captures (JSON/NDJSON/CSV; fewer than N samples, matching stderr
+count), preserved inherited SIGHUP ignore, and overridden INT/TERM/QUIT ignore.
+A soak checks Busy/Idle and required capabilities' valid-sample ratio (default
+at least 95%).
 Tune `ARMSTAT_MIN_VALID_PERCENT`, `ARMSTAT_MAX_RSS_KIB`, `ARMSTAT_MAX_OPEN_FDS`,
 and `ARMSTAT_MAX_DIAGNOSTIC_LINES` as needed. The summary soak computes its FD
 ceiling independently of observed usage:
@@ -884,36 +785,32 @@ max(256, inherited FDs + 64 + 2 * representable present CPUs
          + existing per-CPU state0..7/time paths)
 ```
 
-The event pair reserves two perf descriptors per CPU even if perf is currently
-unavailable. Shared cpufreq policies still need one current-frequency descriptor
-per CPU; summary LPI reads retain `time` descriptors, without `usage`. The 64
-extra slots cover procfs, temperature sensors (up to 16), power, uncore,
-bandwidth, and temporary reads. The resource inventory counts temperature
-sensors as labeled discovery: `thermal_zoneN/temp` then `hwmon tempM_input` up
-to 16. These descriptors are
-covered by the 64-slot
-reserve rather than added to the automatic ceiling formula.
+The event pair reserves two perf descriptors per CPU even if perf is unavailable;
+shared cpufreq policies still need one current-frequency descriptor per CPU, and
+summary LPI reads retain `time` descriptors without `usage`. The 64 extra slots
+cover procfs, temperature sensors (up to 16), power, uncore, bandwidth, and
+temporary reads; labeled temperature discovery (`thermal_zoneN/temp`, then
+`hwmon tempM_input`, up to 16) is covered by that reserve, not the ceiling.
 Source discovery refreshes during the soak and before rejecting an exceeded
-automatic budget to allow hotplug and recovery; an explicit
-`ARMSTAT_MAX_OPEN_FDS` always takes precedence. The ceiling is not
-clipped to the launch-time soft `RLIMIT_NOFILE`: PMU initialization can raise it,
-and the collector already reduces sysfs caching when the actual limit is low.
+automatic budget to allow hotplug/recovery; explicit `ARMSTAT_MAX_OPEN_FDS`
+wins. The ceiling is not clipped to launch-time soft `RLIMIT_NOFILE`, since PMU
+initialization can raise it and the collector reduces sysfs caching when the
+actual limit is low.
 
 After `/proc/stat` is open and a one-second warmup completes, the monitor checks
 FDs left after accounting for expected source caches, perf, stdio, and inherited
-descriptors. Duplicate opens of a cached source count as extra FDs; these
-unaccounted descriptors may never exceed the 64-slot runtime reserve. It uses
-one-second window minima to ignore temporary reads and requires at least three
-complete windows to assess sustained growth. Source-inventory changes restart
-that observation and allow old caches a transition period of at least one second
-or two sample intervals, whichever is longer. Short captures explicitly report
-that growth was not checked; they still check sampled peak RSS and FD usage
-against the ceilings.
+descriptors. Duplicate opens of a cached source count as extra FDs; unaccounted
+descriptors may never exceed the 64-slot reserve. It uses one-second window minima
+to ignore temporary reads and requires at least three complete windows to assess
+growth. Source-inventory changes restart observation and allow old caches a
+transition period of at least one second or two sample intervals, whichever is
+longer. Short captures report growth was not checked but still check sampled peak
+RSS and FD usage.
 
 Release acceptance requires host tests, analysis, sanitizer tests, real plots,
-capability-enforced target tests, inspected text/summary/JSON/CSV samples, and a
-sustained run on the physical server. VM/container results prove portability
-and contracts, not physical PMU, idle, power, temperature, or bandwidth behavior.
+capability-enforced target tests, inspected exported samples, and a sustained run
+on the physical server. VM/container results prove portability and contracts, not
+physical PMU, idle, power, temperature, or bandwidth behavior.
 
 ## Installation
 
@@ -925,18 +822,5 @@ make DESTDIR=/tmp/armstat-stage PREFIX=/usr uninstall
 
 Default `PREFIX` is `/usr`. Installation places the collector and two plot
 commands in `bin`, shared plot modules in `share/armstat`, the manual in
-`share/man/man8`, and README/reference pairs, `VERSION`, and unmodified
-`COPYING` under `share/doc/armstat`.
-
-## Documentation maintenance
-
-Keep behavior updates synchronized in this order:
-
-```text
-code -> README.md -> README.zh-CN.md -> man/armstat.8
-     -> docs/REFERENCE.md -> docs/REFERENCE.zh-CN.md -> tests
-```
-
-Keep usage in README, full formulas/contracts here, options in the manual, and
-contribution rules in AGENTS.md. Update existing documents before adding a
-file; retain meaningful limits and failure behavior when shortening prose.
+`share/man/man8`, and README/reference pairs, `VERSION`, and unmodified `COPYING`
+under `share/doc/armstat`.

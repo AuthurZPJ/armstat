@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
 """Shared loader for armstat machine-readable exports.
 
-Consolidates the JSON/NDJSON/CSV loaders, field-alias maps, canonicalizers, field
-resolvers, series slicers, and CSV row counters that were previously
-duplicated between plot_sum.py and plot_cpu.py.
+Consolidates the JSON/NDJSON/CSV loaders, field-alias maps, canonicalizers, and
+field resolvers that were previously duplicated between plot_sum.py and
+plot_cpu.py.
 
 Public interface:
     - FIELD_ALIASES: unified alias map (flat, scope-agnostic)
@@ -15,8 +15,6 @@ Public interface:
     - resolve_field_name(requested, available_fields) -> str
     - resolve_common_field(requested, series_list, sources) -> str
     - parse_time_bound / parse_time_window / sample_timestamp_ns
-    - slice_summary_series / slice_cpu_series
-    - count_csv_summary_samples / count_csv_cpu_samples
     - collect_numeric_fields (overloaded for both data shapes)
 """
 
@@ -359,23 +357,6 @@ def detect_export_format(path: Path) -> str:
     raise SystemExit(f"Unsupported input format for {path}. Use armstat JSON, NDJSON, or CSV exports.")
 
 
-def decode_json_sample(text: str, path: Path) -> object:
-    try:
-        return json.loads(
-            text,
-            object_pairs_hook=reject_duplicate_json_keys,
-            parse_constant=reject_nonstandard_json_constant,
-        )
-    except DuplicateJsonKeyError as exc:
-        raise SystemExit(
-            f"{path} contains duplicate JSON key {exc.key!r}."
-        ) from exc
-    except InvalidJsonConstantError as exc:
-        raise SystemExit(
-            f"{path} contains non-standard JSON constant {exc.value!r}."
-        ) from exc
-
-
 def iter_json_samples(path: Path) -> Iterator[object]:
     """Decode the entire array one sample at a time, without retaining it.
 
@@ -464,29 +445,6 @@ def iter_json_samples(path: Path) -> Iterator[object]:
             raise json.JSONDecodeError("Extra data after JSON array", buffer, position)
 
 
-def load_json_export(path: Path) -> object:
-    """Compatibility helper; plotting loaders consume iter_json_samples."""
-    return list(iter_json_samples(path))
-
-
-def streaming_sample_bounds(expr: Optional[str]) -> Tuple[int, Optional[int]]:
-    """Parse syntax now and check the input's actual length after scanning."""
-    if not expr:
-        return 1, None
-    sep = ":" if ":" in expr else "-"
-    if sep not in expr:
-        raise SystemExit("Use --sample-range START:END, for example 10:100.")
-    start_text, end_text = expr.split(sep, 1)
-    try:
-        start = int(start_text) if start_text else 1
-        end = int(end_text) if end_text else None
-    except ValueError as exc:
-        raise SystemExit("Invalid --sample-range. Expected one-based START:END.") from exc
-    if start < 1 or (end is not None and end < start):
-        raise SystemExit("Invalid --sample-range. Expected one-based START:END.")
-    return start, end
-
-
 def sample_is_selected(index: int, bounds: Tuple[int, Optional[int]]) -> bool:
     start, end = bounds
     return index >= start and (end is None or index <= end)
@@ -512,14 +470,8 @@ class FieldProjection:
 
     def flatten(self, prefix: str, value: object,
                 out: Dict[str, object]) -> None:
-        if self.targets is None:
-            flatten_dict(prefix, value, out)
-        elif isinstance(value, dict):
-            for key, nested in value.items():
-                name = f"{prefix}.{key}" if prefix else key
-                self.flatten(name, nested, out)
-        elif self.includes(prefix):
-            out[prefix] = value
+        flatten_dict(prefix, value, out,
+                     None if self.targets is None else self.includes)
 
 NS_PER_SECOND = 1_000_000_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -683,6 +635,18 @@ def _missing_timestamp_error(path: Path, sample_index: int) -> SystemExit:
         "cannot apply --start-time/--end-time. Use an export carrying "
         "timestamp, timestamp_ns, or timestamp_iso data, or drop the time window."
     )
+
+
+def _sample_in_window(path: Path, sample_index: int, timestamp: object,
+                      timestamp_ns: object, timestamp_iso: object,
+                      window: Optional[Tuple[Optional[int], Optional[int]]]
+                      ) -> bool:
+    if window is None:
+        return True
+    sample_ns = sample_timestamp_ns(timestamp, timestamp_ns, timestamp_iso)
+    if sample_ns is None:
+        raise _missing_timestamp_error(path, sample_index)
+    return sample_in_time_window(sample_ns, window)
 
 
 def parse_timestamp_timezone(timestamp_iso: object):
@@ -851,65 +815,6 @@ def resolve_common_field(requested: str, series_list: Sequence[object],
     return first
 
 
-# ---------------------------------------------------------------------------
-# CSV row counters
-# ---------------------------------------------------------------------------
-
-def count_csv_summary_samples(path: Path) -> int:
-    count = 0
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        fieldnames = validate_csv_structure(reader, path, "summary")
-        require_csv_columns(
-            fieldnames,
-            {"schema_version", "interval", "Scope"},
-            path,
-            "summary",
-            "armstat -S -f csv -o summary.csv",
-        )
-        for item in reader:
-            validate_csv_row_shape(item, path, reader.line_num)
-            if item.get("Scope") == "SUM":
-                validate_schema_version(item.get("schema_version"), path)
-                validate_interval_number(item.get("interval"), count + 1, path)
-                count += 1
-    return count
-
-
-def count_csv_cpu_samples(path: Path) -> int:
-    count = 0
-    current_key = None
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        fieldnames = validate_csv_structure(reader, path, "per-CPU")
-        require_csv_columns(
-            fieldnames,
-            {"schema_version", "interval", "CPU"},
-            path,
-            "per-CPU",
-            "armstat -a -f csv -o cpus.csv",
-        )
-        is_mixed_scope = reader.fieldnames and "Scope" in reader.fieldnames
-        for item in reader:
-            validate_csv_row_shape(item, path, reader.line_num)
-            if is_mixed_scope and item.get("Scope") != "CPU":
-                continue
-            if item.get("CPU") in (None, ""):
-                raise SystemExit(
-                    f"{path} contains a per-CPU row without a CPU ID."
-                )
-            validate_schema_version(item.get("schema_version"), path)
-            key = (
-                item.get("interval"), item.get("timestamp"),
-                item.get("timestamp_ns"), item.get("timestamp_iso"),
-            )
-            if key != current_key:
-                count += 1
-                validate_interval_number(item.get("interval"), count, path)
-                current_key = key
-    return count
-
-
 def validate_csv_structure(reader: csv.DictReader,
                            path: Path,
                            export_name: str) -> List[str]:
@@ -967,7 +872,7 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
                       *, start_time: Optional[object] = None,
                       end_time: Optional[object] = None,
                       ndjson: bool = False, recover_tail: bool = False) -> SeriesData:
-    bounds = streaming_sample_bounds(sample_range)
+    bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
     rows: List[Dict[str, object]] = []
@@ -991,15 +896,11 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
         validate_interval_number(item.get("interval"), sample_index, path)
         if not sample_is_selected(sample_index, bounds):
             continue
-        if window is not None:
-            sample_ns = sample_timestamp_ns(
-                item.get("timestamp"), item.get("timestamp_ns"),
-                item.get("timestamp_iso"),
-            )
-            if sample_ns is None:
-                raise _missing_timestamp_error(path, sample_index)
-            if not sample_in_time_window(sample_ns, window):
-                continue
+        if not _sample_in_window(
+            path, sample_index, item.get("timestamp"),
+            item.get("timestamp_ns"), item.get("timestamp_iso"), window,
+        ):
+            continue
 
         row: Dict[str, object] = {}
         projection.flatten("", summary, row)
@@ -1060,7 +961,7 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
                      fields: Optional[Iterable[str]] = None,
                      *, start_time: Optional[object] = None,
                      end_time: Optional[object] = None) -> SeriesData:
-    bounds = streaming_sample_bounds(sample_range)
+    bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
     rows: List[Dict[str, object]] = []
@@ -1090,15 +991,11 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
             validate_schema_version(item.get("schema_version"), path)
             if not sample_is_selected(sample_index, bounds):
                 continue
-            if window is not None:
-                sample_ns = sample_timestamp_ns(
-                    item.get("timestamp"), item.get("timestamp_ns"),
-                    item.get("timestamp_iso"),
-                )
-                if sample_ns is None:
-                    raise _missing_timestamp_error(path, sample_index)
-                if not sample_in_time_window(sample_ns, window):
-                    continue
+            if not _sample_in_window(
+                path, sample_index, item.get("timestamp"),
+                item.get("timestamp_ns"), item.get("timestamp_iso"), window,
+            ):
+                continue
 
             row = {canonical: item[key] for key, canonical in metric_columns}
             row["__interval_index"] = sample_index
@@ -1153,23 +1050,6 @@ def load_summary_series(path: Path, sample_range: Optional[str] = None,
         raise SystemExit(f"Could not read {path}: {exc}") from exc
 
 
-def slice_summary_series(series: SeriesData,
-                         sample_range: Optional[str]) -> SeriesData:
-    parsed = parse_sample_range(sample_range, len(series.rows))
-    if parsed is None:
-        return series
-    start, end = parsed
-    start_idx = start - 1
-    end_idx = end
-    sliced_rows = series.rows[start_idx:end_idx]
-    return SeriesData(
-        x_values=series.x_values[start_idx:end_idx],
-        x_label=series.x_label,
-        rows=sliced_rows,
-        numeric_fields=collect_numeric_fields(sliced_rows),
-    )
-
-
 # ---------------------------------------------------------------------------
 # CPU loaders
 # ---------------------------------------------------------------------------
@@ -1180,7 +1060,7 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
                          *, start_time: Optional[object] = None,
                          end_time: Optional[object] = None,
                          ndjson: bool = False, recover_tail: bool = False) -> CpuSeriesData:
-    bounds = streaming_sample_bounds(sample_range)
+    bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
@@ -1207,15 +1087,12 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
 
         sample: Dict[int, Dict[str, object]] = {}
         seen_cpu_ids: Set[int] = set()
-        keep_sample = sample_is_selected(sample_index, bounds)
-        if keep_sample and window is not None:
-            sample_ns = sample_timestamp_ns(
-                item.get("timestamp"), item.get("timestamp_ns"),
-                item.get("timestamp_iso"),
+        keep_sample = sample_is_selected(sample_index, bounds) and (
+            _sample_in_window(
+                path, sample_index, item.get("timestamp"),
+                item.get("timestamp_ns"), item.get("timestamp_iso"), window,
             )
-            if sample_ns is None:
-                raise _missing_timestamp_error(path, sample_index)
-            keep_sample = sample_in_time_window(sample_ns, window)
+        )
         for entry_index, cpu_entry in enumerate(cpus, start=1):
             if not isinstance(cpu_entry, dict):
                 raise SystemExit(
@@ -1281,7 +1158,7 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
                         fields: Optional[Iterable[str]] = None,
                         *, start_time: Optional[object] = None,
                         end_time: Optional[object] = None) -> CpuSeriesData:
-    bounds = streaming_sample_bounds(sample_range)
+    bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
@@ -1314,14 +1191,12 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
             if current_key is None:
                 return
             sample_index += 1
-            keep_sample = sample_is_selected(sample_index, bounds)
-            if keep_sample and window is not None:
-                sample_ns = sample_timestamp_ns(
-                    current_key[1], current_key[2], current_key[3]
+            keep_sample = sample_is_selected(sample_index, bounds) and (
+                _sample_in_window(
+                    path, sample_index, current_key[1], current_key[2],
+                    current_key[3], window,
                 )
-                if sample_ns is None:
-                    raise _missing_timestamp_error(path, sample_index)
-                keep_sample = sample_in_time_window(sample_ns, window)
+            )
             if keep_sample:
                 samples.append(current_sample)
                 x_values.append(sample_x_value(
@@ -1415,24 +1290,3 @@ def load_cpu_series(path: Path, sample_range: Optional[str] = None,
         )
     except (OSError, UnicodeError, json.JSONDecodeError, csv.Error) as exc:
         raise SystemExit(f"Could not read {path}: {exc}") from exc
-
-
-def slice_cpu_series(series: CpuSeriesData,
-                     sample_range: Optional[str]) -> CpuSeriesData:
-    parsed = parse_sample_range(sample_range, len(series.samples))
-    if parsed is None:
-        return series
-    start, end = parsed
-    start_idx = start - 1
-    end_idx = end
-    sliced_samples = series.samples[start_idx:end_idx]
-    cpu_ids: Set[int] = set()
-    for sample in sliced_samples:
-        cpu_ids.update(sample.keys())
-    return CpuSeriesData(
-        x_values=series.x_values[start_idx:end_idx],
-        x_label=series.x_label,
-        samples=sliced_samples,
-        cpu_ids=sorted(cpu_ids),
-        numeric_fields=collect_numeric_fields(sliced_samples),
-    )

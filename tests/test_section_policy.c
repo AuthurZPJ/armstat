@@ -56,6 +56,17 @@ static void select_exact_field(const char *field_id)
 	CHECK(0);
 }
 
+static void check_idle_collection_masks(unsigned int expected_residency,
+					unsigned int expected_usage)
+{
+	unsigned int residency;
+	unsigned int usage;
+
+	section_get_idle_collection_masks(&residency, &usage);
+	CHECK(residency == expected_residency);
+	CHECK(usage == expected_usage);
+}
+
 static void test_default_mode(void)
 {
 	reset_policy_state();
@@ -256,36 +267,23 @@ static void test_summary_rejects_cpu_only_selection(void)
 
 static void test_idle_collection_masks_follow_emitted_sections(void)
 {
-	unsigned int residency;
-	unsigned int usage;
-
 	reset_policy_state();
-	section_get_idle_collection_masks(&residency, &usage);
-	CHECK(residency == 0x3U);
-	CHECK(usage == 0U);
+	check_idle_collection_masks(0x3U, 0U);
 
 	clear_columns();
 	CHECK(parse_column_option("lpi0", 1) == 0);
-	section_get_idle_collection_masks(&residency, &usage);
-	CHECK(residency == 0x1U);
-	CHECK(usage == 0U);
+	check_idle_collection_masks(0x1U, 0U);
 
 	set_section_summary_mode(1);
-	section_get_idle_collection_masks(&residency, &usage);
-	CHECK(residency == 0x1U);
-	CHECK(usage == 0U);
+	check_idle_collection_masks(0x1U, 0U);
 
 	reset_policy_state();
 	clear_columns();
 	CHECK(parse_column_option("lpi0_usage", 1) == 0);
-	section_get_idle_collection_masks(&residency, &usage);
-	CHECK(residency == 0U);
-	CHECK(usage == 0x1U);
+	check_idle_collection_masks(0U, 0x1U);
 
 	set_section_summary_mode(1);
-	section_get_idle_collection_masks(&residency, &usage);
-	CHECK(residency == 0U);
-	CHECK(usage == 0U);
+	check_idle_collection_masks(0U, 0U);
 }
 
 int main(void)

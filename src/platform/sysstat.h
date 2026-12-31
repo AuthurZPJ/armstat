@@ -4,13 +4,6 @@
 
 #include <stdint.h>
 
-/* Raw counter snapshot (for delta calculation) */
-struct sys_stat_raw {
-	unsigned long long ctx_switches;
-	unsigned long long interrupts;
-	unsigned long long soft_interrupts;
-};
-
 /* Invalidate /proc/stat cache for fresh read (call at start of each interval) */
 void invalidate_proc_stat_cache(void);
 

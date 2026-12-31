@@ -106,7 +106,6 @@ static void reset_test_state(void)
 {
 	reset_columns();
 	clear_field_overrides();
-	clear_idle_state_overrides();
 	set_text_quiet(0);
 	set_section_summary_mode(0);
 	set_section_default_summary_output(1);
@@ -302,6 +301,29 @@ static char *capture_stderr(void (*emit)(void *), void *arg)
 struct serializer_args {
 	const struct interval_record *rec;
 };
+
+/*
+ * Declare the synthetic record, its backing storage, and default serializer
+ * arguments together.  Tests initialize the record with make_synthetic_record()
+ * and may then mutate either the record or the backing arrays in place.
+ */
+#define SINGLE_CPU_SERIALIZER_FIXTURE() \
+	struct interval_record rec; \
+	struct sys_snapshot raw; \
+	struct interval_stats stats; \
+	struct cpu_row cpu_rows[1]; \
+	struct cpu_freq_info freqs[1]; \
+	struct serializer_args args = { .rec = &rec }; \
+	char *output
+
+#define MULTI_CPU_SERIALIZER_FIXTURE() \
+	struct interval_record rec; \
+	struct sys_snapshot raw; \
+	struct interval_stats stats; \
+	struct cpu_row cpu_rows[3]; \
+	struct cpu_freq_info freqs[3]; \
+	struct serializer_args args = { .rec = &rec }; \
+	char *output
 
 static void emit_csv_mixed_scope(void *arg)
 {
@@ -745,14 +767,8 @@ static void test_command_separator_preserves_arguments_and_rejects_conflicts(voi
 static void test_quiet_and_quiet_all_have_distinct_text_output(void)
 {
 	struct armstat_options opts;
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	struct header_args hargs;
-	char *output;
 	char *quiet_argv[] = {"armstat", "-q", NULL};
 	char *quiet_header_argv[] = {"armstat", "-q", "-N", "1", NULL};
 	char *quiet_all[] = {"armstat", "--quiet-all", NULL};
@@ -771,7 +787,6 @@ static void test_quiet_and_quiet_all_have_distinct_text_output(void)
 	free(output);
 
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	output = capture_stdout(emit_text_record, &args);
 	assert(strstr(output, "Timestamp") != NULL);
 	assert(strstr(output, "Freq[MHz]") != NULL);
@@ -809,22 +824,22 @@ static void test_interval_header_preserves_subsecond_precision(void)
 	struct header_args hargs = {
 		.opts = &opts,
 	};
-	char *output;
+	static const struct {
+		double interval;
+		const char *text;
+	} cases[] = {
+		{1.0, "Sampling interval: 1 second(s)"},
+		{0.01, "Sampling interval: 0.01 second(s)"},
+		{0.000001, "Sampling interval: 0.000001 second(s)"},
+	};
 
-	hargs.interval = 1.0;
-	output = capture_stdout(emit_interval_header, &hargs);
-	assert(strstr(output, "Sampling interval: 1 second(s)") != NULL);
-	free(output);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		hargs.interval = cases[i].interval;
+		char *output = capture_stdout(emit_interval_header, &hargs);
 
-	hargs.interval = 0.01;
-	output = capture_stdout(emit_interval_header, &hargs);
-	assert(strstr(output, "Sampling interval: 0.01 second(s)") != NULL);
-	free(output);
-
-	hargs.interval = 0.000001;
-	output = capture_stdout(emit_interval_header, &hargs);
-	assert(strstr(output, "Sampling interval: 0.000001 second(s)") != NULL);
-	free(output);
+		assert(strstr(output, cases[i].text) != NULL);
+		free(output);
+	}
 }
 
 static void test_list_counters_includes_full_pmu_catalog(void)
@@ -1128,15 +1143,9 @@ static void test_explicit_pmu_failure_keeps_requested_columns(void)
 
 	for (int i = 0; i < ARRAY_SIZE(views); i++) {
 		struct armstat_options opts = parse_test_args(counts[i], views[i]);
-		struct interval_record rec;
-		struct sys_snapshot raw;
-		struct interval_stats stats;
-		struct cpu_row cpu_rows[1];
-		struct cpu_freq_info freqs[1];
-		struct serializer_args args;
+		SINGLE_CPU_SERIALIZER_FIXTURE();
 		int result;
 		char *diagnostics = capture_pmu_startup(&opts, -1, &result);
-		char *output;
 
 		assert(opts.pmu_auto == 0);
 		assert(result < 0 && synthetic_pmu_init_calls == 1);
@@ -1151,7 +1160,6 @@ static void test_explicit_pmu_failure_keeps_requested_columns(void)
 			      "cycles,instructions") == 0);
 		reset_machine_state();
 		make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-		args.rec = &rec;
 		output = capture_stdout(emit_json_record, &args);
 		assert((strstr(output, "\"ipc\": null") != NULL) == (i != 3));
 		assert((strstr(output, "\"pmu\": null") != NULL) ==
@@ -1574,21 +1582,14 @@ static void test_cpu_filter_preserves_selected_scopes_in_all_serializers(void)
 		{package, 0, 1, 0},
 		{summary, 1, 0, 0},
 	};
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 	rec.package_count = 1;
 	rec.packages[0].package_id = 0;
 	rec.packages[0].cpu_count = 1;
 	rec.packages[0].avg_mhz = 2200;
-	args.rec = &rec;
 	for (int i = 0; i < ARRAY_SIZE(cases); i++) {
-		char *output;
 
 		parse_test_args(test_argc(cases[i].argv), cases[i].argv);
 		assert(section_emit_default_summary() == cases[i].summary);
@@ -1622,19 +1623,12 @@ static void test_cpu_filter_preserves_selected_scopes_in_all_serializers(void)
 
 static void test_mixed_scope_csv_serializer_uses_scoped_headers(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-f", "csv", "-s", "cpu,freq,power", NULL};
 
 	parse_test_args(5, argv);
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 	rec.interval = 2147483648ULL;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_csv_mixed_scope, &args);
 	assert(strstr(output, "9,2147483648,1000000,") != NULL);
@@ -1647,13 +1641,7 @@ static void test_mixed_scope_csv_serializer_uses_scoped_headers(void)
 
 static void test_summary_json_serializer_emits_schema_and_summary_only(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-S", "-a", "-f", "json", NULL};
 
 	parse_test_args(5, argv);
@@ -1663,7 +1651,6 @@ static void test_summary_json_serializer_emits_schema_and_summary_only(void)
 	rec.package_count = 1;
 	rec.packages[0].package_id = 0;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"schema_version\": 9") != NULL);
@@ -1683,13 +1670,7 @@ static void test_summary_json_serializer_emits_schema_and_summary_only(void)
 
 static void test_unavailable_sensor_values_are_not_fake_zeroes(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-S", "-s", "power", "-f", "json", NULL};
 
 	parse_test_args(6, argv);
@@ -1702,7 +1683,6 @@ static void test_unavailable_sensor_values_are_not_fake_zeroes(void)
 	rec.cpu_rows[0].freq.cur_freq_valid = 0;
 	rec.cpu_rows[0].freq.min_freq_valid = 0;
 	rec.cpu_rows[0].freq.max_freq_valid = 0;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"power\": null") != NULL);
@@ -1724,23 +1704,16 @@ static void test_unavailable_sensor_values_are_not_fake_zeroes(void)
 
 static void test_machine_string_and_boolean_semantics(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	struct field_desc *governor;
 	struct field_desc *boost;
 	char value[32];
-	char *output;
 	char *argv[] = {"armstat", "-f", "json", "-s",
 			"governor,boost", NULL};
 
 	parse_test_args(5, argv);
 	reset_machine_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"governor\": \"performance\"") != NULL);
 	assert(strstr(output, "\"boost\": true") != NULL);
@@ -1769,13 +1742,7 @@ static void test_machine_string_and_boolean_semantics(void)
 
 static void test_default_machine_output_emits_summary_only(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	reset_machine_state();
@@ -1783,7 +1750,6 @@ static void test_default_machine_output_emits_summary_only(void)
 	rec.package_count = 1;
 	rec.packages[0].package_id = 7;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"schema_version\": 9") != NULL);
@@ -1807,16 +1773,10 @@ static void test_default_machine_output_emits_summary_only(void)
 
 static void test_default_pmu_cpu_output_retains_package_topology(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	struct cpu_inventory_seed cpus[1] = {
 		{0, 1, 1, 7, 0, 0},
 	};
-	struct serializer_args args;
-	char *output;
 	char *argv[] = {"armstat", "-I", "-f", "json", NULL};
 
 	parse_test_args(4, argv);
@@ -1825,7 +1785,6 @@ static void test_default_pmu_cpu_output_retains_package_topology(void)
 	assert(cpu_inventory_seed(cpus, 1) == 0);
 	rec.package_count = 1;
 	rec.packages[0].package_id = 7;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"summary\": {") != NULL);
@@ -1846,13 +1805,7 @@ static void test_default_pmu_cpu_output_retains_package_topology(void)
 
 static void test_selected_json_package_has_unique_package_key(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *package_key;
 	char *package_object_end;
 	char *second_package_key;
@@ -1864,7 +1817,6 @@ static void test_selected_json_package_has_unique_package_key(void)
 	rec.package_count = 1;
 	rec.packages[0].package_id = 7;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"packages\": [") != NULL);
@@ -1882,19 +1834,12 @@ static void test_selected_json_package_has_unique_package_key(void)
 
 static void test_empty_json_selection_has_no_dangling_comma(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-f", "json", "-H", "all", NULL};
 
 	parse_test_args(5, argv);
 	reset_machine_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
 	assert(strstr(output, "\"cpus\": [") == NULL);
@@ -1946,14 +1891,8 @@ static char *json_without_layout(const char *output)
 
 static void test_ndjson_matches_json_with_one_complete_object_per_line(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	struct armstat_options opts;
-	char *output;
 	char *json;
 	char *ndjson;
 	char *argv[] = {"armstat", "-f", "ndjson", "-s", "all", NULL};
@@ -1978,7 +1917,6 @@ static void test_ndjson_matches_json_with_one_complete_object_per_line(void)
 		rec.cpu_rows[0].freq.boost = -1;
 		snprintf(rec.cpu_rows[0].freq.governor,
 			 sizeof(rec.cpu_rows[0].freq.governor), "a \"b\"\\c\n\t");
-		args.rec = &rec;
 
 		output = capture_stdout(emit_json_record, &args);
 		json = json_without_layout(output);
@@ -2033,17 +1971,10 @@ static void test_ndjson_matches_json_with_one_complete_object_per_line(void)
 
 static void test_text_serializer_emits_column_headers_and_values(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 
 	output = capture_stdout(emit_text_record, &args);
 
@@ -2062,50 +1993,38 @@ static void test_text_serializer_emits_column_headers_and_values(void)
 
 static void test_text_header_interval_counts_complete_data_rows(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	set_text_header_interval(2);
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 
-	rec.interval = 1;
-	output = capture_stdout(emit_text_record, &args);
-	assert(strstr(output, "Freq") != NULL);
-	free(output);
+	static const struct {
+		int interval;
+		int has_header;
+	} cases[] = {
+		{1, 1},
+		{2, 0},
+		{3, 1},
+	};
 
-	rec.interval = 2;
-	output = capture_stdout(emit_text_record, &args);
-	assert(strstr(output, "Freq") == NULL);
-	free(output);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		rec.interval = cases[i].interval;
+		output = capture_stdout(emit_text_record, &args);
 
-	rec.interval = 3;
-	output = capture_stdout(emit_text_record, &args);
-	assert(strstr(output, "Freq") != NULL);
-	free(output);
+		assert((strstr(output, "Freq") != NULL) == cases[i].has_header);
+		free(output);
+	}
 	set_text_header_interval(0);
 }
 
 static void test_compact_pmu_only_summary_headers_quiet_and_refresh(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-S", "-s", "pmu", "-p", "cycles", NULL};
-	char *output;
 
 	parse_test_args(6, argv);
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	/* Event metadata survives unavailable perf access on the host/VM. */
 	(void)init_pmu_events("cycles");
 	assert(get_pmu_event_count() == 1);
@@ -2138,19 +2057,12 @@ static void test_compact_pmu_only_summary_headers_quiet_and_refresh(void)
 
 static void test_changed_columns_reprint_text_and_reject_csv(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	reset_machine_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 	set_section_summary_mode(1);
-	args.rec = &rec;
 	output = capture_stdout(emit_text_record, &args);
 	free(output);
 	output = capture_stdout(emit_csv_mixed_scope, &args);
@@ -2179,13 +2091,7 @@ static void test_changed_columns_reprint_text_and_reject_csv(void)
 
 static void test_default_live_and_full_text_views(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *live_argv[] = {"armstat", "-a", NULL};
 	char *full_argv[] = {"armstat", "-s", "all", NULL};
 
@@ -2194,7 +2100,6 @@ static void test_default_live_and_full_text_views(void)
 	rec.package_count = 1;
 	rec.packages[0].package_id = 0;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	/* Default mode: SUM only, even when package data is available. */
 	output = capture_stdout(emit_text_record, &args);
@@ -2275,23 +2180,16 @@ static void test_membw_opt_in_survives_selection_order_and_serialization(void)
 		{explicit_then_live, 4, 1, 1},
 		{hidden_then_live, 6, 0, 1},
 	};
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 	rec.package_count = 1;
 	rec.packages[0].package_id = 0;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	for (int i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct armstat_options opts = parse_test_args(cases[i].argc,
 							    cases[i].argv);
-		char *output;
 
 		assert(show_membw == cases[i].membw);
 		assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw") ==
@@ -2328,13 +2226,7 @@ static void test_membw_opt_in_survives_selection_order_and_serialization(void)
 
 static void test_text_package_rows_align_large_sparse_ids(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *small_row;
 	char *large_row;
 
@@ -2346,7 +2238,6 @@ static void test_text_package_rows_align_large_sparse_ids(void)
 	rec.packages[0].avg_mhz = 2200;
 	rec.packages[1].package_id = 10000;
 	rec.packages[1].avg_mhz = 2400;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_text_record, &args);
 	small_row = strstr(output, "\nPkg0 ");
@@ -2369,20 +2260,13 @@ static void test_text_package_rows_align_large_sparse_ids(void)
 
 static void test_text_sample_blocks_have_visible_interval_boundaries(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 	rec.package_count = 1;
 	rec.packages[0].package_id = 0;
 	rec.packages[0].cpu_count = 1;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_two_text_records, &args);
 	assert(strstr(output, "--- interval") == NULL);
@@ -2509,20 +2393,13 @@ static void make_multi_cpu_synthetic_record(struct interval_record *rec,
 
 static void test_sparse_cpu_identity_is_stable_across_serializers(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[3];
-	struct cpu_freq_info freqs[3];
-	struct serializer_args args;
-	char *output;
+	MULTI_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	set_section_default_summary_output(1);
 	parse_column_option("cpu,freq,idle", 1);
 	reset_machine_state();
 	make_multi_cpu_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	assert(get_cpu_row_id(&rec, 0) == 9);
 	assert(get_cpu_row_id(&rec, 1) == 0);
 	assert(get_cpu_row_id(&rec, 2) == 4);
@@ -2564,13 +2441,7 @@ static void test_sparse_cpu_identity_is_stable_across_serializers(void)
 
 static void test_package_csv_serializer_emits_package_rows(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-f", "csv", "-s", "pkg_freq_mhz", NULL};
 
 	parse_test_args(5, argv);
@@ -2580,7 +2451,6 @@ static void test_package_csv_serializer_emits_package_rows(void)
 	rec.packages[0].package_id = 7;
 	rec.packages[0].cpu_count = 1;
 	rec.packages[0].avg_mhz = 2134.5;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_csv_mixed_scope, &args);
 	assert(strstr(output, "Package,freq") != NULL);
@@ -2593,13 +2463,7 @@ static void test_package_csv_serializer_emits_package_rows(void)
 
 static void test_all_scope_csv_serializer_emits_package_rows(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *argv[] = {"armstat", "-s", "all", "-f", "csv", NULL};
 
 	parse_test_args(5, argv);
@@ -2612,7 +2476,6 @@ static void test_all_scope_csv_serializer_emits_package_rows(void)
 	rec.packages[0].idle_percent = 98.0;
 	rec.packages[0].busy_percent = 2.0;
 	rec.packages[0].iowait_percent = 0.5;
-	args.rec = &rec;
 
 	output = capture_stdout(emit_csv_mixed_scope, &args);
 	assert(strstr(output, "Scope,CPU,Package") != NULL);
@@ -2630,13 +2493,7 @@ static void test_all_scope_csv_serializer_emits_package_rows(void)
 
 static void test_summary_csv_serializer_emits_metadata_and_summary_fields(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[1];
-	struct cpu_freq_info freqs[1];
-	struct serializer_args args;
-	char *output;
+	SINGLE_CPU_SERIALIZER_FIXTURE();
 
 	reset_test_state();
 	set_section_summary_mode(1);
@@ -2644,7 +2501,6 @@ static void test_summary_csv_serializer_emits_metadata_and_summary_fields(void)
 	parse_column_option("freq,power", 1);
 	reset_machine_state();
 	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 
 	output = capture_stdout(emit_csv_mixed_scope, &args);
 
@@ -3048,14 +2904,8 @@ static double count_text_freq_getter(const struct interval_record *rec,
 
 static void test_text_values_refresh_grow_and_reuse_after_cleanup(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[3];
-	struct cpu_freq_info freqs[3];
-	struct serializer_args args;
+	MULTI_CPU_SERIALIZER_FIXTURE();
 	struct field_desc *freq = get_field_desc("freq_mhz");
-	char *output;
 	char *freq_argv[] = {"armstat", "-s", "freq_mhz", NULL};
 	char *busy_argv[] = {"armstat", "-s", "cpu_busy_percent", NULL};
 	char *expanded_argv[] = {"armstat", "-s",
@@ -3065,7 +2915,6 @@ static void test_text_values_refresh_grow_and_reuse_after_cleanup(void)
 	parse_test_args(3, freq_argv);
 	set_text_quiet(1);
 	make_multi_cpu_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	original_text_freq_getter = freq->getter.get_double;
 	freq->getter.get_double = count_text_freq_getter;
 
@@ -3128,13 +2977,7 @@ static void test_text_values_refresh_grow_and_reuse_after_cleanup(void)
 
 static void test_csv_cached_layout_refreshes_values_and_rejects_same_scope_change(void)
 {
-	struct interval_record rec;
-	struct sys_snapshot raw;
-	struct interval_stats stats;
-	struct cpu_row cpu_rows[3];
-	struct cpu_freq_info freqs[3];
-	struct serializer_args args;
-	char *output;
+	MULTI_CPU_SERIALIZER_FIXTURE();
 	char *both_argv[] = {"armstat", "-s", "freq_mhz,governor", NULL};
 	char *governor_argv[] = {"armstat", "-s", "governor", NULL};
 	char *freq_argv[] = {"armstat", "-s", "freq_mhz", NULL};
@@ -3142,7 +2985,6 @@ static void test_csv_cached_layout_refreshes_values_and_rejects_same_scope_chang
 	parse_test_args(3, both_argv);
 	reset_machine_state();
 	make_multi_cpu_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
-	args.rec = &rec;
 	snprintf(cpu_rows[0].freq.governor, sizeof(cpu_rows[0].freq.governor),
 		 "comma,\"quotes\"");
 	output = capture_stdout(emit_csv_mixed_scope, &args);

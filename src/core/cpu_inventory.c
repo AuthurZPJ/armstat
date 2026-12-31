@@ -42,15 +42,9 @@ struct cpu_catalog {
  * inventory_build().
  */
 struct cpu_inventory {
-	int present_count;        /* All CPUs that exist */
-	int online_count;        /* Currently online CPUs */
 	int tracked_count;       /* Effective CPUs being tracked (limited by MAX_CPUS) */
 
-	int present_cpus[MAX_PRESENT_CPUS];   /* List of present CPU IDs */
-	int online_cpus[MAX_PRESENT_CPUS];    /* List of online CPU IDs */
 	int tracked_cpus[MAX_PRESENT_CPUS];   /* List of tracked (effective) CPU IDs */
-
-	unsigned int generation;  /* Incremented when CPU state changes */
 };
 
 static struct cpu_catalog cpu_catalog;
@@ -143,24 +137,6 @@ static int parse_cpu_number(const char *text, int *cpu_id)
 	return 0;
 }
 
-static int cpu_filter_has_empty_token(const char *list)
-{
-	int need_value = 1;
-
-	for (const char *p = list; p && *p; p++) {
-		if (*p == ',') {
-			if (need_value)
-				return 1;
-			need_value = 1;
-			continue;
-		}
-		if (!isspace((unsigned char)*p))
-			need_value = 0;
-	}
-
-	return need_value;
-}
-
 struct cpu_range {
 	int start;
 	int end;
@@ -198,7 +174,7 @@ int parse_cpu_list_mask_with_total(const char *text, unsigned char *mask,
 	if (total_count_out)
 		*total_count_out = 0;
 	if (!text || !*text || !mask || mask_len <= 0 ||
-	    cpu_filter_has_empty_token(text))
+	    list_has_empty_token(text, 0))
 		return -1;
 
 	memset(mask, 0, (size_t)mask_len);
@@ -328,7 +304,7 @@ static int parse_cpu_filter_list(const char *list)
 	char *token;
 	char *saveptr = NULL;
 
-	if (!list || !*list || cpu_filter_has_empty_token(list)) {
+	if (!list || !*list || list_has_empty_token(list, 0)) {
 		fprintf(stderr, "Error: --cpu requires a non-empty CPU list\n");
 		return -1;
 	}
@@ -436,9 +412,6 @@ static void restore_topology_attributes(const struct cpu_catalog *previous)
 		current->package_id = old->package_id;
 		current->core_id = old->core_id;
 		current->numa_node = old->numa_node;
-		current->cpu_id_in_core = old->cpu_id_in_core;
-		current->cores_per_socket = old->cores_per_socket;
-		current->cpus_per_core = old->cpus_per_core;
 	}
 }
 
@@ -623,8 +596,6 @@ static void do_catalog_scan(void)
 
 static void inventory_build(void)
 {
-	cpu_inv.present_count = cpu_catalog.present_count;
-	cpu_inv.online_count = cpu_catalog_online_count();
 	cpu_inv.tracked_count = cpu_catalog_tracked_count();
 
 	for (int i = 0; i < cpu_inv.tracked_count && i < MAX_PRESENT_CPUS; i++) {
@@ -632,14 +603,6 @@ static void inventory_build(void)
 
 		cpu_inv.tracked_cpus[i] = desc ? desc->cpu_id : -1;
 	}
-
-	for (int i = 0; i < cpu_inv.present_count && i < MAX_PRESENT_CPUS; i++) {
-		cpu_inv.present_cpus[i] = cpu_catalog.cpus[i].cpu_id;
-		cpu_inv.online_cpus[i] = cpu_catalog.cpus[i].online ?
-					 cpu_catalog.cpus[i].cpu_id : -1;
-	}
-
-	cpu_inv.generation++;
 }
 
 int cpu_catalog_init(void)

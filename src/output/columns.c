@@ -56,18 +56,6 @@ int show_idle_state[8] = {1, 1, 0, 0, 0, 0, 0, 0};
 /* Summary idle state visibility - same as CPU idle but for SUM row */
 int show_summary_idle_state[8] = {1, 1, 0, 0, 0, 0, 0, 0};
 
-/*
- * Idle state override bitmasks:
- *   idle_show_mask: bit set -> explicitly shown
- *   idle_hide_mask: bit set -> explicitly hidden
- *   both clear      -> inherit (available -> visible)
- *
- * If any show bit is set, whitelist semantics apply: only explicitly
- * shown states are visible.
- */
-static unsigned int idle_show_mask;
-static unsigned int idle_hide_mask;
-
 /* Idle state labels - updated from cpuidle state names when available */
 static char idle_state_labels[8][16] = {
 	"LPI-0", "LPI-1", "LPI-2", "LPI-3",
@@ -103,35 +91,6 @@ static void set_idle_state_columns_visible(int count)
 static void clear_idle_state_columns(void)
 {
 	set_idle_state_columns_visible(0);
-}
-
-static void reset_idle_state_overrides_internal(void)
-{
-	idle_show_mask = 0;
-	idle_hide_mask = 0;
-}
-
-void clear_idle_state_overrides(void)
-{
-	reset_idle_state_overrides_internal();
-}
-
-void set_idle_state_override(int state_idx, int enable, int whitelist)
-{
-	unsigned int bit;
-
-	(void)whitelist;
-	if (state_idx < 0 || state_idx >= 8)
-		return;
-
-	bit = 1U << state_idx;
-	if (enable) {
-		idle_show_mask |= bit;
-		idle_hide_mask &= ~bit;
-	} else {
-		idle_hide_mask |= bit;
-		idle_show_mask &= ~bit;
-	}
 }
 
 /* ============================================================================
@@ -170,11 +129,6 @@ void set_idle_state_override(int state_idx, int enable, int whitelist)
 	{ id, label, json_label, unit_name, FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, precision, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
 	  enabled_ptr, .getter.get_double = getter_fn }
-
-#define SYSTEM_LLONG_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn) \
-	{ id, label, json_label, unit_name, FIELD_SCOPE_SYSTEM, FIELD_TYPE_LLONG, 0, \
-	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, .getter.get_llong = getter_fn }
 
 #define CPU_INT_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_CPU, FIELD_TYPE_INT, 0, \
@@ -333,7 +287,6 @@ static int package_row_hide_override;
 #undef CPU_IDLE_USAGE_FIELD
 #undef CPU_IDLE_FIELD
 #undef SYSTEM_DOUBLE_FIELD
-#undef SYSTEM_LLONG_FIELD
 #undef CPU_INT_FIELD
 #undef CPU_DOUBLE_FIELD
 #undef CPU_STRING_FIELD
@@ -552,8 +505,7 @@ unsigned int get_requested_series_mask(enum field_scope scope,
 		    field->series_index < 0 || field->series_index >= 8)
 			continue;
 		state_bit = 1U << field->series_index;
-		if ((field_hide_mask & bit) || (idle_hide_mask & state_bit) ||
-		    (idle_show_mask && !(idle_show_mask & state_bit)))
+		if (field_hide_mask & bit)
 			continue;
 		inherited = series == FIELD_SERIES_IDLE_STATE_USAGE ?
 			show_idle_usage : show_idle;
@@ -591,7 +543,6 @@ void update_idle_state_visibility(void)
 	for (int i = 0; i < ARRAY_SIZE(show_idle_state); i++) {
 		const char *name = get_idle_state_name(i);
 		int available = (i < state_count);
-		int enabled;
 
 		if (name && *name) {
 			snprintf(idle_state_labels[i], sizeof(idle_state_labels[i]), "%s", name);
@@ -604,20 +555,8 @@ void update_idle_state_visibility(void)
 			       sizeof("_usage")),
 			 idle_state_labels[i]);
 
-		if (!available) {
-			enabled = 0;
-		} else if (idle_hide_mask & (1U << i)) {
-			enabled = 0;
-		} else if (idle_show_mask & (1U << i)) {
-			enabled = 1;
-		} else if (idle_show_mask) {
-			enabled = 0;  /* whitelist: only explicitly shown states */
-		} else {
-			enabled = 1;
-		}
-
-		show_idle_state[i] = enabled;
-		show_summary_idle_state[i] = enabled;
+		show_idle_state[i] = available;
+		show_summary_idle_state[i] = available;
 	}
 }
 
@@ -727,7 +666,6 @@ void reset_columns(void)
 	update_temp_field_visibility();
 	clear_field_overrides();
 	clear_row_hide_overrides();
-	reset_idle_state_overrides_internal();
 	set_idle_state_columns_visible(2); /* default: first 2 states */
 }
 
@@ -738,7 +676,6 @@ void clear_columns(void)
 	update_temp_field_visibility();
 	clear_field_overrides();
 	clear_row_hide_overrides();
-	reset_idle_state_overrides_internal();
 	clear_idle_state_columns();
 }
 
@@ -764,9 +701,6 @@ void format_field_value(const struct field_desc *field,
 			snprintf(buf, buf_size, "%.*f", field->decimals, val);
 		break;
 	}
-	case FIELD_TYPE_LLONG:
-		snprintf(buf, buf_size, "%lld", field->getter.get_llong(rec, row_idx));
-		break;
 	case FIELD_TYPE_INT:
 		snprintf(buf, buf_size, "%d", field->getter.get_int(rec, row_idx));
 		break;

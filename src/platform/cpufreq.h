@@ -31,9 +31,6 @@ int get_cpufreq_probe_info(struct cpufreq_probe_info *info);
 int read_cpu_freq(int tracked_idx, unsigned int *freq);
 
 /* Read min/max frequency with independent validity for min and max. */
-int read_cpu_min_max_freq_checked(int tracked_idx,
-				  unsigned int *min, int *min_valid,
-				  unsigned int *max, int *max_valid);
 int read_cpu_min_max_freq_selected(int tracked_idx,
 				 unsigned int *min, int *min_valid,
 				 unsigned int *max, int *max_valid,

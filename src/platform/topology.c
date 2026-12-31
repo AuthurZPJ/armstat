@@ -216,18 +216,6 @@ static int compute_cpus_per_core(int present)
 	return max_threads;
 }
 
-static void update_cpu_summary_attrs(int present, int cores, int threads)
-{
-	for (int i = 0; i < present && i < MAX_CPUS; i++) {
-		struct cpu_desc *cpu = get_present_cpu(i);
-
-		if (!cpu)
-			continue;
-		cpu->cores_per_socket = cores;
-		cpu->cpus_per_core = threads;
-	}
-}
-
 static int compute_numa_node_count(int present)
 {
 	static int node_ids[MAX_CPUS];
@@ -244,27 +232,6 @@ static int compute_numa_node_count(int present)
 	}
 
 	return count;
-}
-
-static void compute_cpu_id_in_core_positions(int present)
-{
-	for (int i = 0; i < present; i++) {
-		struct cpu_desc *cpu = get_present_cpu(i);
-		int pos = 0;
-
-		if (!cpu)
-			continue;
-
-		for (int j = 0; j < i; j++) {
-			struct cpu_desc *prev = get_present_cpu(j);
-
-			if (prev && prev->package_id == cpu->package_id &&
-			    prev->core_id == cpu->core_id)
-				pos++;
-		}
-
-		cpu->cpu_id_in_core = pos;
-	}
 }
 
 int init_topology(void)
@@ -288,14 +255,8 @@ int init_topology(void)
 	cores_per_socket = compute_cores_per_socket(present);
 	cpus_per_core = compute_cpus_per_core(present);
 
-	/* Update cpu_desc with calculated values */
-	update_cpu_summary_attrs(present, cores_per_socket, cpus_per_core);
-
 	/* Count NUMA nodes */
 	numa_nodes = compute_numa_node_count(present);
-
-	/* Calculate cpu_id_in_core (position within core for SMT) */
-	compute_cpu_id_in_core_positions(present);
 
 	return 0;
 }

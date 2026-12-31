@@ -32,7 +32,6 @@
 #define init_pmu_events fixture_init_pmu_events
 #define validate_pmu_event_list fixture_validate_pmu_event_list
 #define resolve_pmu_event fixture_resolve_pmu_event
-#define probe_pmu_event fixture_probe_pmu_event
 #define probe_pmu_event_detailed fixture_probe_pmu_event_detailed
 #define probe_pmu_events fixture_probe_pmu_events
 #define list_builtin_pmu_events fixture_list_builtin_pmu_events
@@ -61,7 +60,6 @@ int fixture_init_pmu_events(const char *events);
 int fixture_validate_pmu_event_list(const char *events);
 int fixture_resolve_pmu_event(const char *event, int *type,
 			      unsigned long long *config);
-int fixture_probe_pmu_event(const char *event);
 int fixture_probe_pmu_event_detailed(const char *event, int *cpu_id,
 				     int *err_out);
 int fixture_probe_pmu_events(const char *events, int *cpu_id, int *err_out,
@@ -90,7 +88,6 @@ const char *fixture_get_pmu_event_name(int index);
 #undef init_pmu_events
 #undef validate_pmu_event_list
 #undef resolve_pmu_event
-#undef probe_pmu_event
 #undef probe_pmu_event_detailed
 #undef probe_pmu_events
 #undef list_builtin_pmu_events
