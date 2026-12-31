@@ -3,10 +3,6 @@
 
 set -eu
 
-# Target acceptance validates the default labeled-sensor temperature policy.
-# Legacy thermal-zone-index compatibility is checked with an explicit override.
-export ARMSTAT_TEMP_POLICY=sensors
-
 src_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 armstat_bin=${ARMSTAT_BIN:-./armstat}
 case $armstat_bin in
@@ -406,11 +402,6 @@ marker = root / "command-started"
 mark = ["/bin/sh", "-c", 'touch "$1"', "sh", str(marker)]
 previous = root / "command-init.out"
 previous.write_text("previous-valid-output\n")
-invalid_env = dict(os.environ, ARMSTAT_TEMP_POLICY="invalid")
-init = run(["-P", "-c", str(cpu), "--out", str(previous)], mark, invalid_env)
-assert init.returncode == 1 and not marker.exists(), init.stderr
-assert "unknown ARMSTAT_TEMP_POLICY" in init.stderr, init.stderr
-assert previous.read_text() == "previous-valid-output\n"
 output = run(["-P", "-c", str(cpu), "--out", str(root)], mark)
 assert output.returncode == 1 and not marker.exists(), output.stderr
 assert "cannot open output file" in output.stderr, output.stderr
@@ -440,16 +431,6 @@ assert probe.returncode == 0, probe.stderr
 assert "pmu_cycles: no" in probe.stdout
 assert "pmu_note: disabled by --no-perf; perf was not probed" in probe.stdout
 PY
-
-printf '%s\n' 'previous-valid-probe' >"$tmp_dir/temp-policy.out"
-if ARMSTAT_TEMP_POLICY=invalid "$armstat_bin" --probe \
-	-o "$tmp_dir/temp-policy.out" 2>"$tmp_dir/temp-policy.stderr"; then
-	echo "target-test invalid ARMSTAT_TEMP_POLICY unexpectedly succeeded" >&2
-	exit 1
-fi
-grep -F "unknown ARMSTAT_TEMP_POLICY 'invalid'" \
-	"$tmp_dir/temp-policy.stderr" >/dev/null
-grep -Fx 'previous-valid-probe' "$tmp_dir/temp-policy.out" >/dev/null
 
 idle_states=$(probe_value idle_states)
 temp_sensors=$(probe_value temp_sensors)
@@ -576,7 +557,7 @@ for sensor in temperature_sensors:
     assert isinstance(sensor["path"], str) and sensor["path"]
     assert sensor["source"] in ("thermal_zone", "hwmon")
     assert sensor["value_mc"] is None or isinstance(sensor["value_mc"], int)
-    assert sensor["numa_node"] is None
+    assert "numa_node" not in sensor
 assert probe["package_power"]["candidate_count"] == int(power_candidates)
 assert probe["memory_bandwidth"]["candidate_count"] == int(mem_bw_candidates)
 assert probe["uncore_frequency"]["supported"] == (uncore_supported == "yes")
@@ -643,29 +624,6 @@ if sensors:
         header = next(line for line in result.stdout.splitlines()
                       if line.startswith("Timestamp"))
         assert expected in header, (expected, header)
-PY
-
-ARMSTAT_TEMP_POLICY=thermal-zone-index "$armstat_bin" --probe -f json \
-	-o "$tmp_dir/probe-legacy.json"
-python3 - "$tmp_dir/probe-legacy.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    temperature = json.load(stream)["temperature"]
-assert temperature["policy"] == "thermal-zone-index"
-sensors = temperature["sensors"]
-assert temperature["sensor_count"] == len(sensors)
-assert "cpu_temp_mapping" not in temperature
-slots = []
-for sensor in sensors:
-    assert sensor["source"] == "thermal_zone"
-    assert isinstance(sensor["numa_node"], int)
-    assert sensor["slot"] == sensor["numa_node"]
-    assert 0 <= sensor["slot"] < 16
-    assert isinstance(sensor["label"], str) and sensor["label"]
-    slots.append(sensor["slot"])
-assert slots == sorted(slots) and len(slots) == len(set(slots))
 PY
 
 "$armstat_bin" -P --probe -f json -o "$tmp_dir/probe-noperf.json"

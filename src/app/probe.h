@@ -22,8 +22,6 @@ struct probe_temp_sensor {
 	char source[16];
 	int has_value;
 	int value_mc;
-	int has_numa_node;
-	int numa_node;
 };
 
 struct probe_report {

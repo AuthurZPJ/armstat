@@ -4,12 +4,8 @@
  *
  * Power expects one hwmon "power_meter"/power1_average source.
  *
- * Temperature discovery has two modes:
- *   - "sensors" (default): labeled thermal_zoneN/temp and hwmon
- *     tempN_input sensors, independent of NUMA topology.
- *   - "thermal-zone-index": explicit legacy thermal_zoneN -> slot/NUMA N
- *     mapping with sparse slots and numa_node metadata.
- * "none"/"disabled" disables temperature discovery.
+ * Temperature discovery always uses labeled thermal_zoneN/temp and hwmon
+ * tempN_input sensors, independent of NUMA topology.
  *
  * Temperatures are reported only as platform sensor slots, never per CPU.
  * The current platform does not expose reliable per-core power telemetry
@@ -36,16 +32,6 @@
 #define TEMP_LABEL_LEN 160
 #define TEMP_SOURCE_LEN 16
 
-enum summary_temp_policy {
-	SUMMARY_TEMP_POLICY_NONE = 0,
-	SUMMARY_TEMP_POLICY_SENSORS,
-	/*
-	 * Legacy compatibility policy: thermal_zoneN/temp is mapped to NUMA/die N.
-	 * Default discovery no longer assumes this relationship.
-	 */
-	SUMMARY_TEMP_POLICY_THERMAL_ZONE_INDEX,
-};
-
 struct power_info {
 	char sensor_path[POWER_SYSFS_PATH_LEN];
 	int is_microwatts;
@@ -55,7 +41,6 @@ struct temp_info {
 	char sensor_path[POWER_SYSFS_PATH_LEN];
 	char label[TEMP_LABEL_LEN];
 	char source[TEMP_SOURCE_LEN];
-	int numa_node;		/* Legacy thermal-zone-index mapping, else -1. */
 	int present;
 	int fd;
 };
@@ -70,7 +55,6 @@ static struct temp_info temp_sensors[MAX_TEMP_SENSORS];
 static int temp_slot_count;
 static int temp_sensor_count;
 static unsigned int temp_slot_mask;
-static enum summary_temp_policy summary_temp_policy;
 
 /* ============================================================================
  * SENSOR DISCOVERY
@@ -118,79 +102,6 @@ static void trim_label(char *text)
 		memmove(text, start, (size_t)(end - start) + 1);
 }
 
-static const char *summary_temp_policy_to_string(enum summary_temp_policy policy)
-{
-	switch (policy) {
-	case SUMMARY_TEMP_POLICY_SENSORS:
-		return "sensors";
-	case SUMMARY_TEMP_POLICY_THERMAL_ZONE_INDEX:
-		return "thermal-zone-index";
-	case SUMMARY_TEMP_POLICY_NONE:
-	default:
-		return "none";
-	}
-}
-
-static enum summary_temp_policy select_summary_temp_policy(void)
-{
-	const char *override = getenv("ARMSTAT_TEMP_POLICY");
-
-	if (!override || !*override)
-		return SUMMARY_TEMP_POLICY_SENSORS;
-
-	if (strcmp(override, "sensors") == 0 || strcmp(override, "auto") == 0)
-		return SUMMARY_TEMP_POLICY_SENSORS;
-	if (strcmp(override, "thermal-zone-index") == 0)
-		return SUMMARY_TEMP_POLICY_THERMAL_ZONE_INDEX;
-	if (strcmp(override, "none") == 0 || strcmp(override, "disabled") == 0)
-		return SUMMARY_TEMP_POLICY_NONE;
-
-	/* Validation rejects unknown strings before discovery reaches this path. */
-	return SUMMARY_TEMP_POLICY_NONE;
-}
-
-static int validate_summary_temp_policy(void)
-{
-	const char *override = getenv("ARMSTAT_TEMP_POLICY");
-
-	if (!override || !*override ||
-	    strcmp(override, "sensors") == 0 ||
-	    strcmp(override, "auto") == 0 ||
-	    strcmp(override, "thermal-zone-index") == 0 ||
-	    strcmp(override, "none") == 0 ||
-	    strcmp(override, "disabled") == 0)
-		return 0;
-
-	fprintf(stderr,
-		"Error: unknown ARMSTAT_TEMP_POLICY '%s' "
-		"(expected sensors, auto, thermal-zone-index, none, or disabled)\n",
-		override);
-	return -1;
-}
-
-static unsigned int discover_numa_node_mask(void)
-{
-	DIR *dir;
-	struct dirent *entry;
-	unsigned int mask = 0;
-
-	dir = opendir("/sys/devices/system/node");
-	if (!dir)
-		return 0;
-
-	while ((entry = readdir(dir)) != NULL) {
-		int node_id;
-		char tail;
-
-		if (sscanf(entry->d_name, "node%d%c", &node_id, &tail) == 1 &&
-		    node_id >= 0 && node_id < MAX_TEMP_SENSORS)
-			mask |= 1U << node_id;
-	}
-
-	closedir(dir);
-	return mask;
-}
-
 static void reset_sensor_state(void)
 {
 	if (package_power_fd >= 0) {
@@ -205,7 +116,6 @@ static void reset_sensor_state(void)
 			close(temp_sensors[i].fd);
 		memset(&temp_sensors[i], 0, sizeof(temp_sensors[i]));
 		temp_sensors[i].fd = -1;
-		temp_sensors[i].numa_node = -1;
 	}
 
 	package_power_available = 0;
@@ -214,7 +124,6 @@ static void reset_sensor_state(void)
 	temp_slot_count = 0;
 	temp_sensor_count = 0;
 	temp_slot_mask = 0;
-	summary_temp_policy = SUMMARY_TEMP_POLICY_NONE;
 }
 
 static int read_cached_sensor_ull(int *fd, const char *path,
@@ -422,7 +331,7 @@ static int temp_label_in_use(const char *label)
 }
 
 static void store_temp_sensor(int slot, const char *path, const char *label,
-			      const char *source, int numa_node)
+			      const char *source)
 {
 	struct temp_info *sensor;
 	char unique[TEMP_LABEL_LEN];
@@ -443,7 +352,6 @@ static void store_temp_sensor(int slot, const char *path, const char *label,
 	copy_sysfs_path(sensor->sensor_path, path);
 	copy_text(sensor->label, sizeof(sensor->label), unique);
 	copy_text(sensor->source, sizeof(sensor->source), source);
-	sensor->numa_node = numa_node;
 	sensor->present = 1;
 	sensor->fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (slot + 1 > temp_slot_count)
@@ -473,7 +381,7 @@ static void discover_generic_temp_sensors(void)
 			 "/sys/class/thermal/thermal_zone%d/type", ids[i]);
 		if (!read_temp_text(type_path, label, sizeof(label)))
 			snprintf(label, sizeof(label), "thermal_zone%d", ids[i]);
-		store_temp_sensor(slot++, temp_path, label, "thermal_zone", -1);
+		store_temp_sensor(slot++, temp_path, label, "thermal_zone");
 	}
 	free(ids);
 	ids = NULL;
@@ -516,56 +424,12 @@ static void discover_generic_temp_sensors(void)
 					 "temp%d", channels[channel]);
 			snprintf(label, sizeof(label), "%s/%s", chip_name,
 				 sensor_label);
-			store_temp_sensor(slot++, temp_path, label, "hwmon", -1);
+			store_temp_sensor(slot++, temp_path, label, "hwmon");
 		}
 		free(channels);
 	}
 	free(ids);
 
-}
-
-static void discover_legacy_numa_temp_sensors(void)
-{
-	unsigned int node_mask = discover_numa_node_mask();
-
-	if (!node_mask)
-		return;
-
-	for (int zone = 0; zone < MAX_TEMP_SENSORS; zone++) {
-		char temp_path[POWER_SYSFS_PATH_LEN];
-		char type_path[POWER_SYSFS_PATH_LEN];
-		char label[TEMP_LABEL_LEN];
-
-		if (!(node_mask & (1U << zone)))
-			continue;
-
-		snprintf(temp_path, sizeof(temp_path),
-			 "/sys/class/thermal/thermal_zone%d/temp", zone);
-		if (!sysfs_path_exists(temp_path))
-			continue;
-		snprintf(type_path, sizeof(type_path),
-			 "/sys/class/thermal/thermal_zone%d/type", zone);
-		if (!read_temp_text(type_path, label, sizeof(label)))
-			snprintf(label, sizeof(label), "Temp%d", zone);
-		store_temp_sensor(zone, temp_path, label, "thermal_zone", zone);
-	}
-}
-
-static void discover_temp_sensors(void)
-{
-	summary_temp_policy = select_summary_temp_policy();
-
-	switch (summary_temp_policy) {
-	case SUMMARY_TEMP_POLICY_SENSORS:
-		discover_generic_temp_sensors();
-		break;
-	case SUMMARY_TEMP_POLICY_THERMAL_ZONE_INDEX:
-		discover_legacy_numa_temp_sensors();
-		break;
-	case SUMMARY_TEMP_POLICY_NONE:
-	default:
-		break;
-	}
 }
 
 /*
@@ -581,7 +445,7 @@ static int scan_power_sensors(void)
 	 */
 	discover_package_power_sensor();
 
-	discover_temp_sensors();
+	discover_generic_temp_sensors();
 
 	return 0;
 }
@@ -615,7 +479,7 @@ unsigned int get_temp_slot_mask(void)
 
 const char *get_temp_policy_name(void)
 {
-	return summary_temp_policy_to_string(summary_temp_policy);
+	return "sensors";
 }
 
 const char *get_temp_sensor_label(int slot)
@@ -637,13 +501,6 @@ const char *get_temp_sensor_source(int slot)
 	const struct temp_info *sensor = get_temp_slot(slot);
 
 	return sensor ? sensor->source : NULL;
-}
-
-int get_temp_sensor_numa_node(int slot)
-{
-	const struct temp_info *sensor = get_temp_slot(slot);
-
-	return sensor ? sensor->numa_node : -1;
 }
 
 const char *get_package_power_source_path(void)
@@ -705,9 +562,6 @@ int read_total_power_mw(long long *power_mw)
  */
 int init_power_sensor_subsystem(void)
 {
-	if (validate_summary_temp_policy() < 0)
-		return -1;
-
 	/* Scan for sensors */
 	scan_power_sensors();
 

@@ -139,7 +139,6 @@ armstat -s all,membw                   # 额外请求内存读取带宽
 armstat -s pkg_freq_mhz                 # 仅插槽频率
 armstat -s power,temp                   # 功耗与温度
 armstat -s temp                         # 汇总温度槽位
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp  # Legacy NUMA 索引传感器槽位
 armstat -H temp                         # 隐藏温度
 armstat -H ipc                          # 不自动采集 IPC
 armstat -P                             # 禁用 perf PMU 采集
@@ -384,26 +383,18 @@ lm-sensors（完整传感器发现与配置）或 perf（任意事件跟踪与�
 功耗要求恰好一个 `power_meter/power1_average` 数据源，内存带宽要求恰好一个
 `mem_bytes_read` 数据源。发现存在歧义时，指标保持不可用，`--probe` 会说明原因。
 
-默认温度策略为 `ARMSTAT_TEMP_POLICY=sensors`（`auto` 为别名），不依赖 NUMA
-拓扑。它按数字顺序扫描 `thermal_zoneN/temp`（label 取自 `type`，缺失回退
+温度发现始终使用带 label 的传感器，不依赖 NUMA 拓扑。它按数字顺序扫描
+`thermal_zoneN/temp`（label 取自 `type`，缺失回退
 `thermal_zoneN`），再按数字顺序扫描 `hwmonN/tempM_input`（label 为
 `<chip>/<sensor>`，chip 取 hwmon name、缺失回退 `hwmonN`，sensor 取
 `tempM_label`、缺失回退 `tempM`），填充槽位 0–15；重复 label 依次追加 `#2`、
 `#3`。槽位 0–3 对应汇总 `temp_vdie0`–`temp_vdie3` / JSON `temp0`–`temp3`；
 文本表头使用传感器 label（空格、制表符和控制字符替换为 `_`，截断到 31 字节，
 缺省回退 `TempN`；清理截断后仍重名的表头再追加 `#2`、`#3`）。缺失槽位的汇总
-字段隐藏。CPU 行不输出温度列。
-`ARMSTAT_TEMP_POLICY=thermal-zone-index` 是 legacy 兼容模式：仅当
-`/sys/devices/system/node/nodeN` 存在时把 `thermal_zoneN/temp` 映射为槽位与
-NUMA 节点 N，保留稀疏槽位、忽略 hwmon，并把该槽位/NUMA 索引作为 `numa_node`
-元数据报告；不会把温度分配给 CPU。`none` 与 `disabled` 关闭温度（`disabled` 报告策略 `none`）；
-未知值导致启动失败，错误文案列出 `sensors`、`auto`、`thermal-zone-index`、
-`none` 与 `disabled`。负温度保留。
-此后端不提供逐核功耗或逐核温度。
-
-```bash
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp
-```
+字段隐藏。CPU 行不输出温度列。负温度保留。
+此后端不提供逐核功耗或逐核温度。原 `ARMSTAT_TEMP_POLICY` 覆盖、
+`thermal-zone-index` legacy 模式以及 `none`/`disabled` 策略均已移除；
+设置 `ARMSTAT_TEMP_POLICY` 不再改变温度发现。
 
 编译表示范围不含 1023 以上的 CPU ID；工具会告警并采样可表示的在线 CPU。
 当前没有专门的核心聚合行。CPU 热插拔会重建相关状态，在重新建立基线后恢复输出。
@@ -419,8 +410,8 @@ armstat -d -i 1 -n 2
 `--probe` 报告平台身份、CPU 拓扑、候选来源（`package_power_candidates`、
 `mem_bw_candidates`、`uncore_freq_candidates`）、温度策略与传感器
 （`temperature_policy`、`temp_sensors`，以及每个传感器的
-`temp_sensor_<i>_slot`/`_label`/`_source`/`_path`/`_value_mc`，仅 legacy 模式
-额外含 `_numa_node`）、Busy/Idle 策略、cpufreq 可用性（`cpufreq_cpu`、
+`temp_sensor_<i>_slot`/`_label`/`_source`/`_path`/`_value_mc`）、Busy/Idle
+策略、cpufreq 可用性（`cpufreq_cpu`、
 `cpufreq_driver`、`cpufreq_cpuinfo_cur_freq`、`cpufreq_scaling_cur_freq` 与
 `freq_source`）以及 PMU open-only 结果。文本以 `armstat probe` 和
 `probe_schema_version: 2` 开头；
@@ -428,9 +419,10 @@ armstat -d -i 1 -n 2
 （含 `nohz_full_cpus`），并含 `cpu`、`idle`、`busy_source`、`cpufreq`、
 `uncore_frequency`、`package_power`、`temperature`、`memory_bandwidth` 和 `pmu`
 对象；`temperature` 含 `policy`、`sensor_count`、`per_core_power` 和
-`sensors`（`slot`、`label`、`source`、`path`、`value_mc`、`numa_node`）。
-probe schema 2 不再输出 `temp_cpu_mapping`/`cpu_temp_mapping`，因为不提供
-CPU 温度映射。`--list` 报告静态字段注册表；`-f json` 输出
+`sensors`（`slot`、`label`、`source`、`path`、`value_mc`）。probe schema 2
+不再输出 `temp_cpu_mapping`/`cpu_temp_mapping`、传感器的 `numa_node` 或
+非 `sensors` 的温度策略；`temperature_policy` 恒为 `sensors`。`--list` 报告
+静态字段注册表；`-f json` 输出
 `list_schema_version: 1`，包含 groups、fields 和 PMU events。PMU 探测只在首个
 所选 CPU 上打开 `cycles` 及显式请求的事件组，不验证调度或每 CPU 可用性；这些
 仍需通过实际采集确认。探测

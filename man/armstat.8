@@ -306,12 +306,17 @@ and measured duration; it is not a cumulative energy counter.
 .B Temperature
 \fBtemp_vdie0\fR through \fBtemp_vdie3\fR (text labels follow discovered sensor
 labels, JSON/CSV keys temp0 through temp3) are summary slots 0 through 3.
+Discovery always scans labeled sensors independent of NUMA: thermal_zoneN/temp
+in numeric order (label from type, fallback thermal_zoneN), then
+hwmonN/tempM_input in numeric order (label <chip>/<sensor> from hwmon name and
+tempM_label, fallbacks hwmonN and tempM), filling dense slots 0-15. Duplicate
+labels get #2, #3, and so on.
 Text labels replace spaces, tabs, and control characters with '_', truncate to
 31 bytes, fall back to TempN, and receive #2/#3 suffixes if they still collide.
 Slots without a sensor are hidden.
 Temperatures are reported only in summary sensor slots; CPU rows never carry a
 temperature column. Units are degrees Celsius; this backend does not provide
-per-core temperature or power. See ENVIRONMENT for policy discovery.
+per-core temperature or power.
 .TP
 .B Other counters
 \fBMemBW\fR is memory-read counter delta per second in MiB/s.
@@ -414,21 +419,20 @@ mem_bw_candidates, mem_bw_candidate_N and mem_bw_note. JSON arrays are
 candidates (uncore_frequency, package_power, memory_bandwidth); candidate
 arrays hold at most 16 entries.
 .PP
-Temperature discovery reports temperature_policy, temp_sensors (present count),
-per_core_power (yes/no), and one group per
+Temperature discovery reports temperature_policy (always sensors), temp_sensors
+(present count), per_core_power (yes/no), and one group per
 present sensor in ascending slot order: temp_sensor_<i>_slot, _label,
 _source, _path, _value_mc (integer or
-unavailable), plus _numa_node only in legacy mode. The label is the discovered
+unavailable). The label is the discovered
 label before summary-header sanitization. Index i is the enumeration
-index; slot may be sparse in legacy mode. JSON temperature has policy,
+index; slots are dense. JSON temperature has policy,
 sensor_count, per_core_power (boolean), and
-sensors (slot, label, source, path, value_mc or null, numa_node or null);
+sensors (slot, label, source, path, value_mc or null);
 source is thermal_zone or
-hwmon. policy is sensors, thermal-zone-index, or none (auto reports sensors,
-disabled reports none). The sensor list holds at most 16 entries;
+hwmon. policy is always sensors. The sensor list holds at most 16 entries;
 sensor_count counts present sensors, not the slot span. Probe schema remains 2;
-temp_cpu_mapping and cpu_temp_mapping were removed because temperatures are
-not mapped to CPUs.
+temp_cpu_mapping, cpu_temp_mapping, per-sensor numa_node, and non-sensors
+policy values were removed because labeled sensors are the only discovery mode.
 .PP
 PMU fields are pmu_cycles, pmu_probe_cpu, pmu_cycles_errno,
 pmu_requested_events, pmu_requested_open, pmu_requested_errno, and pmu_note
@@ -515,25 +519,6 @@ Slow configuration reads share verified cpufreq policies and use a measured
 time budget. Current frequency still uses per-CPU reads. Failed or expired
 Min/Max/Governor/Boost values are unavailable; slow refresh does not guarantee
 that every configuration change appears within five seconds.
-.SH ENVIRONMENT
-.TP
-.B ARMSTAT_TEMP_POLICY
-Default \fBsensors\fR (\fBauto\fR is an alias) discovers labeled sensors
-independent of NUMA: thermal_zoneN/temp in numeric order (label from type,
-fallback thermal_zoneN), then hwmonN/tempM_input in numeric order (label
-<chip>/<sensor> from hwmon name and tempM_label, fallbacks hwmonN and tempM),
-filling slots 0-15. Duplicate labels get #2, #3, and so on. CPU rows never
-carry a temperature column. \fBthermal-zone-index\fR is a legacy
-compatibility mode: it maps
-thermal_zoneN/temp to slot and NUMA node N only when
-/sys/devices/system/node/nodeN exists, ignores hwmon, keeps sparse slots, and
-reports that index as numa_node metadata. It does not assign temperatures to
-CPUs. \fBnone\fR
-or \fBdisabled\fR
-disables temperature discovery; disabled reports policy none. Unknown values
-fail startup with an error listing sensors, auto, thermal-zone-index, none, and
-disabled. Signed temperatures are preserved; per-core temperature is not
-provided.
 .SH LIMITATIONS
 armstat is an interval sampler for ARM64 Linux servers. It is not a replacement
 for cpupower (frequency and governor policy management), lm-sensors (full sensor
@@ -588,7 +573,6 @@ armstat -S -a -i 1 -n 10
 armstat -a --cpu 0-3
 armstat -s cpu
 armstat -s temp
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp
 armstat -s cpu,freq,idle
 armstat -s freq-config
 armstat -s idle-usage

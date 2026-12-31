@@ -267,8 +267,8 @@ multiple candidates leave the metric unavailable; `--probe` reports paths,
 candidate counts, and ambiguity. Uncore devfreq discovery likewise requires a
 unique matching source.
 
-Temperature discovery is controlled by `ARMSTAT_TEMP_POLICY`. The default is
-`sensors` (`auto` is an alias); it is independent of NUMA topology. It scans
+Temperature discovery always uses labeled sensors, independent of NUMA
+topology. It scans
 `/sys/class/thermal/thermal_zoneN/temp` in numeric zone order, using the
 trimmed `type` file as the label and falling back to `thermal_zoneN`. It then
 scans `/sys/class/hwmon/hwmonN/tempM_input` in numeric hwmon and channel order;
@@ -279,19 +279,11 @@ Up to 16 present sensors fill slots 0 through 15 in that order. Duplicate labels
 does not assign sensors to CPUs; temperatures are reported only in summary
 sensor slots and CPU rows never carry a temperature column.
 
-`ARMSTAT_TEMP_POLICY=thermal-zone-index` is a legacy compatibility mode. It
-considers only `thermal_zoneN/temp` where `/sys/devices/system/node/nodeN`
-exists, assigns slot and `numa_node` N, and ignores hwmon sensors. Labels come
-from `type`, falling back to `TempN`. Slots remain sparse when NUMA nodes are
-sparse and each slot reports its NUMA index as `numa_node`. This policy does
-not assign temperatures to CPUs.
-
-`none` and `disabled` disable temperature discovery; `disabled` reports policy
-`none`. Unknown values fail startup with an error listing `sensors`, `auto`,
-`thermal-zone-index`, `none`, and `disabled`. The summary fields
+There is no temperature policy override or disable switch: the former
+`ARMSTAT_TEMP_POLICY` setting, `thermal-zone-index` mode, `auto` alias, and
+`none`/`disabled` values were removed. The summary fields
 `temp_vdie0`–`temp_vdie3` (JSON/CSV `temp0`–`temp3`) map to slots 0–3, so at
-most the first four discovered sensors appear in default dense mode; legacy
-sparse mode exposes only present slots in that range. Text headers use the
+most the first four discovered sensors appear. Text headers use the
 sensor label for the slot, with ASCII control characters, spaces, and tabs
 replaced by `_`, the label truncated to 31 bytes, and `TempN` as the fallback;
 headers that still collide after sanitization/truncation receive `#2`, `#3`
@@ -423,7 +415,7 @@ the scopes: `-s pkg` (or `package`) and exact fields such as `pkg_freq_mhz`
 request package rows.
 CPU package topology remains available for identification and plotting.
 Summary temperature fields use keys `temp0`–`temp3` regardless of runtime
-text labels; CPU `temp` appears only in legacy mapping mode.
+text labels; CPU rows never include a temperature field.
 
 Missing numbers/strings and non-finite values are `null`; available Boost is
 boolean. Strings are JSON-escaped. The array is finalized on orderly exit;
@@ -577,23 +569,19 @@ Candidate discovery reports counts and paths or device names:
   JSON `memory_bandwidth` has `supported`, `source`, `candidate_count`, and
   `candidates`.
 
-Temperature discovery reports `temperature_policy`, `temp_sensors` (present
-sensor count), `per_core_power`
-(`yes`/`no`), and one group per present sensor in ascending slot order:
-`temp_sensor_<i>_slot`, `_label`, `_source`, `_path`, `_value_mc` (integer or
-`unavailable`), plus `_numa_node` only in legacy mode. `_label` is the
-discovered label before summary-header sanitization. Index `i` is the
-enumeration index; in legacy mode `_slot` may be sparse. JSON `temperature`
-has `policy`, `sensor_count`, `per_core_power` (boolean), and `sensors`, an
-array of
-`{slot, label, source, path, value_mc, numa_node}`;
-`value_mc` and `numa_node` are null when unavailable or not applicable.
-`source` is `thermal_zone` or `hwmon`; `policy` is `sensors`,
-`thermal-zone-index`, or `none` (`auto` reports `sensors`, `disabled` reports
-`none`). `temp_sensors`/`sensor_count` count present sensors, not the slot
-span; default slots are dense, legacy slots follow NUMA IDs. Probe schema
-remains 2, but `temp_cpu_mapping`/`cpu_temp_mapping` were removed because
-temperature is never mapped to CPUs.
+Temperature discovery reports `temperature_policy` (always `sensors`),
+`temp_sensors` (present sensor count), `per_core_power` (`yes`/`no`), and one
+group per present sensor in ascending slot order: `temp_sensor_<i>_slot`,
+`_label`, `_source`, `_path`, `_value_mc` (integer or `unavailable`). `_label`
+is the discovered label before summary-header sanitization. Index `i` is the
+enumeration index; slots are dense. JSON `temperature` has `policy`,
+`sensor_count`, `per_core_power` (boolean), and `sensors`, an array of
+`{slot, label, source, path, value_mc}`; `value_mc` is null when unavailable.
+`source` is `thermal_zone` or `hwmon`; `policy` is always `sensors`.
+`temp_sensors`/`sensor_count` count present sensors, not the slot span. Probe
+schema remains 2, but `temp_cpu_mapping`/`cpu_temp_mapping`, per-sensor
+`numa_node`, and non-sensors policy values were removed because labeled
+sensors are the only discovery mode.
 
 Candidate arrays hold at most 16 entries; counts report the total discovered.
 The temperature sensor list also holds at most 16 entries. Text ambiguity
@@ -871,10 +859,9 @@ The target test also checks options, output failures, probe text schema 2,
 JSON probe structure (identity, topology, idle names, cpufreq, candidates, and
 PMU), temperature policy and sensor list (`temperature_policy: sensors`,
 `temp_sensors`; JSON `temperature.policy: sensors` and `temperature.sensors`
-with unique slots and null `numa_node` in default mode), raw dump temperature
+with unique slots and no `numa_node`), raw dump temperature
 section (`Slot Label` table only when sensors
-exist), legacy `thermal-zone-index` probe policy/slot/numa_node consistency
-(target test pins the default `sensors` mode for its runtime checks),
+exist),
 output and field metadata omit `cpu.temp`/`cpu_temp_c`, requested-event probes
 for `-p`, `-I`, and `-s ipc`, no-perf JSON
 probe (`-P`), list JSON
@@ -902,10 +889,9 @@ unavailable. Shared cpufreq policies still need one current-frequency descriptor
 per CPU; summary LPI reads retain `time` descriptors, without `usage`. The 64
 extra slots cover procfs, temperature sensors (up to 16), power, uncore,
 bandwidth, and temporary reads. The resource inventory counts temperature
-sensors according to `ARMSTAT_TEMP_POLICY`: default `sensors` counts
-`thermal_zoneN/temp` then `hwmon tempM_input` up to 16, legacy
-`thermal-zone-index` counts only zones with a matching `nodeN`, and
-`none`/`disabled` counts none. These descriptors are covered by the 64-slot
+sensors as labeled discovery: `thermal_zoneN/temp` then `hwmon tempM_input` up
+to 16. These descriptors are
+covered by the 64-slot
 reserve rather than added to the automatic ceiling formula.
 Source discovery refreshes during the soak and before rejecting an exceeded
 automatic budget to allow hotplug and recovery; an explicit

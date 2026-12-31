@@ -164,7 +164,7 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(resources.ResourceError):
                     resources.cpu_ids(invalid)
 
-    def test_temperature_inventory_tracks_sensor_discovery_modes(self):
+    def test_temperature_inventory_tracks_labeled_sensor_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             cpu_root = base / "sys/devices/system/cpu"
@@ -186,19 +186,8 @@ class InventoryTests(unittest.TestCase):
             for node in (0, 2):
                 (base / f"sys/devices/system/node/node{node}").mkdir(parents=True)
 
-            discovered = resources.discover_inventory(
-                base / "sys", proc, temp_policy="sensors")
+            discovered = resources.discover_inventory(base / "sys", proc)
             self.assertEqual(discovered["counts"]["temp"], 5)
-            auto = resources.discover_inventory(
-                base / "sys", proc, temp_policy="auto")
-            self.assertEqual(auto["counts"]["temp"], 5)
-            legacy = resources.discover_inventory(
-                base / "sys", proc, temp_policy="thermal-zone-index")
-            self.assertEqual(legacy["counts"]["temp"], 2)
-            disabled = resources.discover_inventory(
-                base / "sys", proc, temp_policy="disabled")
-            self.assertEqual(disabled["counts"].get("temp", 0), 0)
-            self.assertNotIn("temp", disabled["counts"])
 
 
 class GrowthTests(unittest.TestCase):

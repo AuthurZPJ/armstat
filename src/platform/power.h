@@ -27,20 +27,19 @@ int read_all_temps_checked(int *temps, unsigned int *valid_mask,
 /* Capability / inventory queries */
 
 /*
- * Temperature sensors are exposed in slots. Default sensor discovery fills
- * dense slots in display order; legacy thermal-zone-index mode keeps sparse
- * NUMA-indexed slots and numa_node metadata. Temperatures are never assigned
+ * Temperature sensors are exposed in dense slots in discovery order:
+ * thermal_zoneN/temp then hwmon tempN_input. Temperatures are never assigned
  * to individual CPUs. Slot count is the highest used slot plus one; sensor
  * count is the number of present sensors.
  */
 int get_temp_slot_count(void);
 int get_temp_sensor_count(void);
 unsigned int get_temp_slot_mask(void);
+/* The only discovery mode is labeled sensors; this reports "sensors". */
 const char *get_temp_policy_name(void);
 const char *get_temp_sensor_label(int slot);
 const char *get_temp_sensor_path(int slot);
 const char *get_temp_sensor_source(int slot);
-int get_temp_sensor_numa_node(int slot);
 const char *get_package_power_source_path(void);
 int get_package_power_candidate_count(void);
 const char *get_package_power_candidate_path(int index);

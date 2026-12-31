@@ -246,11 +246,12 @@ static void test_full_json_output(void)
 	assert(strstr(json, "\"mw\": 42000") != NULL);
 	assert(strstr(json, "\"policy\": \"sensors\"") != NULL);
 	assert(strstr(json, "cpu_temp_mapping") == NULL);
+	assert(strstr(json, "\"numa_node\"") == NULL);
 	assert(strstr(json, "\"sensor_count\": 2") != NULL);
 	assert(strstr(json, "\"sensors\": [{\"slot\": 0, \"label\": \"soc-thermal\", "
 			   "\"source\": \"thermal_zone\", "
 			   "\"path\": \"/sys/class/thermal/thermal_zone0/temp\", "
-			   "\"value_mc\": 45000, \"numa_node\": null}") != NULL);
+			   "\"value_mc\": 45000}") != NULL);
 	assert(strstr(json, "\"label\": \"scmi_sensors/temp1\"") != NULL);
 	assert(strstr(json, "\"requested_events\": [\"cycles\", \"instructions\"]") != NULL);
 	assert(strstr(json, "\"requested_open\": true") != NULL);
@@ -277,7 +278,7 @@ static void test_unavailable_json_and_text(void)
 	set_text(report.busy_source_effective,
 		 sizeof(report.busy_source_effective), "procstat");
 	set_text(report.temperature_policy,
-		 sizeof(report.temperature_policy), "none");
+		 sizeof(report.temperature_policy), "sensors");
 	set_text(report.freq_source, sizeof(report.freq_source), "none");
 	report.pmu_probe_cpu = -1;
 	report.pmu_cycles_available = 0;
@@ -305,9 +306,10 @@ static void test_unavailable_json_and_text(void)
 	assert(strstr(json, "\"requested_open\": false") != NULL);
 	assert(strstr(json, "\"requested_errno\": 22") != NULL);
 	assert(strstr(json, "\"requested_error\": \"Invalid argument\",\n") != NULL);
-	assert(strstr(json, "\"policy\": \"none\"") != NULL);
+	assert(strstr(json, "\"policy\": \"sensors\"") != NULL);
 	assert(strstr(json, "\"sensor_count\": 0") != NULL);
 	assert(strstr(json, "cpu_temp_mapping") == NULL);
+	assert(strstr(json, "\"numa_node\"") == NULL);
 	assert(strstr(json, "\"sensors\": []") != NULL);
 	assert(strstr(json, "\"source\": null") != NULL);
 	free(json);
@@ -318,7 +320,8 @@ static void test_unavailable_json_and_text(void)
 	assert(strstr(text, "selected_cpus: none\n") != NULL);
 	assert(strstr(text, "cpufreq_cpu: unavailable\n") != NULL);
 	assert(strstr(text, "freq_source: none\n") != NULL);
-	assert(strstr(text, "temperature_policy: none\n") != NULL);
+	assert(strstr(text, "temperature_policy: sensors\n") != NULL);
+	assert(strstr(text, "_numa_node:") == NULL);
 	assert(strstr(text, "temp_sensors: 0\n") != NULL);
 	assert(strstr(text, "pmu_cycles: no\n") != NULL);
 	assert(strstr(text, "pmu_probe_cpu: unavailable\n") != NULL);

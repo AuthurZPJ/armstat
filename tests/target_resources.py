@@ -52,7 +52,7 @@ def directory_entries(path):
         return []
 
 
-def discover_inventory(sys_root="/sys", proc_root="/proc", temp_policy=None):
+def discover_inventory(sys_root="/sys", proc_root="/proc"):
     root = Path(sys_root)
     cpu_root = root / "devices/system/cpu"
     ids = cpu_ids((cpu_root / "present").read_text(encoding="ascii"))
@@ -75,41 +75,33 @@ def discover_inventory(sys_root="/sys", proc_root="/proc", temp_policy=None):
             add(base / ("cpuidle/state" + str(state)) / "time", "idle_time")
     add(Path(proc_root) / "stat", "proc")
     add(Path(proc_root) / "schedstat", "proc")
-    if temp_policy is None:
-        temp_policy = os.environ.get("ARMSTAT_TEMP_POLICY", "sensors")
-    if temp_policy not in ("none", "disabled"):
-        if temp_policy == "thermal-zone-index":
-            for zone in range(16):
-                if existing_target(root / ("devices/system/node/node" + str(zone))):
-                    add(root / ("class/thermal/thermal_zone" + str(zone)) / "temp", "temp")
-        else:
-            # Default sensor discovery: numbered thermal zones, then numbered
-            # hwmon tempN_input channels, both in ascending order.
-            thermal = sorted(
-                (int(entry.name[len("thermal_zone"):]), entry / "temp")
-                for entry in directory_entries(root / "class/thermal")
-                if (entry.name.startswith("thermal_zone") and
-                    entry.name[len("thermal_zone"):].isdecimal())
-            )
-            candidates = [path for _, path in thermal]
-            hwmons = []
-            for entry in directory_entries(root / "class/hwmon"):
-                name = entry.name
-                if name.startswith("hwmon") and name[len("hwmon"):].isdecimal():
-                    hwmons.append((int(name[len("hwmon"):]), entry))
-            for _, hwmon in sorted(hwmons):
-                channels = []
-                for entry in directory_entries(hwmon):
-                    name = entry.name
-                    if (name.startswith("temp") and name.endswith("_input") and
-                            name[len("temp"):-len("_input")].isdecimal()):
-                        channels.append(
-                            (int(name[len("temp"):-len("_input")]), entry))
-                candidates.extend(path for _, path in sorted(channels))
-            for candidate in candidates:
-                if counts["temp"] >= 16:
-                    break
-                add(candidate, "temp")
+    # Labeled sensor discovery: numbered thermal zones, then numbered hwmon
+    # tempN_input channels, both in ascending order, capped at 16.
+    thermal = sorted(
+        (int(entry.name[len("thermal_zone"):]), entry / "temp")
+        for entry in directory_entries(root / "class/thermal")
+        if (entry.name.startswith("thermal_zone") and
+            entry.name[len("thermal_zone"):].isdecimal())
+    )
+    candidates = [path for _, path in thermal]
+    hwmons = []
+    for entry in directory_entries(root / "class/hwmon"):
+        name = entry.name
+        if name.startswith("hwmon") and name[len("hwmon"):].isdecimal():
+            hwmons.append((int(name[len("hwmon"):]), entry))
+    for _, hwmon in sorted(hwmons):
+        channels = []
+        for entry in directory_entries(hwmon):
+            name = entry.name
+            if (name.startswith("temp") and name.endswith("_input") and
+                    name[len("temp"):-len("_input")].isdecimal()):
+                channels.append(
+                    (int(name[len("temp"):-len("_input")]), entry))
+        candidates.extend(path for _, path in sorted(channels))
+    for candidate in candidates:
+        if counts["temp"] >= 16:
+            break
+        add(candidate, "temp")
 
     power = []
     for hwmon in directory_entries(root / "class/hwmon"):

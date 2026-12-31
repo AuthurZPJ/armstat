@@ -218,27 +218,21 @@ IPC 要求命名为 `cycles` 和 `instructions` 的有效计数且 cycles 非零
 功耗和内存带宽要求恰好一个匹配来源；零个或多个候选都保持不可用。`--probe`
 报告路径、候选数和歧义。Uncore devfreq 也要求唯一匹配来源。
 
-温度发现由 `ARMSTAT_TEMP_POLICY` 控制。默认 `sensors`（`auto` 为别名），不依赖
-NUMA 拓扑。它按数字顺序扫描 `/sys/class/thermal/thermal_zoneN/temp`，label 取
+温度发现始终使用带 label 的传感器，不依赖 NUMA 拓扑。它按数字顺序扫描
+`/sys/class/thermal/thermal_zoneN/temp`，label 取
 去空白后的 `type`，缺失回退 `thermal_zoneN`；再按数字顺序扫描
 `/sys/class/hwmon/hwmonN/tempM_input`，label 为 `<chip>/<sensor>`，其中 `<chip>`
 取 hwmon `name`（缺失回退 `hwmonN`），`<sensor>` 取 `tempM_label`（缺失回退
 `tempM`）。最多 16 个已发现传感器按该顺序填充槽位 0–15；重复 label 依次追加
 `#2`、`#3`。
-负温度保留。默认发现不把传感器分配给 CPU；温度只出现在汇总传感器槽位中，
+负温度保留。发现过程不把传感器分配给 CPU；温度只出现在汇总传感器槽位中，
 CPU 行不携带温度列。
 
-`ARMSTAT_TEMP_POLICY=thermal-zone-index` 是 legacy 兼容模式：仅考虑存在
-`/sys/devices/system/node/nodeN` 的 `thermal_zoneN/temp`，将槽位与 `numa_node`
-设为 N，并忽略 hwmon 传感器。label 取 `type`，缺失回退 `TempN`。NUMA 节点稀疏时
-槽位保持稀疏，并在每个槽位的 `numa_node` 中报告该 NUMA 索引。该策略不会把
-温度分配给 CPU。
-
-`none` 与 `disabled` 关闭温度发现；`disabled` 报告策略 `none`。未知值导致启动
-失败，错误文案列出 `sensors`、`auto`、`thermal-zone-index`、`none` 与
-`disabled`。汇总字段 `temp_vdie0`–`temp_vdie3`（JSON/CSV `temp0`–`temp3`）映射
-槽位 0–3；默认密集模式下为前四个已发现传感器，legacy 稀疏模式只显示该范围内
-存在的槽位。文本表头使用槽位传感器 label：ASCII 控制字符、空格与制表符替换为
+不存在温度策略覆盖或禁用开关：原 `ARMSTAT_TEMP_POLICY` 设置、
+`thermal-zone-index` 模式、`auto` 别名与 `none`/`disabled` 取值均已移除。
+汇总字段 `temp_vdie0`–`temp_vdie3`（JSON/CSV `temp0`–`temp3`）映射槽位 0–3，
+即前四个已发现传感器；槽位不足时仅显示存在的槽位。文本表头使用槽位传感器
+label：ASCII 控制字符、空格与制表符替换为
 `_`，截断到 31 字节，缺省回退 `TempN`；清理截断后仍重名的表头再追加 `#2`、
 `#3`；机器 key 保持不变。汇总可用性按槽位
 mask 判断：缺失槽位隐藏，读取失败独立显示不可用。不提供逐核功耗/温度或专门的
@@ -334,8 +328,8 @@ Dump 与显式 `-i`/`-n`、命令、`--probe`、`-l`、非文本格式和显式 
 `-a` 增加 CPU 层级，`-s all` 还增加插槽层级。显式选择决定层级：`-s pkg`（或
 `package`）和 `pkg_freq_mhz` 等精确字段按需输出插槽行。CPU 的 package 拓扑仍可
 用于身份识别与绘图分组。
-汇总温度字段无论运行时文本 label 如何都使用 key `temp0`–`temp3`；CPU `temp`
-仅在 legacy 映射模式下出现。
+汇总温度字段无论运行时文本 label 如何都使用 key `temp0`–`temp3`；CPU 行不含
+温度字段。
 
 缺失数字/字符串与非有限值为 `null`，可用 Boost 为布尔值，字符串按 JSON 转义。
 正常退出时闭合数组；异常终止可能留下不完整文档。
@@ -463,19 +457,17 @@ null（文本打印 `unavailable`）。仅当 `cpuinfo_cur_freq` 存在时 `sour
   `mem_bw_candidate_N`，以及候选多于一个时的 `mem_bw_note`；JSON
   `memory_bandwidth` 含 `supported`、`source`、`candidate_count`、`candidates`。
 
-温度发现报告 `temperature_policy`、`temp_sensors`（存在的传感器数）、
-`per_core_power`（`yes`/`no`），并按槽位升序
+温度发现报告 `temperature_policy`（恒为 `sensors`）、`temp_sensors`
+（存在的传感器数）、`per_core_power`（`yes`/`no`），并按槽位升序
 为每个存在传感器输出一组 `temp_sensor_<i>_slot`、`_label`、`_source`、`_path`、
-`_value_mc`（整数或 `unavailable`），仅 legacy 模式额外含 `_numa_node`。
-`_label` 是汇总表头清理前的已发现 label。索引 `i` 是枚举序号；legacy 模式下
-`_slot` 可能稀疏。JSON `temperature` 含 `policy`、`sensor_count`、
+`_value_mc`（整数或 `unavailable`）。`_label` 是汇总表头清理前的已发现 label。
+索引 `i` 是枚举序号；槽位连续。JSON `temperature` 含 `policy`、`sensor_count`、
 `per_core_power`（布尔值）与 `sensors` 数组（每项
-`{slot, label, source, path, value_mc, numa_node}`）；`value_mc` 与
-`numa_node` 在不可用/不适用时为 null。`source` 为 `thermal_zone` 或 `hwmon`；
-`policy` 为 `sensors`、`thermal-zone-index` 或 `none`（`auto` 报告 `sensors`，
-`disabled` 报告 `none`）。`temp_sensors`/`sensor_count` 统计存在的传感器数，
-不是槽位跨度；默认槽位连续，legacy 槽位沿用 NUMA ID。probe schema 仍为 2，
-但已移除 `temp_cpu_mapping`/`cpu_temp_mapping`，因为温度不再映射到 CPU。
+`{slot, label, source, path, value_mc}`）；`value_mc` 在不可用时为 null。
+`source` 为 `thermal_zone` 或 `hwmon`；`policy` 恒为 `sensors`。
+`temp_sensors`/`sensor_count` 统计存在的传感器数，不是槽位跨度。probe schema
+仍为 2，但已移除 `temp_cpu_mapping`/`cpu_temp_mapping`、传感器的 `numa_node` 与
+非 `sensors` 策略取值，因为带 label 的传感器是唯一发现模式。
 
 候选数组最多 16 项，计数报告发现到的总数；温度传感器列表也最多 16 项。文本在
 功耗或内存带宽候选多于一个时给出歧义说明；JSON 提供计数与候选列表。
@@ -707,9 +699,8 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 目标测试还检查选项、输出失败、probe 文本 schema 2、JSON probe 结构（身份、
 拓扑、空闲状态名、cpufreq、候选来源与 PMU）、温度策略与传感器列表（文本
 `temperature_policy: sensors`、`temp_sensors`，JSON `temperature.policy: sensors`
-且 `temperature.sensors` 槽位唯一、默认模式 `numa_node` 为 null）、raw dump 的
-温度段（仅存在传感器时输出 `Slot Label` 表）、legacy `thermal-zone-index`
-探测策略/槽位/`numa_node` 一致性（target 运行时检查固定默认 `sensors` 模式）、
+且 `temperature.sensors` 槽位唯一且不含 `numa_node`）、raw dump 的
+温度段（仅存在传感器时输出 `Slot Label` 表）、
 输出和字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` 的
 requested events 探测、`-P` 的 JSON 探测、list JSON（`list_schema_version: 1`、
 groups、fields 与 PMU events）、文本 `--list` 的 `groups=` 行、区间/list/probe
@@ -731,10 +722,9 @@ max(256, 继承 FD 数 + 64 + 2 × 可表示的 present CPU 数
 即使 perf 当前不可用，也为每个 CPU 预留两个事件 FD。共享 cpufreq policy 的当前
 频率仍按每 CPU 一个 FD 计算；汇总 LPI 只缓存 `time`，不缓存 `usage`。额外 64
 个位置覆盖 procfs、温度传感器（最多 16 个）、功耗、uncore、带宽和临时读取。
-资源库存按 `ARMSTAT_TEMP_POLICY` 统计温度传感器：默认 `sensors` 按
-`thermal_zoneN/temp`、再 `hwmon tempM_input` 的顺序最多计 16 个；legacy
-`thermal-zone-index` 只计存在匹配 `nodeN` 的 zone；`none`/`disabled` 不计。
-这些描述符由 64 个预留位置覆盖，不加入自动上限公式。测试期间定期刷新源库存，
+资源库存按带 label 传感器的发现顺序统计：先 `thermal_zoneN/temp`、再
+`hwmon tempM_input`，最多计 16 个。这些描述符
+由 64 个预留位置覆盖，不加入自动上限公式。测试期间定期刷新源库存，
 超过自动预算时也会先重新探测，允许热插拔与源恢复；显式
 `ARMSTAT_MAX_OPEN_FDS` 始终优先。上限不裁剪至启动时的软 `RLIMIT_NOFILE`，
 因为 PMU 初始化可以提高它；采集器已在实际限制较低时

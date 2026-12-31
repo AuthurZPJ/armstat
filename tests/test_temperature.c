@@ -88,7 +88,6 @@ const char *fixture_get_temp_policy_name(void);
 const char *fixture_get_temp_sensor_label(int slot);
 const char *fixture_get_temp_sensor_path(int slot);
 const char *fixture_get_temp_sensor_source(int slot);
-int fixture_get_temp_sensor_numa_node(int slot);
 const char *fixture_get_package_power_source_path(void);
 int fixture_get_package_power_candidate_count(void);
 const char *fixture_get_package_power_candidate_path(int index);
@@ -106,7 +105,6 @@ int fixture_read_total_power_mw(long long *power_mw);
 #define get_temp_sensor_label fixture_get_temp_sensor_label
 #define get_temp_sensor_path fixture_get_temp_sensor_path
 #define get_temp_sensor_source fixture_get_temp_sensor_source
-#define get_temp_sensor_numa_node fixture_get_temp_sensor_numa_node
 #define get_package_power_source_path fixture_get_package_power_source_path
 #define get_package_power_candidate_count fixture_get_package_power_candidate_count
 #define get_package_power_candidate_path fixture_get_package_power_candidate_path
@@ -131,7 +129,6 @@ int fixture_read_total_power_mw(long long *power_mw);
 #undef get_temp_sensor_label
 #undef get_temp_sensor_path
 #undef get_temp_sensor_source
-#undef get_temp_sensor_numa_node
 #undef get_package_power_source_path
 #undef get_package_power_candidate_count
 #undef get_package_power_candidate_path
@@ -257,7 +254,6 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 		"/sys/class/hwmon/hwmon2/temp1_input",
 	};
 
-	unsetenv("ARMSTAT_TEMP_POLICY");
 	assert(fixture_init_power_sensor_subsystem() == 0);
 	assert(strcmp(fixture_get_temp_policy_name(), "sensors") == 0);
 	assert(fixture_get_temp_slot_count() == 7);
@@ -270,7 +266,6 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 		assert(strcmp(fixture_get_temp_sensor_label(i), labels[i]) == 0);
 		assert(strcmp(fixture_get_temp_sensor_source(i), sources[i]) == 0);
 		assert(strcmp(fixture_get_temp_sensor_path(i), paths[i]) == 0);
-		assert(fixture_get_temp_sensor_numa_node(i) == -1);
 	}
 
 	assert(fixture_read_all_temps_checked(values, &valid_mask, 16) == 0);
@@ -294,15 +289,17 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 	assert(fixture_get_temp_sensor_count() == 7);
 	assert(strcmp(fixture_get_temp_sensor_label(0), "soc-thermal") == 0);
 	fixture_close_power_sensor_subsystem();
-}
 
-static void test_auto_alias_matches_sensors(void)
-{
-	assert(setenv("ARMSTAT_TEMP_POLICY", "auto", 1) == 0);
+	/* Removed policy overrides must no longer alter labeled discovery. */
+	assert(setenv("ARMSTAT_TEMP_POLICY", "thermal-zone-index", 1) == 0);
 	assert(fixture_init_power_sensor_subsystem() == 0);
 	assert(strcmp(fixture_get_temp_policy_name(), "sensors") == 0);
 	assert(fixture_get_temp_sensor_count() == 7);
 	assert(strcmp(fixture_get_temp_sensor_label(0), "soc-thermal") == 0);
+	fixture_close_power_sensor_subsystem();
+	assert(setenv("ARMSTAT_TEMP_POLICY", "disabled", 1) == 0);
+	assert(fixture_init_power_sensor_subsystem() == 0);
+	assert(fixture_get_temp_sensor_count() == 7);
 	fixture_close_power_sensor_subsystem();
 	unsetenv("ARMSTAT_TEMP_POLICY");
 }
@@ -312,7 +309,6 @@ static void test_sensor_cap_and_invalid_reading(void)
 	int values[16];
 	unsigned int valid_mask = 0;
 
-	unsetenv("ARMSTAT_TEMP_POLICY");
 	assert(fixture_init_power_sensor_subsystem() == 0);
 
 	/* One unreadable sensor clears only its slot; recovery re-baselines it. */
@@ -349,60 +345,11 @@ static void test_sensor_cap_and_invalid_reading(void)
 	fixture_close_power_sensor_subsystem();
 }
 
-static void test_legacy_thermal_zone_index_keeps_sparse_numa_slots(void)
-{
-	int values[16];
-	unsigned int valid_mask = 0;
-
-	/* Legacy mapping is the only mode that keeps NUMA-indexed sparse slots. */
-	ensure_dir("devices/system/node");
-	ensure_dir("devices/system/node/node0");
-	ensure_dir("devices/system/node/node2");
-	(void)setenv("ARMSTAT_TEMP_POLICY", "thermal-zone-index", 1);
-	assert(fixture_init_power_sensor_subsystem() == 0);
-	assert(strcmp(fixture_get_temp_policy_name(), "thermal-zone-index") == 0);
-	assert(fixture_get_temp_slot_count() == 3);
-	assert(fixture_get_temp_sensor_count() == 2);
-	assert(fixture_get_temp_slot_mask() == 0x5U);
-
-	assert(strcmp(fixture_get_temp_sensor_label(0), "soc-thermal") == 0);
-	assert(strcmp(fixture_get_temp_sensor_path(0),
-		      "/sys/class/thermal/thermal_zone0/temp") == 0);
-	assert(fixture_get_temp_sensor_numa_node(0) == 0);
-	assert(fixture_get_temp_sensor_label(1) == NULL);
-	assert(strcmp(fixture_get_temp_sensor_label(2), "board") == 0);
-	assert(fixture_get_temp_sensor_numa_node(2) == 2);
-
-	assert(fixture_read_all_temps_checked(values, &valid_mask, 16) == 0);
-	assert(valid_mask == 0x5U);
-	assert(values[0] == 45000 && values[2] == 38000);
-	assert(values[1] == 0);
-
-	fixture_close_power_sensor_subsystem();
-	unsetenv("ARMSTAT_TEMP_POLICY");
-}
-
-static void test_none_disables_temperature(void)
-{
-	(void)setenv("ARMSTAT_TEMP_POLICY", "disabled", 1);
-	assert(fixture_init_power_sensor_subsystem() == 0);
-	assert(strcmp(fixture_get_temp_policy_name(), "none") == 0);
-	assert(fixture_get_temp_slot_count() == 0);
-	assert(fixture_get_temp_sensor_count() == 0);
-	assert(fixture_get_temp_slot_mask() == 0);
-	assert(fixture_get_temp_sensor_label(0) == NULL);
-	fixture_close_power_sensor_subsystem();
-	unsetenv("ARMSTAT_TEMP_POLICY");
-}
-
 int main(void)
 {
 	setup_tree();
 	test_default_sensors_policy_decoupled_from_numa();
-	test_auto_alias_matches_sensors();
 	test_sensor_cap_and_invalid_reading();
-	test_legacy_thermal_zone_index_keeps_sparse_numa_slots();
-	test_none_disables_temperature();
 	cleanup_tree();
 	puts("temperature sensor tests passed");
 	return 0;

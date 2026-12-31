@@ -295,7 +295,6 @@ static void collect_sensors(struct probe_report *report)
 		const char *label = get_temp_sensor_label(slot);
 		const char *path = get_temp_sensor_path(slot);
 		const char *sensor_source = get_temp_sensor_source(slot);
-		int numa_node;
 
 		if (!label)
 			continue;
@@ -307,11 +306,6 @@ static void collect_sensors(struct probe_report *report)
 		if (temp_valid_mask & (1U << slot)) {
 			sensor->has_value = 1;
 			sensor->value_mc = temp_values[slot];
-		}
-		numa_node = get_temp_sensor_numa_node(slot);
-		if (numa_node >= 0) {
-			sensor->has_numa_node = 1;
-			sensor->numa_node = numa_node;
 		}
 		report->temp_sensor_count++;
 	}
@@ -609,9 +603,6 @@ void probe_report_print_text(const struct probe_report *report)
 			       sensor->value_mc);
 		else
 			printf("  temp_sensor_%d_value_mc: unavailable\n", i);
-		if (sensor->has_numa_node)
-			printf("  temp_sensor_%d_numa_node: %d\n", i,
-			       sensor->numa_node);
 	}
 
 	printf("  mem_bw_supported: %s\n",
@@ -870,11 +861,6 @@ static void print_json_temperature(FILE *out,
 		fputs(", \"value_mc\": ", out);
 		if (sensor->has_value)
 			fprintf(out, "%d", sensor->value_mc);
-		else
-			fputs("null", out);
-		fputs(", \"numa_node\": ", out);
-		if (sensor->has_numa_node)
-			fprintf(out, "%d", sensor->numa_node);
 		else
 			fputs("null", out);
 		fputc('}', out);
