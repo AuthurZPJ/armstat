@@ -689,7 +689,7 @@ static void update_summary_temp_label(int index)
 	while (summary_temp_label_in_use(index, unique)) {
 		suffix++;
 		snprintf(unique, sizeof(unique), "%.*s#%d",
-			 (int)sizeof(unique) - 4, candidate, suffix);
+			 (int)sizeof(unique) - 14, candidate, suffix);
 	}
 	snprintf(summary_temp_labels[index],
 		 sizeof(summary_temp_labels[index]), "%s", unique);

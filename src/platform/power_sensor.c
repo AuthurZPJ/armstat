@@ -437,7 +437,7 @@ static void store_temp_sensor(int slot, const char *path, const char *label,
 	while (temp_label_in_use(unique)) {
 		suffix++;
 		snprintf(unique, sizeof(unique), "%.*s#%d",
-			 (int)sizeof(unique) - 8,
+			 (int)sizeof(unique) - 14,
 			 label && *label ? label : "temp", suffix);
 	}
 
@@ -490,7 +490,7 @@ static void discover_generic_temp_sensors(void)
 		snprintf(chip_dir, sizeof(chip_dir),
 			 "/sys/class/hwmon/hwmon%d", ids[i]);
 		snprintf(chip_name_path, sizeof(chip_name_path),
-			 "%s/name", chip_dir);
+			 "/sys/class/hwmon/hwmon%d/name", ids[i]);
 		if (!read_temp_text(chip_name_path, chip_name, sizeof(chip_name)))
 			snprintf(chip_name, sizeof(chip_name), "hwmon%d", ids[i]);
 
@@ -504,11 +504,13 @@ static void discover_generic_temp_sensors(void)
 			char label[TEMP_LABEL_LEN];
 
 			snprintf(temp_path, sizeof(temp_path),
-				 "%s/temp%d_input", chip_dir, channels[channel]);
+				 "/sys/class/hwmon/hwmon%d/temp%d_input",
+				 ids[i], channels[channel]);
 			if (!sysfs_path_exists(temp_path))
 				continue;
 			snprintf(label_path, sizeof(label_path),
-				 "%s/temp%d_label", chip_dir, channels[channel]);
+				 "/sys/class/hwmon/hwmon%d/temp%d_label",
+				 ids[i], channels[channel]);
 			if (!read_temp_text(label_path, sensor_label,
 					    sizeof(sensor_label)))
 				snprintf(sensor_label, sizeof(sensor_label),
