@@ -237,41 +237,28 @@ out:
 	return status;
 }
 
-/*
- * Initialize all subsystems
- */
-static int init_modules(struct armstat_options *opts, struct sys_snapshot *snapshot)
+/* Diagnostic snapshots collect all available proc/sysfs sources. */
+static void configure_diagnostic_columns(void)
 {
-	int original_priority;
+	clear_columns();
+	set_section_summary_mode(0);
+	set_section_default_summary_output(1);
+	enable_cpu(1);
+	enable_freq(1);
+	enable_freq_config(1);
+	enable_idle(1);
+	enable_idle_usage(1);
+	enable_iowait(1);
+	enable_cpuidle(1);
+	enable_power(1);
+	enable_temp(1);
+	enable_sysstat(1);
+	enable_membw(1);
+}
 
-	/*
-	 * Install handlers before collector setup so a stop request arriving
-	 * while the baseline is being prepared still finalizes output cleanly.
-	 */
-	if (install_interval_signal_handlers() < 0)
-		return -1;
-
-	set_diagnostic_counter_collection(opts->dump_raw);
-
-	/* Diagnostic snapshots collect all available proc/sysfs sources. */
-	if (opts->dump_raw) {
-		clear_columns();
-		set_section_summary_mode(0);
-		set_section_default_summary_output(1);
-		enable_cpu(1);
-		enable_freq(1);
-		enable_freq_config(1);
-		enable_idle(1);
-		enable_idle_usage(1);
-		enable_iowait(1);
-		enable_cpuidle(1);
-		enable_power(1);
-		enable_temp(1);
-		enable_sysstat(1);
-		enable_membw(1);
-	}
-
-	/* Initialize subsystems */
+static int init_collection_and_topology(const struct armstat_options *opts)
+{
+	/* Initialize collector and topology before depending on either. */
 	if (opts->debug) fprintf(stderr, "Initializing collector...\n");
 	errno = 0;
 	if (init_collector() < 0) {
@@ -301,6 +288,11 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 	if (init_topology() < 0)
 		fprintf(stderr, "Warning: Failed to init topology\n");
 
+	return 0;
+}
+
+static int init_aggregation_and_formatting(const struct armstat_options *opts)
+{
 	if (opts->debug) fprintf(stderr, "Initializing aggregator...\n");
 	if (init_aggregator() < 0) {
 		fprintf(stderr, "Error: Failed to init aggregator\n");
@@ -323,15 +315,20 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 		return -1;
 	}
 
+	return 0;
+}
+
+static void boost_interval_priority(const struct armstat_options *opts)
+{
 	/*
 	 * Like turbostat, best-effort elevate our own priority for interval
 	 * mode. Ignore failure; lack of privilege is common and not fatal.
 	 */
-	#define SAMPLING_NICE_VALUE (-20)  /* highest normal nice priority */
+	const int target_nice = -20;  /* highest normal nice priority */
+	int original_priority = -21;
 
-	original_priority = -21;
 	if (!opts->command_argv && !opts->dump_raw)
-		original_priority = boost_sampling_priority(SAMPLING_NICE_VALUE);
+		original_priority = boost_sampling_priority(target_nice);
 	if (opts->debug && !opts->command_argv && !opts->dump_raw) {
 		if (original_priority < -20)
 			fprintf(stderr, "Priority boost unavailable; continuing at current nice\n");
@@ -339,7 +336,11 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 			fprintf(stderr, "Sampling priority boosted: nice %d -> -20\n",
 				original_priority);
 	}
+}
 
+static int collect_baseline_and_open_output(
+	const struct armstat_options *opts, struct sys_snapshot *snapshot)
+{
 	/* Phase 1: Establish baseline */
 	if (collect_snapshot(snapshot) < 0) {
 		fprintf(stderr, "Error: failed to collect baseline snapshot\n");
@@ -393,13 +394,37 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 	return 0;
 }
 
+/*
+ * Initialize all subsystems, then establish the baseline and output stream.
+ * Call order matters: signals and column selection must be ready before any
+ * collector or formatter state exists.
+ */
+static int init_modules(struct armstat_options *opts, struct sys_snapshot *snapshot)
+{
+	/*
+	 * Install handlers before collector setup so a stop request arriving
+	 * while the baseline is being prepared still finalizes output cleanly.
+	 */
+	if (install_interval_signal_handlers() < 0)
+		return -1;
+
+	set_diagnostic_counter_collection(opts->dump_raw);
+
+	if (opts->dump_raw)
+		configure_diagnostic_columns();
+
+	if (init_collection_and_topology(opts) < 0)
+		return -1;
+	if (init_aggregation_and_formatting(opts) < 0)
+		return -1;
+	boost_interval_priority(opts);
+
+	return collect_baseline_and_open_output(opts, snapshot);
+}
+
 /* ============================================================================
  * MAIN LOOP
  * ============================================================================ */
-
-/*
- * Run the main sampling loop
- */
 
 /*
  * Sleep for the requested interval, retrying on signal interruption.
@@ -469,10 +494,155 @@ static int advance_sampling_deadline(unsigned long long *deadline_ns,
 	return 0;
 }
 
+struct interval_timing {
+	unsigned long long stage_start_ns;
+	unsigned long long collected_ns;
+	unsigned long long aggregated_ns;
+	unsigned long long output_ns;
+};
+
+static int initialize_sampling_deadline(const struct armstat_options *opts,
+					const struct sys_snapshot *snapshot,
+					unsigned long long *interval_ns,
+					unsigned long long *next_deadline_ns)
+{
+	*interval_ns = (unsigned long long)(opts->interval * 1000000000.0 + 0.5);
+	if (*interval_ns == 0)
+		*interval_ns = 1;
+	if (sampling_deadline_init(snapshot->sample_monotonic_ns, *interval_ns,
+				   next_deadline_ns) < 0) {
+		fprintf(stderr, "Error: sampling deadline overflow\n");
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Consume a snapshot whose measured interval is still zero (the initial
+ * baseline or a post-topology-change rebuild) and sleep to its next deadline.
+ * Returns -1 on error, 1 when a stop was requested, and 0 otherwise.
+ */
+static int consume_sampling_gap(struct sys_snapshot *snapshot,
+				unsigned long long interval_ns,
+				unsigned long long *next_deadline_ns)
+{
+	struct interval_stats stats;
+	int sleep_result;
+
+	/* Consume the rebuilt snapshot as the new internal baseline. */
+	calculate_interval_stats(snapshot, &stats);
+	*next_deadline_ns = snapshot->sample_monotonic_ns;
+	if (advance_sampling_deadline(next_deadline_ns, interval_ns, NULL) < 0)
+		return -1;
+	sleep_result = safe_sleep_until(*next_deadline_ns);
+	if (sleep_result != 0) {
+		if (sleep_result < 0)
+			return -1;
+		return 1;
+	}
+	return 0;
+}
+
+static int emit_interval(const struct armstat_options *opts,
+			 struct sys_snapshot *snapshot,
+			 struct interval_stats *stats,
+			 unsigned long long iteration,
+			 unsigned long long *emitted)
+{
+	struct interval_record *rec;
+	int output_status = 0;
+
+	/* Output — dispatch directly to the serializer for this format */
+	rec = build_interval_record(snapshot, stats, iteration);
+	if (!rec) {
+		fprintf(stderr, "Error: failed to build interval output record\n");
+		return -1;
+	}
+
+	switch (opts->format) {
+	case FORMAT_JSON:
+		serialize_json(rec);
+		break;
+	case FORMAT_NDJSON:
+		serialize_ndjson(rec);
+		break;
+	case FORMAT_CSV:
+		if (serialize_csv(rec) < 0)
+			output_status = -1;
+		break;
+	default:
+		serialize_text(rec);
+		break;
+	}
+	free_interval_record(rec);
+	if (output_status < 0)
+		return -1;
+
+	if (fflush(stdout) == EOF || ferror(stdout))
+		return -1;
+	(*emitted)++;
+	return 0;
+}
+
+static void log_interval_timing(const struct armstat_options *opts,
+				unsigned long long iteration,
+				const struct interval_timing *timing,
+				unsigned long long skipped)
+{
+	struct sample_cache_slow_stats slow;
+	char sweep[48];
+
+	if (!opts->debug || !timing->stage_start_ns ||
+	    timing->collected_ns < timing->stage_start_ns ||
+	    timing->aggregated_ns < timing->collected_ns ||
+	    timing->output_ns < timing->aggregated_ns)
+		return;
+
+	get_sample_cache_slow_stats(&slow);
+	if (slow.last_sweep_us)
+		snprintf(sweep, sizeof(sweep), "%.3f ms",
+			 slow.last_sweep_us / 1000.0);
+	else
+		snprintf(sweep, sizeof(sweep), "pending");
+	fprintf(stderr, "Debug: interval %llu collect=%.3f ms "
+		"aggregate=%.3f ms output=%.3f ms skipped=%llu "
+		"slow=%.3f ms budget=%.3f ms refreshed=%u config_reads=%u "
+		"sweep=%s age=%.3f ms stale=%u unavailable=%u\n",
+		iteration,
+		(timing->collected_ns - timing->stage_start_ns) / 1000000.0,
+		(timing->aggregated_ns - timing->collected_ns) / 1000000.0,
+		(timing->output_ns - timing->aggregated_ns) / 1000000.0,
+		skipped, slow.work_us / 1000.0, slow.time_budget_us / 1000.0,
+		slow.refreshed_cpus, slow.config_reads, sweep,
+		slow.max_age_us / 1000.0, slow.stale_cpus,
+		slow.unavailable_cpus);
+}
+
+static int finish_sampling_output(const struct armstat_options *opts,
+				  int status, unsigned long long emitted)
+{
+	/* Close output format (close the JSON array) */
+	if (opts->format == FORMAT_JSON)
+		close_machine_json();
+
+	if (finalize_stdout_output() < 0)
+		status = -1;
+	if (status == 0 && received_signal && opts->iterations > 0 &&
+	    emitted < (unsigned long long)opts->iterations)
+		fprintf(stderr,
+			"armstat: interrupted by %s after %llu of %d requested intervals\n",
+			signal_name(received_signal), emitted,
+			opts->iterations);
+
+	return status;
+}
+
+/*
+ * Run the main sampling loop
+ */
 static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 {
 	struct interval_stats stats;
-	struct interval_record *rec;
 	unsigned long long interval_ns;
 	unsigned long long next_deadline_ns;
 	unsigned long long emitted = 0;
@@ -480,14 +650,9 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 	int sleep_result;
 	int status = 0;
 
-	interval_ns = (unsigned long long)(opts->interval * 1000000000.0 + 0.5);
-	if (interval_ns == 0)
-		interval_ns = 1;
-	if (sampling_deadline_init(snapshot->sample_monotonic_ns, interval_ns,
-				   &next_deadline_ns) < 0) {
-		fprintf(stderr, "Error: sampling deadline overflow\n");
+	if (initialize_sampling_deadline(opts, snapshot, &interval_ns,
+					 &next_deadline_ns) < 0)
 		return -1;
-	}
 
 	/* Wait for the first deadline measured from the baseline snapshot. */
 	sleep_result = safe_sleep_until(next_deadline_ns);
@@ -498,16 +663,13 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 	}
 
 	while (!done) {
-		unsigned long long stage_start_ns = 0;
-		unsigned long long collected_ns = 0;
-		unsigned long long aggregated_ns = 0;
-		unsigned long long output_ns = 0;
+		struct interval_timing timing = {0};
 		unsigned long long skipped = 0;
 		int last_interval = opts->iterations > 0 &&
 			iteration >= (unsigned int)opts->iterations;
 
 		if (opts->debug)
-			monotonic_now_ns(&stage_start_ns);
+			monotonic_now_ns(&timing.stage_start_ns);
 		/* Collect raw data */
 		if (collect_snapshot(snapshot) < 0) {
 			fprintf(stderr, "Error: sampling stopped after collector failure\n");
@@ -515,7 +677,7 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 			break;
 		}
 		if (opts->debug)
-			monotonic_now_ns(&collected_ns);
+			monotonic_now_ns(&timing.collected_ns);
 
 		/*
 		 * A zero-length interval means we are still on the initial baseline
@@ -525,63 +687,28 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 		 * incomplete baseline.
 		 */
 		if (sys_snapshot_get_interval_delta_us(snapshot) == 0) {
-			/* Consume the rebuilt snapshot as the new internal baseline. */
-			calculate_interval_stats(snapshot, &stats);
-			next_deadline_ns = snapshot->sample_monotonic_ns;
-			if (advance_sampling_deadline(&next_deadline_ns,
-						      interval_ns, NULL) < 0) {
+			int gap_result = consume_sampling_gap(snapshot, interval_ns,
+							      &next_deadline_ns);
+
+			if (gap_result < 0)
 				status = -1;
+			if (gap_result != 0)
 				break;
-			}
-			sleep_result = safe_sleep_until(next_deadline_ns);
-			if (sleep_result != 0) {
-				if (sleep_result < 0)
-					status = -1;
-				break;
-			}
 			continue;
 		}
 
 		/* Calculate interval statistics */
 		calculate_interval_stats(snapshot, &stats);
 		if (opts->debug)
-			monotonic_now_ns(&aggregated_ns);
+			monotonic_now_ns(&timing.aggregated_ns);
 
-		/* Output — dispatch directly to the serializer for this format */
-		rec = build_interval_record(snapshot, &stats, iteration);
-		if (!rec) {
-			fprintf(stderr, "Error: failed to build interval output record\n");
+		if (emit_interval(opts, snapshot, &stats, iteration, &emitted) < 0) {
 			status = -1;
 			break;
 		}
-
-		switch (opts->format) {
-		case FORMAT_JSON:
-			serialize_json(rec);
-			break;
-		case FORMAT_NDJSON:
-			serialize_ndjson(rec);
-			break;
-		case FORMAT_CSV:
-			if (serialize_csv(rec) < 0)
-				status = -1;
-			break;
-		default:
-			serialize_text(rec);
-			break;
-		}
-		free_interval_record(rec);
-		if (status < 0)
-			break;
-
-		if (fflush(stdout) == EOF || ferror(stdout)) {
-			status = -1;
-			break;
-		}
-		emitted++;
 
 		if (opts->debug)
-			monotonic_now_ns(&output_ns);
+			monotonic_now_ns(&timing.output_ns);
 		/* Hold an absolute cadence, skipping slots passed during output. */
 		if (!last_interval &&
 		    advance_sampling_deadline(&next_deadline_ns, interval_ns,
@@ -589,29 +716,7 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 			status = -1;
 			break;
 		}
-		if (opts->debug && stage_start_ns && collected_ns >= stage_start_ns &&
-		    aggregated_ns >= collected_ns && output_ns >= aggregated_ns) {
-			struct sample_cache_slow_stats slow;
-			char sweep[48];
-
-			get_sample_cache_slow_stats(&slow);
-			if (slow.last_sweep_us)
-				snprintf(sweep, sizeof(sweep), "%.3f ms",
-					 slow.last_sweep_us / 1000.0);
-			else
-				snprintf(sweep, sizeof(sweep), "pending");
-			fprintf(stderr, "Debug: interval %llu collect=%.3f ms "
-				"aggregate=%.3f ms output=%.3f ms skipped=%llu "
-				"slow=%.3f ms budget=%.3f ms refreshed=%u config_reads=%u "
-				"sweep=%s age=%.3f ms stale=%u unavailable=%u\n",
-				iteration, (collected_ns - stage_start_ns) / 1000000.0,
-				(aggregated_ns - collected_ns) / 1000000.0,
-				(output_ns - aggregated_ns) / 1000000.0, skipped,
-				slow.work_us / 1000.0, slow.time_budget_us / 1000.0,
-				slow.refreshed_cpus, slow.config_reads, sweep,
-				slow.max_age_us / 1000.0, slow.stale_cpus,
-				slow.unavailable_cpus);
-		}
+		log_interval_timing(opts, iteration, &timing, skipped);
 
 		/* Check exit condition */
 		if (last_interval)
@@ -632,20 +737,7 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 	}
 
 out:
-	/* Close output format (close the JSON array) */
-	if (opts->format == FORMAT_JSON)
-		close_machine_json();
-
-	if (finalize_stdout_output() < 0)
-		status = -1;
-	if (status == 0 && received_signal && opts->iterations > 0 &&
-	    emitted < (unsigned long long)opts->iterations)
-		fprintf(stderr,
-			"armstat: interrupted by %s after %llu of %d requested intervals\n",
-			signal_name(received_signal), emitted,
-			opts->iterations);
-
-	return status;
+	return finish_sampling_output(opts, status, emitted);
 }
 
 static int command_baseline(void *context)
@@ -735,6 +827,59 @@ static void cleanup_modules(struct armstat_options *opts)
  * MAIN ENTRY POINT
  * ============================================================================ */
 
+static int run_listing_mode(const struct armstat_options *opts)
+{
+	if (open_output_stream(opts->output_file) < 0)
+		return 1;
+	if (opts->format == FORMAT_JSON)
+		list_counters_json();
+	else
+		list_counters();
+	return finalize_stdout_output() < 0 ? 1 : 0;
+}
+
+static int preserve_command_stdout(int *child_stdout_fd)
+{
+	/* Save command stdout before the monitor opens or redirects its output. */
+	*child_stdout_fd = dup(STDOUT_FILENO);
+	if (*child_stdout_fd < 0 ||
+	    fcntl(*child_stdout_fd, F_SETFD, FD_CLOEXEC) < 0) {
+		int saved_errno = errno;
+
+		fprintf(stderr, "Error: cannot preserve command stdout: %s\n",
+			strerror(saved_errno));
+		if (*child_stdout_fd >= 0) {
+			close(*child_stdout_fd);
+			*child_stdout_fd = -1;
+		}
+		return -1;
+	}
+	return 0;
+}
+
+static int run_selected_mode(struct armstat_options *opts,
+			     struct sys_snapshot *snapshot, int child_stdout_fd)
+{
+	int run_result;
+
+	if (opts->dump_raw) {
+		run_result = serialize_raw_snapshot(snapshot);
+		if (finalize_stdout_output() < 0)
+			run_result = -1;
+	} else if (opts->command_argv) {
+		if (done) {
+			fprintf(stderr, "Error: interrupted by %s before command launch\n",
+				signal_name(received_signal));
+			run_result = -1;
+		} else {
+			run_result = run_command(opts, snapshot, child_stdout_fd);
+		}
+	} else {
+		run_result = run_loop(opts, snapshot);
+	}
+	return run_result;
+}
+
 int main(int argc, char *argv[])
 {
 	struct armstat_options opts = default_options;
@@ -756,15 +901,8 @@ int main(int argc, char *argv[])
 	}
 
 	/* Listing static metadata does not probe the host platform. */
-	if (opts.list_counters) {
-		if (open_output_stream(opts.output_file) < 0)
-			return 1;
-		if (opts.format == FORMAT_JSON)
-			list_counters_json();
-		else
-			list_counters();
-		return finalize_stdout_output() < 0 ? 1 : 0;
-	}
+	if (opts.list_counters)
+		return run_listing_mode(&opts);
 
 #if !defined(__aarch64__) || !defined(__linux__)
 	fprintf(stderr,
@@ -777,18 +915,9 @@ int main(int argc, char *argv[])
 
 	if (opts.probe_only)
 		return run_probe(&opts) < 0 ? 1 : 0;
-	if (opts.command_argv) {
-		/* Save command stdout before the monitor opens or redirects its output. */
-		child_stdout_fd = dup(STDOUT_FILENO);
-		if (child_stdout_fd < 0 ||
-		    fcntl(child_stdout_fd, F_SETFD, FD_CLOEXEC) < 0) {
-			fprintf(stderr, "Error: cannot preserve command stdout: %s\n",
-				strerror(errno));
-			if (child_stdout_fd >= 0)
-				close(child_stdout_fd);
-			return 1;
-		}
-	}
+	if (opts.command_argv &&
+	    preserve_command_stdout(&child_stdout_fd) < 0)
+		return 1;
 
 	/* Initialize all modules */
 	if (init_modules(&opts, &snapshot) < 0) {
@@ -799,21 +928,7 @@ int main(int argc, char *argv[])
 	}
 
 	/* Run main sampling loop */
-	if (opts.dump_raw) {
-		run_result = serialize_raw_snapshot(&snapshot);
-		if (finalize_stdout_output() < 0)
-			run_result = -1;
-	} else if (opts.command_argv) {
-		if (done) {
-			fprintf(stderr, "Error: interrupted by %s before command launch\n",
-				signal_name(received_signal));
-			run_result = -1;
-		} else {
-			run_result = run_command(&opts, &snapshot, child_stdout_fd);
-		}
-	} else {
-		run_result = run_loop(&opts, &snapshot);
-	}
+	run_result = run_selected_mode(&opts, &snapshot, child_stdout_fd);
 	if (child_stdout_fd >= 0)
 		close(child_stdout_fd);
 
