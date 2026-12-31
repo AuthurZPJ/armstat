@@ -432,6 +432,11 @@ rows, requested-event probes, absent `cpu.temp`/`cpu_temp_c`, `-o -`, signals,
 partial captures, signal-ignore handling, and resources; see
 [ARM64 target acceptance](docs/REFERENCE.md#arm64-target-acceptance).
 
+On a non-ARM host, run host checks with an isolated build
+(`make O=/tmp/armstat-build test`); target acceptance and NDJSON runtime require
+ARM64 Linux, and render/terminal checks depend on matplotlib and a working PTY.
+See [build and validation](docs/REFERENCE.md#build-and-validation).
+
 - [Reference](docs/REFERENCE.md): architecture, formulas, exports, plotting,
   builds, installation, and target acceptance.
 - `man armstat`; source-tree `AGENTS.md` for contribution rules.

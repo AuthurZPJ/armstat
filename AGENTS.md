@@ -20,6 +20,31 @@ Use `CROSS_COMPILE=aarch64-linux-gnu-` for cross builds and `O=/path/to/output`
 for out-of-tree builds. Tests must pass; host structural/export checks do not
 prove ARM telemetry behavior. Validate runtime metrics on the target hardware.
 
+- On ARM64 Linux, run `make test` and `make target-test`; CI runs the release
+  suite, analyzer, sanitizer tests, rendering, and target acceptance.
+- On a non-ARM host, run host checks with an isolated build
+  (`make O=/tmp/armstat-build test`). Target acceptance and NDJSON runtime are
+  skipped or unavailable, rendering skips without matplotlib, and terminal
+  tests need a working PTY. See the
+  [build and validation matrix](docs/REFERENCE.md#build-and-validation).
+- Root `armstat`, compiled `tests/test_*` binaries, and `.armstat-*` are ignored
+  build outputs. Build with `O=...` or run `make clean`; do not run or link
+  stale binaries from the checkout.
+
+## Change Map
+
+Start from the owning file and its metadata table. Full file-level ownership is
+in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-architecture).
+
+| Change | Owning code | Main checks |
+|---|---|---|
+| Field or column group | [columns.c](src/output/columns.c) (`all_fields[]`), getters in [formatter_values.c](src/output/formatter_values.c), CLI groups in [armstat_cli.c](src/app/armstat_cli.c) (`column_groups[]`) | `test_column_selection.c`, `test_runtime_smoke.c`, `--list -f json` |
+| CLI option or validation | [armstat_cli.c](src/app/armstat_cli.c): option table, parser/validators, help | `test_column_selection.c`, `test_cli_smoke.sh`, target tests |
+| Probe field | [probe.h](src/app/probe.h) report struct; `probe_fields[]` and collectors in [probe.c](src/app/probe.c) | `test_probe_output.c`, target tests |
+| Export format or schema | `src/output/formatter_*`, [armstat_loader.py](scripts/armstat_loader.py), schema in [plot_core.py](scripts/plot_core.py) | `test_plot_loaders.py`, `test_csv_streaming.py`, `test_ndjson_runtime.py` |
+| Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py) | `test_plot_loaders.py`, `test_plot_render.py` |
+| Startup or sampling loop | [armstat.c](src/app/armstat.c): phased init helpers and `run_loop` helpers | `test_runtime_smoke.c`, `test_command.c`, `test_target_arm64.sh` |
+
 ## Code and Documentation
 
 - Follow existing Linux kernel C style: tabs, snake_case, SPDX source headers.

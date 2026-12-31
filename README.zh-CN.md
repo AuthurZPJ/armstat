@@ -375,6 +375,11 @@ make target-test    # ARM64 Linux 运行检查
 信号忽略状态及资源预算；见
 [ARM64 目标机验收](docs/REFERENCE.zh-CN.md#arm64-目标机验收)。
 
+非 ARM 主机可用隔离构建运行 host 检查
+（`make O=/tmp/armstat-build test`）；目标机验收和 NDJSON runtime 需要 ARM64
+Linux，绘图与终端检查依赖 matplotlib 与可用 PTY。见
+[构建与验证](docs/REFERENCE.zh-CN.md#构建与验证)。
+
 - [综合参考](docs/REFERENCE.zh-CN.md)：架构、公式、导出、绘图、构建、安装与目标机验收。
 - `man armstat`；源码目录 `AGENTS.md` 提供维护规则。
 

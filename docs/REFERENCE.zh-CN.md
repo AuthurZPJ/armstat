@@ -42,6 +42,24 @@ serialize`：采集读取原始样本，聚合计算区间增量、百分比和�
 非交互后台任务继承 SIG_IGN，INT/TERM/QUIT 仍会安装，继承的 HUP 忽略状态保留。
 部分采集语义见“输出生命周期”。
 
+### 归属与改动地图
+
+扩展功能时使用对应的元数据表；help、list、选择解析和 probe 输出由这些表派生，
+不要增加平行的名称列表。
+
+| 面 | 所属文件 |
+|---|---|
+| 启动、采样循环与信号 | `src/app/armstat.c`（分阶段初始化 helper 与 `run_loop` helper）；共享区间计时也在同文件 |
+| CLI 选项、帮助与列组 | `src/app/armstat_cli.c`（`long_options`、`column_groups[]`、解析/校验与 help）；选项摘要见 `man/armstat.8` |
+| 字段注册与取值 | `src/output/columns.c`（`all_fields[]`）、`src/output/formatter_values.c`（getter）、`src/output/formatter_record.c`（记录组装） |
+| Probe 报告 | `src/app/probe.h`（报告结构体）、`src/app/probe.c`（采集器与 `probe_fields[]`）；文本与 JSON 共用字段表 |
+| 序列化与 schema | `src/output/formatter_{text,json,csv,raw}.c`、`formatter_machine.c`、`formatter_section.c`；schema 版本在 `scripts/plot_core.py`，加载器在 `scripts/armstat_loader.py` |
+| 采样与平台 | `src/core/`（collector、sample cache、aggregator、CPU 清单、采样时刻）；`src/platform/`（PMU、cpufreq、cpuidle、功耗、内存带宽、sysstat、拓扑、sysfs） |
+| 导出加载与绘图 | `scripts/armstat_loader.py`、`plot_core.py`、`plot_validation.py`、`plot_cli.py`、`plot_render.py`；入口 `plot_sum.py`/`plot_cpu.py`；`plot_utils.py` 为兼容门面 |
+| 验证 | `tests/`、`Makefile`、`.github/workflows/ci.yml` |
+
+源码树的 `AGENTS.md` 将常见改动类型映射到所属元数据表与主要检查。
+
 ### CPU 身份
 
 `cpu_id` 是内核路径和输出中的真实 Linux 编号；`tracked_idx` 是所选在线集合中的
@@ -635,6 +653,21 @@ ARMSTAT_REQUIRE_PLOT_RENDER=1 make test
 测试禁止写入 Python 字节码缓存。`make O=... clean` 保留源码缓存，源码目录内
 clean 则删除它们。只读源码配合可写 `O` 也能构建和测试；除退出状态外，还应核对
 实际产物。
+
+源码树中可能残留被忽略的构建产物（根目录 `armstat`、编译后的 `tests/test_*`、
+`.armstat-*`）；优先使用 `make O=...`，或先执行 `make clean` 再使用 checkout
+中的二进制。
+
+### 主机验证矩阵
+
+| 环境 | 可完成的检查 |
+|---|---|
+| ARM64 Linux | `make test` 与 `make target-test`；CI 运行带 `-Werror` 的发布测试、分析器、ASan/UBSan、绘图渲染与目标机验收 |
+| 非 ARM 主机 | 通过 `make O=/tmp/armstat-build test` 运行 host 契约检查；目标机验收与 NDJSON runtime 跳过或不可用，无 matplotlib 时渲染检查跳过，终端测试需要可用 PTY |
+| 受限 agent 沙箱 | 使用可写 `O=...`；PTY/作业控制测试可能受环境影响，失败时应在正常终端或 ARM64 CI/目标机上复核 |
+
+真实 PMU、空闲、功耗、温度与带宽行为仍须在目标硬件上验证，见
+[ARM64 目标机验收](#arm64-目标机验收)。
 
 ### ARM64 目标机验收
 

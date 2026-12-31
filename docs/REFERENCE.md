@@ -51,6 +51,25 @@ TERM, HUP, and QUIT itself; handlers are installed before collector setup so a
 stop during baseline preparation still finalizes output. INT/TERM/QUIT override
 inherited SIG_IGN for background jobs; an inherited HUP ignore is preserved.
 
+### Ownership and change map
+
+Use the owning metadata table for extensions; help, list, selectors, and probe
+output derive from those tables instead of parallel name lists.
+
+| Surface | Owning files |
+|---|---|
+| Startup, sampling loop, signals | `src/app/armstat.c` (phased init helpers and `run_loop` helpers); shared interval timing in the same file |
+| CLI options, help, column groups | `src/app/armstat_cli.c` (`long_options`, `column_groups[]`, parser/validators, help); option summary in `man/armstat.8` |
+| Field registry and values | `src/output/columns.c` (`all_fields[]`), `src/output/formatter_values.c` (getters), `src/output/formatter_record.c` (record assembly) |
+| Probe report | `src/app/probe.h` (report struct), `src/app/probe.c` (collectors and `probe_fields[]`); text and JSON share the field table |
+| Serializers and schemas | `src/output/formatter_{text,json,csv,raw}.c`, `formatter_machine.c`, `formatter_section.c`; schema version in `scripts/plot_core.py` and loaders in `scripts/armstat_loader.py` |
+| Sampling and platform | `src/core/` (collector, sample cache, aggregator, CPU inventory, deadlines); `src/platform/` (PMU, cpufreq, cpuidle, power, memory bandwidth, sysstat, topology, sysfs) |
+| Export loaders and plots | `scripts/armstat_loader.py`, `plot_core.py`, `plot_validation.py`, `plot_cli.py`, `plot_render.py`; entries `plot_sum.py`/`plot_cpu.py`; `plot_utils.py` is the compatibility facade |
+| Validation | `tests/`, `Makefile`, `.github/workflows/ci.yml` |
+
+The source-tree `AGENTS.md` maps common change types to their owning table and
+main checks.
+
 ### CPU identity
 
 `cpu_id` is the real Linux ID used in paths/output; `tracked_idx` is the dense
@@ -742,6 +761,21 @@ separate and does not replace the release binary.
 Tests suppress Python caches. `make O=... clean` preserves source caches;
 in-tree clean removes them. A read-only source checkout can build/test with a
 writable `O`. Verify actual artifacts as well as command exit status.
+
+The source tree may contain ignored build outputs (root `armstat`, compiled
+`tests/test_*` binaries, `.armstat-*`); prefer `make O=...` or run `make clean`
+before using a binary from the checkout.
+
+### Host validation matrix
+
+| Environment | Available checks |
+|---|---|
+| ARM64 Linux | `make test` and `make target-test`; CI runs warnings-as-errors release tests, analyzer, ASan/UBSan, plot rendering, and target acceptance |
+| Non-ARM host | Host contract checks via `make O=/tmp/armstat-build test`; target acceptance and NDJSON runtime are skipped or unavailable, render checks skip without matplotlib, and terminal tests require a working PTY |
+| Restricted agent sandbox | Use a writable `O=...`; PTY/job-control tests can be environment-sensitive, so confirm failures against a normal terminal or ARM64 CI/target runs |
+
+Target hardware remains required for real PMU, idle, power, temperature, and
+bandwidth behavior; see [ARM64 target acceptance](#arm64-target-acceptance).
 
 ### ARM64 target acceptance
 
