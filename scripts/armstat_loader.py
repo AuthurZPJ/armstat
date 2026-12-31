@@ -25,18 +25,21 @@ import json
 import math
 import re
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
-from plot_utils import (
+from plot_core import (
     flatten_dict,
     is_finite_number,
     normalize_field_name,
-    parse_sample_range,
     to_float,
+)
+from plot_validation import (
+    parse_sample_range,
     validate_schema_version,
 )
 
@@ -181,6 +184,145 @@ def reject_nonstandard_json_constant(value: str):
     raise InvalidJsonConstantError(value)
 
 
+class _IncompleteJsonPrefix(Exception):
+    """Internal marker: input ended inside a valid JSON object prefix."""
+
+
+class _JsonPrefixValidator:
+    """Validate an incomplete JSON object prefix without accepting damage."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.position = 0
+        self.length = len(text)
+        self.decoder = json.JSONDecoder()
+
+    def _peek(self) -> str:
+        while self.position < self.length and self.text[self.position] in " \t\r\n":
+            self.position += 1
+        if self.position == self.length:
+            raise _IncompleteJsonPrefix
+        return self.text[self.position]
+
+    def _string(self) -> str:
+        start = self.position
+        self.position += 1
+        while self.position < self.length:
+            char = self.text[self.position]
+            self.position += 1
+            if char == '"':
+                return self.decoder.decode(self.text[start:self.position])
+            if ord(char) < 0x20:
+                raise ValueError("Invalid string control character")
+            if char == "\\":
+                if self.position == self.length:
+                    raise _IncompleteJsonPrefix
+                escape = self.text[self.position]
+                self.position += 1
+                if escape == "u":
+                    for _ in range(4):
+                        if self.position == self.length:
+                            raise _IncompleteJsonPrefix
+                        if self.text[self.position] not in "0123456789abcdefABCDEF":
+                            raise ValueError("Invalid unicode escape")
+                        self.position += 1
+                elif escape not in '\\"/bfnrt':
+                    raise ValueError("Invalid string escape")
+        raise _IncompleteJsonPrefix
+
+    def _number(self) -> None:
+        start = self.position
+        while self.position < self.length and self.text[self.position] not in " \t\r\n,]}":
+            self.position += 1
+        token = self.text[start:self.position]
+        if re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", token):
+            self.decoder.decode(token)
+        elif self.position == self.length and (
+            token == "-" or
+            re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.|(?:\.[0-9]+)?[eE][+-]?)", token)
+        ):
+            raise _IncompleteJsonPrefix
+        else:
+            raise ValueError("Invalid JSON number")
+
+    def _literal(self) -> None:
+        literal = {"t": "true", "f": "false", "n": "null"}[self._peek()]
+        for expected in literal:
+            if self.position == self.length:
+                raise _IncompleteJsonPrefix
+            if self.text[self.position] != expected:
+                raise ValueError("Invalid JSON literal")
+            self.position += 1
+
+    def _object(self) -> None:
+        keys: Set[str] = set()
+        self.position += 1
+        if self._peek() == "}":
+            self.position += 1
+            return
+        while True:
+            if self._peek() != '"':
+                raise ValueError("Expected object key")
+            key = self._string()
+            if key in keys:
+                raise DuplicateJsonKeyError(key)
+            keys.add(key)
+            if self._peek() != ":":
+                raise ValueError("Expected colon")
+            self.position += 1
+            self._value()
+            separator = self._peek()
+            self.position += 1
+            if separator == "}":
+                return
+            if separator != ",":
+                raise ValueError("Expected separator")
+            if self._peek() == "}":
+                raise ValueError("Trailing comma")
+
+    def _array(self) -> None:
+        self.position += 1
+        if self._peek() == "]":
+            self.position += 1
+            return
+        while True:
+            self._value()
+            separator = self._peek()
+            self.position += 1
+            if separator == "]":
+                return
+            if separator != ",":
+                raise ValueError("Expected separator")
+            if self._peek() == "]":
+                raise ValueError("Trailing comma")
+
+    def _value(self) -> None:
+        char = self._peek()
+        if char == '"':
+            self._string()
+        elif char == "{":
+            self._object()
+        elif char == "[":
+            self._array()
+        elif char in "tfn":
+            self._literal()
+        elif char in "-0123456789":
+            self._number()
+        else:
+            raise ValueError("Invalid JSON value")
+
+    def is_incomplete(self) -> bool:
+        try:
+            if self._peek() != "{":
+                return False
+            self._object()
+        except _IncompleteJsonPrefix:
+            return True
+        except (ValueError, RecursionError):
+            return False
+        return False
+
+
 def is_incomplete_json_object(text: str) -> bool:
     """Recognize a valid object prefix, without accepting earlier damage.
 
@@ -188,116 +330,7 @@ def is_incomplete_json_object(text: str) -> bool:
     alone cannot distinguish a truncated number from an invalid token, or find
     duplicate keys in an object whose closing brace was never written.
     """
-    position = 0
-    length = len(text)
-    decoder = json.JSONDecoder()
-
-    class Incomplete(Exception):
-        pass
-
-    def peek() -> str:
-        nonlocal position
-        while position < length and text[position] in " \t\r\n":
-            position += 1
-        if position == length:
-            raise Incomplete
-        return text[position]
-
-    def string() -> str:
-        nonlocal position
-        start = position
-        position += 1
-        while position < length:
-            char = text[position]
-            position += 1
-            if char == '"':
-                return decoder.decode(text[start:position])
-            if ord(char) < 0x20:
-                raise ValueError("Invalid string control character")
-            if char == "\\":
-                if position == length:
-                    raise Incomplete
-                escape = text[position]
-                position += 1
-                if escape == "u":
-                    for _ in range(4):
-                        if position == length:
-                            raise Incomplete
-                        if text[position] not in "0123456789abcdefABCDEF":
-                            raise ValueError("Invalid unicode escape")
-                        position += 1
-                elif escape not in '\\"/bfnrt':
-                    raise ValueError("Invalid string escape")
-        raise Incomplete
-
-    def value() -> None:
-        nonlocal position
-        char = peek()
-        if char == '"':
-            string()
-        elif char in "{[":
-            is_object = char == "{"
-            close = "}" if is_object else "]"
-            keys: Set[str] = set()
-            position += 1
-            if peek() == close:
-                position += 1
-                return
-            while True:
-                if is_object:
-                    if peek() != '"':
-                        raise ValueError("Expected object key")
-                    key = string()
-                    if key in keys:
-                        raise DuplicateJsonKeyError(key)
-                    keys.add(key)
-                    if peek() != ":":
-                        raise ValueError("Expected colon")
-                    position += 1
-                value()
-                separator = peek()
-                position += 1
-                if separator == close:
-                    return
-                if separator != ",":
-                    raise ValueError("Expected separator")
-                # A comma requires another element, even before a closing brace.
-                if peek() == close:
-                    raise ValueError("Trailing comma")
-        elif char in "tfn":
-            literal = {"t": "true", "f": "false", "n": "null"}[char]
-            for expected in literal:
-                if position == length:
-                    raise Incomplete
-                if text[position] != expected:
-                    raise ValueError("Invalid JSON literal")
-                position += 1
-        elif char in "-0123456789":
-            start = position
-            while position < length and text[position] not in " \t\r\n,]}":
-                position += 1
-            token = text[start:position]
-            if re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", token):
-                decoder.decode(token)
-            elif position == length and (
-                token == "-" or
-                re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.|(?:\.[0-9]+)?[eE][+-]?)", token)
-            ):
-                raise Incomplete
-            else:
-                raise ValueError("Invalid JSON number")
-        else:
-            raise ValueError("Invalid JSON value")
-
-    try:
-        if peek() != "{":
-            return False
-        value()
-    except Incomplete:
-        return True
-    except (ValueError, RecursionError):
-        return False
-    return False
+    return _JsonPrefixValidator(text).is_incomplete()
 
 
 def iter_ndjson_samples(path: Path, recover_tail: bool = False) -> Iterator[object]:
@@ -357,92 +390,117 @@ def detect_export_format(path: Path) -> str:
     raise SystemExit(f"Unsupported input format for {path}. Use armstat JSON, NDJSON, or CSV exports.")
 
 
+class _JsonArrayReader:
+    """Incrementally decode a JSON array without retaining the whole file."""
+
+    chunk_size = 64 * 1024
+    whitespace = re.compile(r"[ \t\r\n]*")
+
+    def __init__(self, path: Path, handle):
+        self.path = path
+        self.handle = handle
+        self.decoder = json.JSONDecoder(
+            object_pairs_hook=reject_duplicate_json_keys,
+            parse_constant=reject_nonstandard_json_constant,
+        )
+        self.buffer = ""
+        self.position = 0
+        self.eof = False
+
+    def _read_more(self, grow: bool = False) -> None:
+        remaining = self.buffer[self.position:]
+        amount = max(self.chunk_size, len(remaining)) if grow else self.chunk_size
+        text = self.handle.read(amount)
+        self.buffer = remaining + text
+        self.position = 0
+        self.eof = not text
+
+    def _skip_whitespace(self) -> None:
+        while True:
+            self.position = self.whitespace.match(
+                self.buffer, self.position
+            ).end()
+            if self.position < len(self.buffer) or self.eof:
+                return
+            self._read_more()
+
+    def _incomplete(self, exc: json.JSONDecodeError) -> bool:
+        if exc.pos >= len(self.buffer) - 1 or exc.msg.startswith("Unterminated string"):
+            return True
+        tail = self.buffer[exc.pos:]
+        if tail in {"t", "tr", "tru", "f", "fa", "fal", "fals", "n", "nu", "nul"}:
+            return True
+        if re.fullmatch(r"[eE][+-]?", tail):
+            return True
+        if exc.msg == "Invalid \\uXXXX escape" and re.fullmatch(r"u[0-9a-fA-F]{0,4}", tail):
+            return True
+        return False
+
+    def samples(self) -> Iterator[object]:
+        self._skip_whitespace()
+        if self.position == len(self.buffer) or self.buffer[self.position] != "[":
+            raise SystemExit(f"{self.path} does not contain a JSON array.")
+        self.position += 1
+        self._skip_whitespace()
+        if self.position < len(self.buffer) and self.buffer[self.position] == "]":
+            self.position += 1
+        else:
+            while True:
+                self._skip_whitespace()
+                while True:
+                    try:
+                        item, end = self.decoder.raw_decode(
+                            self.buffer, self.position
+                        )
+                        break
+                    except DuplicateJsonKeyError as exc:
+                        raise SystemExit(
+                            f"{self.path} contains duplicate JSON key {exc.key!r}."
+                        ) from exc
+                    except InvalidJsonConstantError as exc:
+                        raise SystemExit(
+                            f"{self.path} contains non-standard JSON constant {exc.value!r}."
+                        ) from exc
+                    except json.JSONDecodeError as exc:
+                        if self.eof or not self._incomplete(exc):
+                            raise
+                        self._read_more(grow=True)
+                self.position = end
+                yield item
+                self._skip_whitespace()
+                if self.position == len(self.buffer):
+                    raise json.JSONDecodeError(
+                        "Unterminated JSON array", self.buffer, self.position
+                    )
+                separator = self.buffer[self.position]
+                self.position += 1
+                if separator == "]":
+                    break
+                if separator != ",":
+                    raise json.JSONDecodeError(
+                        "Expected ',' or ']'", self.buffer, self.position - 1
+                    )
+                self._skip_whitespace()
+                if self.position < len(self.buffer) and self.buffer[self.position] == "]":
+                    raise json.JSONDecodeError(
+                        "Expected a JSON sample", self.buffer, self.position
+                    )
+        self._skip_whitespace()
+        if self.position != len(self.buffer):
+            raise json.JSONDecodeError(
+                "Extra data after JSON array", self.buffer, self.position
+            )
+
+
 def iter_json_samples(path: Path) -> Iterator[object]:
-    """Decode the entire array one sample at a time, without retaining it.
+    """Decode a JSON array one sample at a time, without retaining it.
 
     Each unfinished sample doubles the buffered text before another decode,
     bounding repeated work by its size. Consumed prefixes are discarded when
     reading more; ordinary complete samples use the standard C decoder once.
     """
-    decoder = json.JSONDecoder(
-        object_pairs_hook=reject_duplicate_json_keys,
-        parse_constant=reject_nonstandard_json_constant,
-    )
-    whitespace = re.compile(r"[ \t\r\n]*")
-    buffer = ""
-    position = 0
-    eof = False
-    chunk_size = 64 * 1024
-
     with path.open("r", encoding="utf-8") as handle:
-        def read_more(grow: bool = False) -> None:
-            nonlocal buffer, position, eof
-            remaining = buffer[position:]
-            amount = max(chunk_size, len(remaining)) if grow else chunk_size
-            text = handle.read(amount)
-            buffer = remaining + text
-            position = 0
-            eof = not text
-
-        def skip_whitespace() -> None:
-            nonlocal position
-            while True:
-                position = whitespace.match(buffer, position).end()
-                if position < len(buffer) or eof:
-                    return
-                read_more()
-
-        def incomplete(exc: json.JSONDecodeError) -> bool:
-            if exc.pos >= len(buffer) - 1 or exc.msg.startswith("Unterminated string"):
-                return True
-            tail = buffer[exc.pos:]
-            if tail in {"t", "tr", "tru", "f", "fa", "fal", "fals", "n", "nu", "nul"}:
-                return True
-            if re.fullmatch(r"[eE][+-]?", tail):
-                return True
-            if exc.msg == "Invalid \\uXXXX escape" and re.fullmatch(r"u[0-9a-fA-F]{0,4}", tail):
-                return True
-            return False
-
-        skip_whitespace()
-        if position == len(buffer) or buffer[position] != "[":
-            raise SystemExit(f"{path} does not contain a JSON array.")
-        position += 1
-        skip_whitespace()
-        if position < len(buffer) and buffer[position] == "]":
-            position += 1
-        else:
-            while True:
-                skip_whitespace()
-                while True:
-                    try:
-                        item, end = decoder.raw_decode(buffer, position)
-                        break
-                    except DuplicateJsonKeyError as exc:
-                        raise SystemExit(f"{path} contains duplicate JSON key {exc.key!r}.") from exc
-                    except InvalidJsonConstantError as exc:
-                        raise SystemExit(f"{path} contains non-standard JSON constant {exc.value!r}.") from exc
-                    except json.JSONDecodeError as exc:
-                        if eof or not incomplete(exc):
-                            raise
-                        read_more(grow=True)
-                position = end
-                yield item
-                skip_whitespace()
-                if position == len(buffer):
-                    raise json.JSONDecodeError("Unterminated JSON array", buffer, position)
-                separator = buffer[position]
-                position += 1
-                if separator == "]":
-                    break
-                if separator != ",":
-                    raise json.JSONDecodeError("Expected ',' or ']'", buffer, position - 1)
-                skip_whitespace()
-                if position < len(buffer) and buffer[position] == "]":
-                    raise json.JSONDecodeError("Expected a JSON sample", buffer, position)
-        skip_whitespace()
-        if position != len(buffer):
-            raise json.JSONDecodeError("Extra data after JSON array", buffer, position)
+        yield from _JsonArrayReader(path, handle).samples()
 
 
 def sample_is_selected(index: int, bounds: Tuple[int, Optional[int]]) -> bool:
@@ -864,6 +922,123 @@ def validate_csv_row_shape(item: Dict[Optional[str], object],
 
 
 # ---------------------------------------------------------------------------
+# Shared JSON sample selection and projection
+# ---------------------------------------------------------------------------
+
+def _summary_section(path: Path, item: Dict[str, object],
+                     sample_index: int) -> Dict[str, object]:
+    summary = item.get("summary")
+    if not isinstance(summary, dict):
+        raise SystemExit(
+            f"{path} sample {sample_index} does not contain a summary object."
+        )
+    return summary
+
+
+def _cpus_section(path: Path, item: Dict[str, object],
+                  sample_index: int) -> List[object]:
+    cpus = item.get("cpus")
+    if not isinstance(cpus, list):
+        raise SystemExit(
+            f"{path} sample {sample_index} does not contain a cpus array."
+        )
+    return cpus
+
+
+def _iter_json_selected_samples(
+    path: Path, source: Iterator[object], sample_range: Optional[str],
+    bounds: Tuple[int, Optional[int]],
+    window: Optional[Tuple[Optional[int], Optional[int]]],
+    extract_section: Callable[[Path, Dict[str, object], int], object],
+) -> Iterator[Tuple[int, Dict[str, object], object, bool]]:
+    total_samples = 0
+    for sample_index, item in enumerate(source, start=1):
+        total_samples = sample_index
+        if not isinstance(item, dict):
+            raise SystemExit(
+                f"{path} sample {sample_index} is not a JSON object."
+            )
+        validate_schema_version(item.get("schema_version"), path)
+        section = extract_section(path, item, sample_index)
+        validate_interval_number(item.get("interval"), sample_index, path)
+        keep_sample = sample_is_selected(sample_index, bounds) and (
+            _sample_in_window(
+                path, sample_index, item.get("timestamp"),
+                item.get("timestamp_ns"), item.get("timestamp_iso"), window,
+            )
+        )
+        yield sample_index, item, section, keep_sample
+    parse_sample_range(sample_range, total_samples)
+
+
+def _project_json_cpu_sample(
+    path: Path, sample_index: int, cpus: Sequence[object],
+    keep_sample: bool, selected_cpus: Optional[Set[int]],
+    projection: FieldProjection, cpu_ids: Set[int],
+) -> Dict[int, Dict[str, object]]:
+    sample: Dict[int, Dict[str, object]] = {}
+    seen_cpu_ids: Set[int] = set()
+    for entry_index, cpu_entry in enumerate(cpus, start=1):
+        if not isinstance(cpu_entry, dict):
+            raise SystemExit(
+                f"{path} sample {sample_index} CPU entry {entry_index} "
+                "is not a JSON object."
+            )
+        cpu_id = parse_cpu_id(cpu_entry.get("cpu"), path)
+        if cpu_id in seen_cpu_ids:
+            raise SystemExit(
+                f"{path} sample {sample_index} contains duplicate CPU ID "
+                f"{cpu_id}."
+            )
+        seen_cpu_ids.add(cpu_id)
+        if not keep_sample or (selected_cpus is not None and cpu_id not in selected_cpus):
+            continue
+        row: Dict[str, object] = {}
+        for key, value in cpu_entry.items():
+            if key == "cpu":
+                continue
+            projection.flatten(key, value, row)
+        sample[cpu_id] = row
+        cpu_ids.add(cpu_id)
+    if not cpus:
+        raise SystemExit(
+            f"{path} sample {sample_index} does not contain any CPU rows."
+        )
+    return sample
+
+
+# ---------------------------------------------------------------------------
+# Shared series finalization
+# ---------------------------------------------------------------------------
+
+def _finish_summary_series(rows: List[Dict[str, object]],
+                           x_values: List[object],
+                           sample_values: List[int]) -> SeriesData:
+    x_values, x_label = finalize_x_axis(x_values, sample_values)
+    return SeriesData(
+        x_values=x_values,
+        x_label=x_label,
+        rows=rows,
+        numeric_fields=collect_numeric_fields(rows),
+    )
+
+
+def _finish_cpu_series(samples: List[Dict[int, Dict[str, object]]],
+                       x_values: List[object], sample_values: List[int],
+                       cpu_ids: Optional[Set[int]] = None) -> CpuSeriesData:
+    if cpu_ids is None:
+        cpu_ids = {cpu for sample in samples for cpu in sample}
+    x_values, x_label = finalize_x_axis(x_values, sample_values)
+    return CpuSeriesData(
+        x_values=x_values,
+        x_label=x_label,
+        samples=samples,
+        cpu_ids=sorted(cpu_ids),
+        numeric_fields=collect_numeric_fields(samples),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Summary loaders
 # ---------------------------------------------------------------------------
 
@@ -881,40 +1056,19 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
     total_samples = 0
 
     source = iter_ndjson_samples(path, recover_tail) if ndjson else iter_json_samples(path)
-    for sample_index, item in enumerate(source, start=1):
+    for sample_index, item, summary, keep_sample in _iter_json_selected_samples(
+        path, source, sample_range, bounds, window, _summary_section
+    ):
         total_samples = sample_index
-        if not isinstance(item, dict):
-            raise SystemExit(
-                f"{path} sample {sample_index} is not a JSON object."
-            )
-        validate_schema_version(item.get("schema_version"), path)
-        summary = item.get("summary")
-        if not isinstance(summary, dict):
-            raise SystemExit(
-                f"{path} sample {sample_index} does not contain a summary object."
-            )
-        validate_interval_number(item.get("interval"), sample_index, path)
-        if not sample_is_selected(sample_index, bounds):
-            continue
-        if not _sample_in_window(
-            path, sample_index, item.get("timestamp"),
-            item.get("timestamp_ns"), item.get("timestamp_iso"), window,
-        ):
+        if not keep_sample:
             continue
 
         row: Dict[str, object] = {}
         projection.flatten("", summary, row)
-        row["__interval_index"] = sample_index
-        row["__timestamp"] = item.get("timestamp")
-        rows.append(row)
+        _record_summary_sample(
+            rows, x_values, sample_values, row, item, sample_index
+        )
 
-        x_values.append(sample_x_value(
-            item.get("timestamp"), sample_index, item.get("timestamp_ns"),
-            item.get("timestamp_iso")
-        ))
-        sample_values.append(sample_index)
-
-    parse_sample_range(sample_range, total_samples)
     if not rows:
         if window is not None and total_samples > 0:
             raise SystemExit(
@@ -926,13 +1080,7 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
             "Use summary JSON export, for example: armstat -S -f json -o summary.json"
         )
 
-    x_values, x_label = finalize_x_axis(x_values, sample_values)
-    return SeriesData(
-        x_values=x_values,
-        x_label=x_label,
-        rows=rows,
-        numeric_fields=collect_numeric_fields(rows),
-    )
+    return _finish_summary_series(rows, x_values, sample_values)
 
 
 CSV_METADATA_COLUMNS = {
@@ -957,6 +1105,113 @@ def csv_metric_columns(fieldnames: Iterable[str], mixed: bool, scope: str,
     return columns
 
 
+@contextmanager
+def _open_csv_export(path: Path, export_name: str, required: Set[str],
+                     example: str) -> Iterator[Tuple[csv.DictReader, List[str]]]:
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        fieldnames = validate_csv_structure(reader, path, export_name)
+        require_csv_columns(fieldnames, required, path, export_name, example)
+        yield reader, fieldnames
+
+
+def _record_summary_sample(rows: List[Dict[str, object]],
+                           x_values: List[object],
+                           sample_values: List[int],
+                           row: Dict[str, object],
+                           item: Mapping[Optional[str], object],
+                           sample_index: int) -> None:
+    row["__interval_index"] = sample_index
+    row["__timestamp"] = item.get("timestamp")
+    rows.append(row)
+    x_values.append(sample_x_value(
+        item.get("timestamp"), sample_index, item.get("timestamp_ns"),
+        item.get("timestamp_iso")
+    ))
+    sample_values.append(sample_index)
+
+
+class _CsvCpuSampleCollector:
+    """Group per-CPU CSV rows into samples keyed by their interval metadata."""
+
+    def __init__(self, path: Path, bounds: Tuple[int, Optional[int]],
+                 window: Optional[Tuple[Optional[int], Optional[int]]],
+                 selected_cpus: Optional[Set[int]],
+                 samples: List[Dict[int, Dict[str, object]]],
+                 x_values: List[object], sample_values: List[int]) -> None:
+        self.path = path
+        self.bounds = bounds
+        self.window = window
+        self.selected_cpus = selected_cpus
+        self.samples = samples
+        self.x_values = x_values
+        self.sample_values = sample_values
+        self.current_key: Optional[Tuple[object, object, object, object]] = None
+        self.current_sample: Dict[int, Dict[str, object]] = {}
+        self.seen_cpu_ids: Set[int] = set()
+        self.sample_index = 0
+
+    def flush(self) -> None:
+        if self.current_key is None:
+            return
+        self.sample_index += 1
+        keep_sample = sample_is_selected(self.sample_index, self.bounds) and (
+            _sample_in_window(
+                self.path, self.sample_index, self.current_key[1],
+                self.current_key[2], self.current_key[3], self.window,
+            )
+        )
+        if keep_sample:
+            self.samples.append(self.current_sample)
+            self.x_values.append(sample_x_value(
+                self.current_key[1], self.sample_index,
+                self.current_key[2], self.current_key[3]
+            ))
+            self.sample_values.append(self.sample_index)
+        self.current_sample = {}
+        self.seen_cpu_ids = set()
+
+    def process_row(self, item: Dict[Optional[str], object], line_number: int,
+                    is_mixed_scope: bool,
+                    metric_columns: Sequence[Tuple[str, str]]) -> None:
+        validate_csv_row_shape(item, self.path, line_number)
+        if is_mixed_scope and item.get("Scope") != "CPU":
+            return
+        cpu_value = item.get("CPU")
+        if cpu_value in (None, ""):
+            raise SystemExit(
+                f"{self.path} contains a per-CPU row without a CPU ID."
+            )
+        validate_schema_version(item.get("schema_version"), self.path)
+        key = (
+            item.get("interval"), item.get("timestamp"),
+            item.get("timestamp_ns"), item.get("timestamp_iso"),
+        )
+        if self.current_key is None:
+            validate_interval_number(item.get("interval"), 1, self.path)
+            self.current_key = key
+        elif key != self.current_key:
+            self.flush()
+            validate_interval_number(
+                item.get("interval"), self.sample_index + 1, self.path
+            )
+            self.current_key = key
+        cpu_id = parse_cpu_id(cpu_value, self.path)
+        if cpu_id in self.seen_cpu_ids:
+            raise SystemExit(
+                f"{self.path} sample {self.sample_index + 1} contains duplicate "
+                f"CPU ID {cpu_id}."
+            )
+        self.seen_cpu_ids.add(cpu_id)
+        if (not sample_is_selected(self.sample_index + 1, self.bounds) or
+                (self.selected_cpus is not None and
+                 cpu_id not in self.selected_cpus)):
+            return
+        self.current_sample[cpu_id] = {
+            canonical: item[key] for key, canonical in metric_columns
+        }
+
+
 def load_csv_summary(path: Path, sample_range: Optional[str] = None,
                      fields: Optional[Iterable[str]] = None,
                      *, start_time: Optional[object] = None,
@@ -968,18 +1223,14 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
     x_values: List[object] = []
     sample_values: List[int] = []
 
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        fieldnames = validate_csv_structure(reader, path, "summary")
-        require_csv_columns(
-            fieldnames,
-            {"schema_version", "interval", "Scope"},
-            path,
-            "summary",
-            "armstat -S -f csv -o summary.csv",
-        )
+    with _open_csv_export(
+        path, "summary", {"schema_version", "interval", "Scope"},
+        "armstat -S -f csv -o summary.csv",
+    ) as (reader, fieldnames):
         is_mixed_scope = {"CPU", "Package"}.issubset(fieldnames)
-        metric_columns = csv_metric_columns(fieldnames, is_mixed_scope, "summary", projection)
+        metric_columns = csv_metric_columns(
+            fieldnames, is_mixed_scope, "summary", projection
+        )
 
         sample_index = 0
         for item in reader:
@@ -998,15 +1249,9 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
                 continue
 
             row = {canonical: item[key] for key, canonical in metric_columns}
-            row["__interval_index"] = sample_index
-            row["__timestamp"] = item.get("timestamp")
-            rows.append(row)
-
-            x_values.append(sample_x_value(
-                item.get("timestamp"), sample_index, item.get("timestamp_ns"),
-                item.get("timestamp_iso")
-            ))
-            sample_values.append(sample_index)
+            _record_summary_sample(
+                rows, x_values, sample_values, row, item, sample_index
+            )
 
     parse_sample_range(sample_range, sample_index)
     if not rows:
@@ -1017,13 +1262,26 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
             )
         raise SystemExit(f"{path} does not contain summary rows.")
 
-    x_values, x_label = finalize_x_axis(x_values, sample_values)
-    return SeriesData(
-        x_values=x_values,
-        x_label=x_label,
-        rows=rows,
-        numeric_fields=collect_numeric_fields(rows),
-    )
+    return _finish_summary_series(rows, x_values, sample_values)
+
+
+def _dispatch_export(path: Path, kind: str, recover_tail: bool,
+                     load_json: Callable[[bool, bool], object],
+                     load_csv: Callable[[], object]) -> object:
+    try:
+        export_format = detect_export_format(path)
+        if recover_tail and export_format != "ndjson":
+            raise SystemExit("--recover-tail is only supported for NDJSON input.")
+        if export_format in {"json", "ndjson"}:
+            return load_json(export_format == "ndjson", recover_tail)
+        if export_format == "csv":
+            return load_csv()
+        raise SystemExit(
+            f"Unsupported input format for {path}. "
+            f"Use {kind} JSON, NDJSON, or CSV exported by armstat."
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, csv.Error) as exc:
+        raise SystemExit(f"Could not read {path}: {exc}") from exc
 
 
 def load_summary_series(path: Path, sample_range: Optional[str] = None,
@@ -1031,23 +1289,20 @@ def load_summary_series(path: Path, sample_range: Optional[str] = None,
                         *, start_time: Optional[object] = None,
                         end_time: Optional[object] = None,
                         recover_tail: bool = False) -> SeriesData:
-    try:
-        export_format = detect_export_format(path)
-        if recover_tail and export_format != "ndjson":
-            raise SystemExit("--recover-tail is only supported for NDJSON input.")
-        if export_format in {"json", "ndjson"}:
-            return load_json_summary(path, sample_range, fields,
-                                     start_time=start_time, end_time=end_time,
-                                     ndjson=export_format == "ndjson", recover_tail=recover_tail)
-        if export_format == "csv":
-            return load_csv_summary(path, sample_range, fields,
-                                    start_time=start_time, end_time=end_time)
-        raise SystemExit(
-            f"Unsupported input format for {path}. "
-            "Use summary JSON, NDJSON, or CSV exported by armstat."
-        )
-    except (OSError, UnicodeError, json.JSONDecodeError, csv.Error) as exc:
-        raise SystemExit(f"Could not read {path}: {exc}") from exc
+    return _dispatch_export(
+        path,
+        "summary",
+        recover_tail,
+        lambda ndjson, recover: load_json_summary(
+            path, sample_range, fields,
+            start_time=start_time, end_time=end_time,
+            ndjson=ndjson, recover_tail=recover,
+        ),
+        lambda: load_csv_summary(
+            path, sample_range, fields,
+            start_time=start_time, end_time=end_time,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1071,56 +1326,14 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
     total_samples = 0
 
     source = iter_ndjson_samples(path, recover_tail) if ndjson else iter_json_samples(path)
-    for sample_index, item in enumerate(source, start=1):
+    for sample_index, item, cpus, keep_sample in _iter_json_selected_samples(
+        path, source, sample_range, bounds, window, _cpus_section
+    ):
         total_samples = sample_index
-        if not isinstance(item, dict):
-            raise SystemExit(
-                f"{path} sample {sample_index} is not a JSON object."
-            )
-        validate_schema_version(item.get("schema_version"), path)
-        cpus = item.get("cpus")
-        if not isinstance(cpus, list):
-            raise SystemExit(
-                f"{path} sample {sample_index} does not contain a cpus array."
-            )
-        validate_interval_number(item.get("interval"), sample_index, path)
-
-        sample: Dict[int, Dict[str, object]] = {}
-        seen_cpu_ids: Set[int] = set()
-        keep_sample = sample_is_selected(sample_index, bounds) and (
-            _sample_in_window(
-                path, sample_index, item.get("timestamp"),
-                item.get("timestamp_ns"), item.get("timestamp_iso"), window,
-            )
+        sample = _project_json_cpu_sample(
+            path, sample_index, cpus, keep_sample, selected_cpus,
+            projection, cpu_ids,
         )
-        for entry_index, cpu_entry in enumerate(cpus, start=1):
-            if not isinstance(cpu_entry, dict):
-                raise SystemExit(
-                    f"{path} sample {sample_index} CPU entry {entry_index} "
-                    "is not a JSON object."
-                )
-            cpu_id = parse_cpu_id(cpu_entry.get("cpu"), path)
-            if cpu_id in seen_cpu_ids:
-                raise SystemExit(
-                    f"{path} sample {sample_index} contains duplicate CPU ID "
-                    f"{cpu_id}."
-                )
-            seen_cpu_ids.add(cpu_id)
-            if not keep_sample or (selected_cpus is not None and cpu_id not in selected_cpus):
-                continue
-            row: Dict[str, object] = {}
-            for key, value in cpu_entry.items():
-                if key == "cpu":
-                    continue
-                projection.flatten(key, value, row)
-
-            sample[cpu_id] = row
-            cpu_ids.add(cpu_id)
-
-        if not cpus:
-            raise SystemExit(
-                f"{path} sample {sample_index} does not contain any CPU rows."
-            )
         if not keep_sample:
             continue
 
@@ -1131,7 +1344,6 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
         ))
         sample_values.append(sample_index)
 
-    parse_sample_range(sample_range, total_samples)
     if not samples:
         if window is not None and total_samples > 0:
             raise SystemExit(
@@ -1143,14 +1355,7 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
             "Use CPU JSON export, for example: armstat -a -f json -o cpus.json"
         )
 
-    x_values, x_label = finalize_x_axis(x_values, sample_values)
-    return CpuSeriesData(
-        x_values=x_values,
-        x_label=x_label,
-        samples=samples,
-        cpu_ids=sorted(cpu_ids),
-        numeric_fields=collect_numeric_fields(samples),
-    )
+    return _finish_cpu_series(samples, x_values, sample_values, cpu_ids)
 
 
 def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
@@ -1167,84 +1372,25 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
     sample_values: List[int] = []
     cpu_ids: Set[int] = set()
 
-    with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        fieldnames = validate_csv_structure(reader, path, "per-CPU")
-
+    with _open_csv_export(
+        path, "per-CPU", {"schema_version", "interval", "CPU"},
+        "armstat -a -f csv -o cpus.csv",
+    ) as (reader, fieldnames):
         is_mixed_scope = "Scope" in fieldnames
-        require_csv_columns(
-            fieldnames,
-            {"schema_version", "interval", "CPU"},
-            path,
-            "per-CPU",
-            "armstat -a -f csv -o cpus.csv",
+        metric_columns = csv_metric_columns(
+            fieldnames, is_mixed_scope, "cpu", projection
         )
-        metric_columns = csv_metric_columns(fieldnames, is_mixed_scope, "cpu", projection)
-
-        current_key: Optional[Tuple[object, object, object, object]] = None
-        current_sample: Dict[int, Dict[str, object]] = {}
-        seen_cpu_ids: Set[int] = set()
-        sample_index = 0
-
-        def flush_sample() -> None:
-            nonlocal current_sample, seen_cpu_ids, sample_index
-            if current_key is None:
-                return
-            sample_index += 1
-            keep_sample = sample_is_selected(sample_index, bounds) and (
-                _sample_in_window(
-                    path, sample_index, current_key[1], current_key[2],
-                    current_key[3], window,
-                )
-            )
-            if keep_sample:
-                samples.append(current_sample)
-                x_values.append(sample_x_value(
-                    current_key[1], sample_index, current_key[2], current_key[3]
-                ))
-                sample_values.append(sample_index)
-            current_sample = {}
-            seen_cpu_ids = set()
-
+        collector = _CsvCpuSampleCollector(
+            path, bounds, window, selected_cpus,
+            samples, x_values, sample_values,
+        )
         for item in reader:
-            validate_csv_row_shape(item, path, reader.line_num)
-            if is_mixed_scope and item.get("Scope") != "CPU":
-                continue
-
-            cpu_value = item.get("CPU")
-            if cpu_value in (None, ""):
-                raise SystemExit(f"{path} contains a per-CPU row without a CPU ID.")
-            validate_schema_version(item.get("schema_version"), path)
-
-            key = (
-                item.get("interval"), item.get("timestamp"),
-                item.get("timestamp_ns"), item.get("timestamp_iso"),
+            collector.process_row(
+                item, reader.line_num, is_mixed_scope, metric_columns
             )
-            if current_key is None:
-                validate_interval_number(item.get("interval"), 1, path)
-                current_key = key
-            elif key != current_key:
-                flush_sample()
-                validate_interval_number(
-                    item.get("interval"), sample_index + 1, path
-                )
-                current_key = key
+        collector.flush()
 
-            cpu_id = parse_cpu_id(cpu_value, path)
-            if cpu_id in seen_cpu_ids:
-                raise SystemExit(
-                    f"{path} sample {sample_index + 1} contains duplicate "
-                    f"CPU ID {cpu_id}."
-                )
-            seen_cpu_ids.add(cpu_id)
-            if (not sample_is_selected(sample_index + 1, bounds) or
-                    (selected_cpus is not None and cpu_id not in selected_cpus)):
-                continue
-            row = {canonical: item[key] for key, canonical in metric_columns}
-            current_sample[cpu_id] = row
-
-        flush_sample()
-
+    sample_index = collector.sample_index
     parse_sample_range(sample_range, sample_index)
     if not samples:
         if window is not None and sample_index > 0:
@@ -1254,17 +1400,7 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
             )
         raise SystemExit(f"{path} does not contain per-CPU rows.")
 
-    for sample in samples:
-        cpu_ids.update(sample.keys())
-
-    x_values, x_label = finalize_x_axis(x_values, sample_values)
-    return CpuSeriesData(
-        x_values=x_values,
-        x_label=x_label,
-        samples=samples,
-        cpu_ids=sorted(cpu_ids),
-        numeric_fields=collect_numeric_fields(samples),
-    )
+    return _finish_cpu_series(samples, x_values, sample_values)
 
 
 def load_cpu_series(path: Path, sample_range: Optional[str] = None,
@@ -1273,20 +1409,17 @@ def load_cpu_series(path: Path, sample_range: Optional[str] = None,
                     *, start_time: Optional[object] = None,
                     end_time: Optional[object] = None,
                     recover_tail: bool = False) -> CpuSeriesData:
-    try:
-        export_format = detect_export_format(path)
-        if recover_tail and export_format != "ndjson":
-            raise SystemExit("--recover-tail is only supported for NDJSON input.")
-        if export_format in {"json", "ndjson"}:
-            return load_json_cpu_series(path, sample_range, cpu_filter, fields,
-                                        start_time=start_time, end_time=end_time,
-                                        ndjson=export_format == "ndjson", recover_tail=recover_tail)
-        if export_format == "csv":
-            return load_csv_cpu_series(path, sample_range, cpu_filter, fields,
-                                       start_time=start_time, end_time=end_time)
-        raise SystemExit(
-            f"Unsupported input format for {path}. "
-            "Use CPU JSON, NDJSON, or CSV exported by armstat."
-        )
-    except (OSError, UnicodeError, json.JSONDecodeError, csv.Error) as exc:
-        raise SystemExit(f"Could not read {path}: {exc}") from exc
+    return _dispatch_export(
+        path,
+        "CPU",
+        recover_tail,
+        lambda ndjson, recover: load_json_cpu_series(
+            path, sample_range, cpu_filter, fields,
+            start_time=start_time, end_time=end_time,
+            ndjson=ndjson, recover_tail=recover,
+        ),
+        lambda: load_csv_cpu_series(
+            path, sample_range, cpu_filter, fields,
+            start_time=start_time, end_time=end_time,
+        ),
+    )

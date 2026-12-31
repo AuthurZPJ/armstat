@@ -179,7 +179,9 @@ install: $(TARGET)
 	install -m 755 scripts/plot_cpu.py \
 		$(DESTDIR)$(PREFIX)/bin/armstat-plot-cpu
 	install -d $(ARMSTAT_DATA_DIR)
-	install -m 644 scripts/plot_utils.py scripts/armstat_loader.py \
+	install -m 644 scripts/plot_utils.py scripts/plot_core.py \
+		scripts/plot_validation.py scripts/plot_cli.py \
+		scripts/plot_render.py scripts/armstat_loader.py \
 		$(ARMSTAT_DATA_DIR)
 	install -d $(DESTDIR)$(PREFIX)/share/man/man8
 	install -m 644 $(MANPAGE) $(DESTDIR)$(PREFIX)/share/man/man8/armstat.8

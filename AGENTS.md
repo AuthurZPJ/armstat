@@ -25,8 +25,17 @@ prove ARM telemetry behavior. Validate runtime metrics on the target hardware.
 - Follow existing Linux kernel C style: tabs, snake_case, SPDX source headers.
 - Preserve `-Wall -Wextra` and default `-D_FORTIFY_SOURCE=2` checks.
 - Keep changes focused and atomic; add new functionality tests to `tests/`.
-- For behavior changes, update in order: code → README.md → README.zh-CN.md
-  → man/armstat.8 → docs/REFERENCE.md → docs/REFERENCE.zh-CN.md → tests.
-- Extend existing documents before adding Markdown files. README covers use;
-  the reference pair covers architecture, formulas, exports, plotting, and
-  release validation; `man/armstat.8` is the installed CLI manual.
+- For behavior changes, implement the code first, then keep the full contract
+  in `docs/REFERENCE.md` and `docs/REFERENCE.zh-CN.md`. Update the matching
+  usage/example summary in `README.md`/`README.zh-CN.md` and the installed
+  option/behavior summary in `man/armstat.8` only where behavior changed, and
+  link to the reference instead of repeating full schemas or contracts. Update
+  or add tests for the changed behavior.
+- Extend existing documents before adding Markdown files. README covers usage
+  and examples; the reference pair is the single source for architecture,
+  formulas, full schemas, exports, plotting, and release validation;
+  `man/armstat.8` is the installed CLI manual. Do not copy complete contracts
+  into README or man.
+- Keep shared metadata single-sourced (field/group tables, probe report fields,
+  plot helpers) and split long dispatch/parsing functions before extending
+  them; do not add parallel lists that can drift.

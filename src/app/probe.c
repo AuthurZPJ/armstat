@@ -8,6 +8,7 @@
  */
 
 #include <ctype.h>
+#include <stddef.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,22 +33,7 @@
 #define ARMSTAT_VERSION "development"
 #endif
 
-static void copy_text(char *dst, size_t dst_len, const char *src)
-{
-	size_t len;
-
-	if (!dst || dst_len == 0)
-		return;
-	if (!src) {
-		dst[0] = '\0';
-		return;
-	}
-	len = strlen(src);
-	if (len >= dst_len)
-		len = dst_len - 1;
-	memcpy(dst, src, len);
-	dst[len] = '\0';
-}
+#define ARRAY_SIZE(arr) ((int)(sizeof(arr) / sizeof((arr)[0])))
 
 static void trim_text(char *text)
 {
@@ -98,7 +84,7 @@ static int read_cpuinfo_value(const char *primary, const char *fallback,
 		value = colon + 1;
 		trim_text(value);
 		if (*value) {
-			copy_text(out, out_len, value);
+			copy_cstring(out, out_len, value);
 			found = 1;
 			break;
 		}
@@ -114,16 +100,16 @@ static void collect_identity(struct probe_report *report)
 	char buffer[256];
 	int paranoid;
 
-	copy_text(report->armstat_version, sizeof(report->armstat_version),
+	copy_cstring(report->armstat_version, sizeof(report->armstat_version),
 		  ARMSTAT_VERSION);
 
 	if (uname(&uts) == 0) {
 		if (uts.machine[0]) {
-			copy_text(report->arch, sizeof(report->arch), uts.machine);
+			copy_cstring(report->arch, sizeof(report->arch), uts.machine);
 			report->has_arch = 1;
 		}
 		if (uts.release[0]) {
-			copy_text(report->kernel_release,
+			copy_cstring(report->kernel_release,
 				  sizeof(report->kernel_release), uts.release);
 			report->has_kernel_release = 1;
 		}
@@ -133,7 +119,7 @@ static void collect_identity(struct probe_report *report)
 	if (gethostname(hostname, sizeof(hostname)) == 0) {
 		hostname[sizeof(hostname) - 1] = '\0';
 		if (hostname[0]) {
-			copy_text(report->hostname, sizeof(report->hostname),
+			copy_cstring(report->hostname, sizeof(report->hostname),
 				  hostname);
 			report->has_hostname = 1;
 		}
@@ -144,21 +130,21 @@ static void collect_identity(struct probe_report *report)
 			       sizeof(buffer)) ||
 	    (sysfs_read_str("/sys/firmware/devicetree/base/model", buffer,
 			    sizeof(buffer)) && buffer[0])) {
-		copy_text(report->cpu_model, sizeof(report->cpu_model), buffer);
+		copy_cstring(report->cpu_model, sizeof(report->cpu_model), buffer);
 		report->has_cpu_model = 1;
 	}
 	if (read_cpuinfo_value("CPU implementer", NULL, buffer, sizeof(buffer))) {
-		copy_text(report->cpu_implementer,
+		copy_cstring(report->cpu_implementer,
 			  sizeof(report->cpu_implementer), buffer);
 		report->has_cpu_implementer = 1;
 	}
 	if (read_cpuinfo_value("CPU part", NULL, buffer, sizeof(buffer))) {
-		copy_text(report->cpu_part, sizeof(report->cpu_part), buffer);
+		copy_cstring(report->cpu_part, sizeof(report->cpu_part), buffer);
 		report->has_cpu_part = 1;
 	}
 	if (sysfs_read_str("/sys/devices/system/cpu/cpu0/regs/identification/midr_el1",
 			   buffer, sizeof(buffer)) && buffer[0]) {
-		copy_text(report->midr, sizeof(report->midr), buffer);
+		copy_cstring(report->midr, sizeof(report->midr), buffer);
 		report->has_midr = 1;
 	}
 
@@ -194,14 +180,14 @@ static void collect_idle(struct probe_report *report)
 {
 	int states = get_global_idle_state_count();
 
-	copy_text(report->idle_backend, sizeof(report->idle_backend),
+	copy_cstring(report->idle_backend, sizeof(report->idle_backend),
 		  is_cpuidle_enabled() && states > 0 ?
 		  "busy:procstat/schedstat + cpuidle(LPI)" :
 		  "busy:procstat/schedstat");
-	copy_text(report->busy_source_requested,
+	copy_cstring(report->busy_source_requested,
 		  sizeof(report->busy_source_requested),
 		  get_busy_source_mode_name());
-	copy_text(report->busy_source_effective,
+	copy_cstring(report->busy_source_effective,
 		  sizeof(report->busy_source_effective),
 		  get_busy_source_effective_name());
 	report->nohz_full_cpus = get_nohz_full_cpu_count();
@@ -212,7 +198,7 @@ static void collect_idle(struct probe_report *report)
 		const char *name = get_idle_state_name(state);
 
 		if (name && *name) {
-			copy_text(report->idle_state_names[state],
+			copy_cstring(report->idle_state_names[state],
 				  sizeof(report->idle_state_names[state]), name);
 		} else {
 			snprintf(report->idle_state_names[state],
@@ -235,7 +221,7 @@ static void collect_uncore(struct probe_report *report)
 		const char *device = get_uncore_freq_candidate_device(i);
 
 		if (device)
-			copy_text(report->uncore_freq_candidates[i],
+			copy_cstring(report->uncore_freq_candidates[i],
 				  sizeof(report->uncore_freq_candidates[i]),
 				  device);
 	}
@@ -245,7 +231,7 @@ static void collect_uncore(struct probe_report *report)
 		const char *device = get_uncore_freq_device_name();
 
 		if (device) {
-			copy_text(report->uncore_freq_device,
+			copy_cstring(report->uncore_freq_device,
 				  sizeof(report->uncore_freq_device), device);
 			report->has_uncore_freq_device = 1;
 		}
@@ -256,12 +242,10 @@ static void collect_uncore(struct probe_report *report)
 	}
 }
 
-static void collect_sensors(struct probe_report *report)
+static void collect_package_power(struct probe_report *report)
 {
 	long long power_mw;
 	const char *source;
-	int temp_values[16];
-	unsigned int temp_valid_mask = 0;
 
 	if (read_total_power_mw(&power_mw) == 0) {
 		report->package_power_mw = power_mw;
@@ -269,7 +253,7 @@ static void collect_sensors(struct probe_report *report)
 	}
 	source = get_package_power_source_path();
 	if (source) {
-		copy_text(report->package_power_source,
+		copy_cstring(report->package_power_source,
 			  sizeof(report->package_power_source), source);
 		report->has_package_power_source = 1;
 	}
@@ -279,12 +263,18 @@ static void collect_sensors(struct probe_report *report)
 	     i < PROBE_MAX_CANDIDATES; i++) {
 		source = get_package_power_candidate_path(i);
 		if (source)
-			copy_text(report->package_power_candidates[i],
+			copy_cstring(report->package_power_candidates[i],
 				  sizeof(report->package_power_candidates[i]),
 				  source);
 	}
+}
 
-	copy_text(report->temperature_policy,
+static void collect_temperatures(struct probe_report *report)
+{
+	int temp_values[16];
+	unsigned int temp_valid_mask = 0;
+
+	copy_cstring(report->temperature_policy,
 		  sizeof(report->temperature_policy), get_temp_policy_name());
 	report->per_core_power = get_per_core_power_support();
 	read_all_temps_checked(temp_values, &temp_valid_mask, 16);
@@ -301,20 +291,25 @@ static void collect_sensors(struct probe_report *report)
 			continue;
 		memset(sensor, 0, sizeof(*sensor));
 		sensor->slot = slot;
-		copy_text(sensor->label, sizeof(sensor->label), label);
-		copy_text(sensor->path, sizeof(sensor->path), path);
-		copy_text(sensor->source, sizeof(sensor->source), sensor_source);
+		copy_cstring(sensor->label, sizeof(sensor->label), label);
+		copy_cstring(sensor->path, sizeof(sensor->path), path);
+		copy_cstring(sensor->source, sizeof(sensor->source), sensor_source);
 		if (temp_valid_mask & (1U << slot)) {
 			sensor->has_value = 1;
 			sensor->value_mc = temp_values[slot];
 		}
 		report->temp_sensor_count++;
 	}
+}
+
+static void collect_mem_bw(struct probe_report *report)
+{
+	const char *source;
 
 	report->mem_bw_supported = get_mem_bw_support();
 	source = get_mem_bw_source_path();
 	if (source) {
-		copy_text(report->mem_bw_source, sizeof(report->mem_bw_source),
+		copy_cstring(report->mem_bw_source, sizeof(report->mem_bw_source),
 			  source);
 		report->has_mem_bw_source = 1;
 	}
@@ -323,9 +318,16 @@ static void collect_sensors(struct probe_report *report)
 	     i < PROBE_MAX_CANDIDATES; i++) {
 		source = get_mem_bw_candidate_path(i);
 		if (source)
-			copy_text(report->mem_bw_candidates[i],
+			copy_cstring(report->mem_bw_candidates[i],
 				  sizeof(report->mem_bw_candidates[i]), source);
 	}
+}
+
+static void collect_sensors(struct probe_report *report)
+{
+	collect_package_power(report);
+	collect_temperatures(report);
+	collect_mem_bw(report);
 }
 
 static void collect_cpufreq(struct probe_report *report)
@@ -333,20 +335,20 @@ static void collect_cpufreq(struct probe_report *report)
 	struct cpufreq_probe_info info;
 
 	if (get_cpufreq_probe_info(&info) < 0 || !info.cpu_available) {
-		copy_text(report->freq_source, sizeof(report->freq_source),
+		copy_cstring(report->freq_source, sizeof(report->freq_source),
 			  "none");
 		return;
 	}
 	report->cpufreq_available = 1;
 	report->cpufreq_cpu = info.cpu_id;
 	if (info.driver[0]) {
-		copy_text(report->cpufreq_driver,
+		copy_cstring(report->cpufreq_driver,
 			  sizeof(report->cpufreq_driver), info.driver);
 		report->has_cpufreq_driver = 1;
 	}
 	report->cpuinfo_cur_freq_available = info.cpuinfo_cur_freq_available;
 	report->scaling_cur_freq_available = info.scaling_cur_freq_available;
-	copy_text(report->freq_source, sizeof(report->freq_source),
+	copy_cstring(report->freq_source, sizeof(report->freq_source),
 		  info.cpuinfo_cur_freq_available ?
 		  "cpuinfo_cur_freq" : "none");
 }
@@ -362,14 +364,14 @@ static void split_requested_events(const char *events,
 	report->pmu_requested_event_count = 0;
 	if (!events || !*events)
 		return;
-	copy_text(copy, sizeof(copy), events);
+	copy_cstring(copy, sizeof(copy), events);
 	for (token = strtok_r(copy, ",", &saveptr); token &&
 	     report->pmu_requested_event_count < MAX_PMU_EVENTS;
 	     token = strtok_r(NULL, ",", &saveptr)) {
 		trim_text(token);
 		if (!*token)
 			continue;
-		copy_text(report->pmu_requested_events[
+		copy_cstring(report->pmu_requested_events[
 			  report->pmu_requested_event_count],
 			  sizeof(report->pmu_requested_events[0]), token);
 		report->pmu_requested_event_count++;
@@ -390,7 +392,7 @@ static void collect_pmu(struct probe_report *report, int no_perf,
 	split_requested_events(requested_events, report);
 
 	if (no_perf) {
-		copy_text(report->pmu_note, sizeof(report->pmu_note),
+		copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 			  "disabled by --no-perf; perf was not probed");
 		return;
 	}
@@ -418,20 +420,20 @@ static void collect_pmu(struct probe_report *report, int no_perf,
 	if (!report->pmu_cycles_available) {
 		if (report->has_pmu_requested &&
 		    report->pmu_requested_open > 0)
-			copy_text(report->pmu_note, sizeof(report->pmu_note),
+			copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 				  "cycles unavailable, but the requested event group opened; open-only check on the first selected CPU; scheduling is verified during collection");
 		else
-			copy_text(report->pmu_note, sizeof(report->pmu_note),
+			copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 				  "unavailable; check perf permissions, kernel PMU support, and perf_event_open(2)");
 	} else if (report->has_pmu_requested &&
 		   report->pmu_requested_open == 0) {
-		copy_text(report->pmu_note, sizeof(report->pmu_note),
+		copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 			  "cycles opened, but the requested event group could not be opened; see pmu_requested_errno; scheduling is verified during collection");
 	} else if (report->has_pmu_requested) {
-		copy_text(report->pmu_note, sizeof(report->pmu_note),
+		copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 			  "cycles and the requested event group opened; open-only check on the first selected CPU; scheduling is verified during collection");
 	} else {
-		copy_text(report->pmu_note, sizeof(report->pmu_note),
+		copy_cstring(report->pmu_note, sizeof(report->pmu_note),
 			  "open-only check on the first selected CPU; scheduling is verified during collection");
 	}
 }
@@ -451,517 +453,788 @@ void probe_report_collect(struct probe_report *report, int no_perf,
 	collect_pmu(report, no_perf, requested_events);
 }
 
-static const char *yes_no(int value)
+/*
+ * Probe serialization schema.
+ *
+ * Each scalar field is described once, in text output order. The text writer
+ * walks the table in order; the JSON writer groups rows by section, preserving
+ * section order and the same field order within each section. Nested sensor
+ * fields use a small item table. Adding or removing a scalar field therefore
+ * changes one metadata row, not separate text and JSON printers.
+ */
+
+/* Section enum values, output order, and JSON container names share one list. */
+#define PROBE_SECTION_LIST(_) \
+	_(TOP, NULL) \
+	_(CPU, "cpu") \
+	_(IDLE, "idle") \
+	_(BUSY_SOURCE, "busy_source") \
+	_(NOHZ, NULL) \
+	_(CPUFREQ, "cpufreq") \
+	_(UNCORE, "uncore_frequency") \
+	_(PACKAGE_POWER, "package_power") \
+	_(TEMPERATURE, "temperature") \
+	_(MEM_BW, "memory_bandwidth") \
+	_(PMU, "pmu")
+
+enum probe_section {
+#define PROBE_SECTION_ENUM(name, json_name) PROBE_SECTION_##name,
+	PROBE_SECTION_LIST(PROBE_SECTION_ENUM)
+#undef PROBE_SECTION_ENUM
+	PROBE_SECTION_COUNT,
+};
+
+enum probe_field_kind {
+	PK_INT,
+	PK_BOOL,
+	PK_STRING,
+	PK_STRING_JSON_NULL,
+	PK_OPT_STRING,
+	PK_OPT_STRING_OMIT,
+	PK_OPT_LLONG,
+	PK_OPT_FLOAT_OMIT,
+	PK_NULLABLE_INT,
+	PK_OPT_INT,
+	PK_INT_AVAILABLE,
+	PK_BOOL_AVAILABLE,
+	PK_STRING_AVAILABLE,
+	PK_CPUFREQ_SOURCE,
+	PK_ERRNO_PAIR,
+	PK_ERRNO_REQUESTED,
+	PK_BOOL_REQUESTED,
+	PK_EVENTS_REQUESTED,
+	PK_STRING_ARRAY,
+	PK_CPU_LIST,
+	PK_TEMP_SENSORS,
+	PK_TEXT_NOTE,
+	PK_CONST_INT,
+	PK_BOOL_JSON_ONLY,
+};
+
+struct probe_field {
+	enum probe_section section;
+	const char *text_key;       /* NULL: JSON-only; arrays: printf pattern */
+	const char *json_key;       /* NULL: text-only */
+	const char *json_error_key; /* second JSON key for errno pairs */
+	enum probe_field_kind kind;
+	size_t value_offset;
+	size_t flag_offset;         /* has_* or availability/requested flag */
+	size_t count_offset;        /* array count, or cpufreq driver presence */
+	size_t item_size;           /* array element size */
+	int max_items;              /* 0: use count as-is */
+	int const_value;
+	const char *text_value;     /* fixed text for PK_TEXT_NOTE */
+};
+
+#define PF(_sec, _text, _json, _kind, _field) \
+	{ .section = (_sec), .text_key = (_text), .json_key = (_json), \
+	  .kind = (_kind), .value_offset = offsetof(struct probe_report, _field) }
+#define PFF(_sec, _text, _json, _kind, _field, _flag) \
+	{ .section = (_sec), .text_key = (_text), .json_key = (_json), \
+	  .kind = (_kind), .value_offset = offsetof(struct probe_report, _field), \
+	  .flag_offset = offsetof(struct probe_report, _flag) }
+#define PFFC(_sec, _text, _json, _kind, _field, _flag, _count) \
+	{ .section = (_sec), .text_key = (_text), .json_key = (_json), \
+	  .kind = (_kind), .value_offset = offsetof(struct probe_report, _field), \
+	  .flag_offset = offsetof(struct probe_report, _flag), \
+	  .count_offset = offsetof(struct probe_report, _count) }
+#define PROBE_ITEM_SIZE(_field) sizeof(((struct probe_report *)0)->_field[0])
+
+#define PFA(_sec, _text, _json, _kind, _field, _count, _item_size, _max) \
+	{ .section = (_sec), .text_key = (_text), .json_key = (_json), \
+	  .kind = (_kind), .value_offset = offsetof(struct probe_report, _field), \
+	  .count_offset = offsetof(struct probe_report, _count), \
+	  .item_size = (_item_size), .max_items = (_max) }
+#define PFFA(_sec, _text, _json, _kind, _field, _flag, _count, _item_size, _max) \
+	{ .section = (_sec), .text_key = (_text), .json_key = (_json), \
+	  .kind = (_kind), .value_offset = offsetof(struct probe_report, _field), \
+	  .flag_offset = offsetof(struct probe_report, _flag), \
+	  .count_offset = offsetof(struct probe_report, _count), \
+	  .item_size = (_item_size), .max_items = (_max) }
+
+static const struct probe_field probe_fields[] = {
+	/* Identity and process state. */
+	{ .section = PROBE_SECTION_TOP,
+	  .text_key = "probe_schema_version",
+	  .json_key = "probe_schema_version",
+	  .kind = PK_CONST_INT, .const_value = PROBE_SCHEMA_VERSION },
+	PF(PROBE_SECTION_TOP, "armstat_version", "armstat_version", PK_STRING_JSON_NULL, armstat_version),
+	PFF(PROBE_SECTION_TOP, "hostname", "hostname", PK_OPT_STRING, hostname, has_hostname),
+	PFF(PROBE_SECTION_TOP, "arch", "arch", PK_OPT_STRING, arch, has_arch),
+	PFF(PROBE_SECTION_TOP, "kernel_release", "kernel_release", PK_OPT_STRING, kernel_release, has_kernel_release),
+	PFF(PROBE_SECTION_TOP, "cpu_model", "cpu_model", PK_OPT_STRING, cpu_model, has_cpu_model),
+	PFF(PROBE_SECTION_TOP, "cpu_implementer", "cpu_implementer", PK_OPT_STRING, cpu_implementer, has_cpu_implementer),
+	PFF(PROBE_SECTION_TOP, "cpu_part", "cpu_part", PK_OPT_STRING, cpu_part, has_cpu_part),
+	PFF(PROBE_SECTION_TOP, "midr", "midr", PK_OPT_STRING, midr, has_midr),
+	PF(PROBE_SECTION_TOP, "euid", "euid", PK_INT, euid),
+	PFF(PROBE_SECTION_TOP, "perf_event_paranoid", "perf_event_paranoid", PK_OPT_INT, perf_event_paranoid, has_perf_event_paranoid),
+
+	/* CPU inventory and topology. */
+	PF(PROBE_SECTION_CPU, "online_cpus", "online", PK_INT, online_cpus),
+	PF(PROBE_SECTION_CPU, "tracked_cpus", "tracked", PK_INT, tracked_cpus),
+	PFA(PROBE_SECTION_CPU, "selected_cpus", "selected", PK_CPU_LIST, selected_cpus, selected_cpu_count, sizeof(int), 0),
+	PF(PROBE_SECTION_CPU, "sockets", "sockets", PK_INT, sockets),
+	PF(PROBE_SECTION_CPU, "cores_per_socket", "cores_per_socket", PK_INT, cores_per_socket),
+	PF(PROBE_SECTION_CPU, "cpus_per_core", "cpus_per_core", PK_INT, cpus_per_core),
+	PF(PROBE_SECTION_CPU, "numa_nodes", "numa_nodes", PK_INT, numa_nodes),
+
+	/* Busy/Idle policy and cpuidle state names. */
+	PF(PROBE_SECTION_IDLE, "idle_backend", "backend", PK_STRING, idle_backend),
+	PF(PROBE_SECTION_BUSY_SOURCE, "busy_source_requested", "requested", PK_STRING, busy_source_requested),
+	PF(PROBE_SECTION_BUSY_SOURCE, "busy_source_effective", "effective", PK_STRING, busy_source_effective),
+	PF(PROBE_SECTION_NOHZ, "nohz_full_cpus", "nohz_full_cpus", PK_INT, nohz_full_cpus),
+	PF(PROBE_SECTION_IDLE, "idle_states", "states", PK_INT, idle_states),
+	PFA(PROBE_SECTION_IDLE, "idle_state_%d_name", "names", PK_STRING_ARRAY, idle_state_names, idle_state_name_count, PROBE_ITEM_SIZE(idle_state_names), 0),
+
+	/* Current-frequency probe information. */
+	PF(PROBE_SECTION_CPUFREQ, NULL, "available", PK_BOOL_JSON_ONLY, cpufreq_available),
+	PFF(PROBE_SECTION_CPUFREQ, "cpufreq_cpu", "cpu", PK_INT_AVAILABLE, cpufreq_cpu, cpufreq_available),
+	PFFC(PROBE_SECTION_CPUFREQ, "cpufreq_driver", "driver", PK_STRING_AVAILABLE, cpufreq_driver, cpufreq_available, has_cpufreq_driver),
+	PFF(PROBE_SECTION_CPUFREQ, "cpufreq_cpuinfo_cur_freq", "cpuinfo_cur_freq", PK_BOOL_AVAILABLE, cpuinfo_cur_freq_available, cpufreq_available),
+	PFF(PROBE_SECTION_CPUFREQ, "cpufreq_scaling_cur_freq", "scaling_cur_freq", PK_BOOL_AVAILABLE, scaling_cur_freq_available, cpufreq_available),
+	PFF(PROBE_SECTION_CPUFREQ, "freq_source", "source", PK_CPUFREQ_SOURCE, freq_source, cpufreq_available),
+
+	/* Uncore/devfreq frequency. */
+	PF(PROBE_SECTION_UNCORE, "uncore_freq_supported", "supported", PK_BOOL, uncore_freq_supported),
+	PFF(PROBE_SECTION_UNCORE, "uncore_freq_device", "device", PK_OPT_STRING_OMIT, uncore_freq_device, has_uncore_freq_device),
+	PFF(PROBE_SECTION_UNCORE, "uncore_freq_mhz", "mhz", PK_OPT_FLOAT_OMIT, uncore_freq_mhz, has_uncore_freq_mhz),
+	PF(PROBE_SECTION_UNCORE, "uncore_freq_candidates", "candidate_count", PK_INT, uncore_freq_candidate_count),
+	PFA(PROBE_SECTION_UNCORE, "uncore_freq_candidate_%d", "candidates", PK_STRING_ARRAY, uncore_freq_candidates, uncore_freq_candidate_count, PROBE_ITEM_SIZE(uncore_freq_candidates), PROBE_MAX_CANDIDATES),
+
+	/* Package power sensor. */
+	PF(PROBE_SECTION_PACKAGE_POWER, NULL, "available", PK_BOOL_JSON_ONLY, has_package_power_mw),
+	PFF(PROBE_SECTION_PACKAGE_POWER, "package_power_mw", "mw", PK_OPT_LLONG, package_power_mw, has_package_power_mw),
+	PFF(PROBE_SECTION_PACKAGE_POWER, "package_power_source", "source", PK_OPT_STRING_OMIT, package_power_source, has_package_power_source),
+	PF(PROBE_SECTION_PACKAGE_POWER, "package_power_candidates", "candidate_count", PK_INT, package_power_candidate_count),
+	{ .section = PROBE_SECTION_PACKAGE_POWER, .text_key = "package_power_note",
+	  .kind = PK_TEXT_NOTE,
+	  .count_offset = offsetof(struct probe_report, package_power_candidate_count),
+	  .text_value = "ambiguous; expected exactly one power_meter/power1_average source" },
+	PFA(PROBE_SECTION_PACKAGE_POWER, "package_power_candidate_%d", "candidates", PK_STRING_ARRAY, package_power_candidates, package_power_candidate_count, PROBE_ITEM_SIZE(package_power_candidates), PROBE_MAX_CANDIDATES),
+
+	/* Labeled temperature sensors. */
+	PF(PROBE_SECTION_TEMPERATURE, "temperature_policy", "policy", PK_STRING, temperature_policy),
+	PF(PROBE_SECTION_TEMPERATURE, "temp_sensors", "sensor_count", PK_INT, temp_sensor_count),
+	PF(PROBE_SECTION_TEMPERATURE, "per_core_power", "per_core_power", PK_BOOL, per_core_power),
+	PFA(PROBE_SECTION_TEMPERATURE, "temp_sensor", "sensors", PK_TEMP_SENSORS, temp_sensors, temp_sensor_count, PROBE_ITEM_SIZE(temp_sensors), PROBE_MAX_CANDIDATES),
+
+	/* Memory bandwidth source. */
+	PF(PROBE_SECTION_MEM_BW, "mem_bw_supported", "supported", PK_BOOL, mem_bw_supported),
+	PFF(PROBE_SECTION_MEM_BW, "mem_bw_source", "source", PK_OPT_STRING_OMIT, mem_bw_source, has_mem_bw_source),
+	PF(PROBE_SECTION_MEM_BW, "mem_bw_candidates", "candidate_count", PK_INT, mem_bw_candidate_count),
+	{ .section = PROBE_SECTION_MEM_BW, .text_key = "mem_bw_note",
+	  .kind = PK_TEXT_NOTE,
+	  .count_offset = offsetof(struct probe_report, mem_bw_candidate_count),
+	  .text_value = "ambiguous; expected exactly one mem_bytes_read source" },
+	PFA(PROBE_SECTION_MEM_BW, "mem_bw_candidate_%d", "candidates", PK_STRING_ARRAY, mem_bw_candidates, mem_bw_candidate_count, PROBE_ITEM_SIZE(mem_bw_candidates), PROBE_MAX_CANDIDATES),
+
+	/* PMU open-only probe. */
+	PF(PROBE_SECTION_PMU, NULL, "no_perf", PK_BOOL_JSON_ONLY, no_perf),
+	PF(PROBE_SECTION_PMU, "pmu_cycles", "cycles", PK_BOOL, pmu_cycles_available),
+	PF(PROBE_SECTION_PMU, "pmu_probe_cpu", "probe_cpu", PK_NULLABLE_INT, pmu_probe_cpu),
+	{ .section = PROBE_SECTION_PMU, .text_key = "pmu_cycles_errno",
+	  .json_key = "cycles_errno", .json_error_key = "cycles_error",
+	  .kind = PK_ERRNO_PAIR,
+	  .value_offset = offsetof(struct probe_report, pmu_cycles_errno) },
+	PFFA(PROBE_SECTION_PMU, "pmu_requested_events", "requested_events", PK_EVENTS_REQUESTED, pmu_requested_events, has_pmu_requested, pmu_requested_event_count, PROBE_ITEM_SIZE(pmu_requested_events), 0),
+	PFF(PROBE_SECTION_PMU, "pmu_requested_open", "requested_open", PK_BOOL_REQUESTED, pmu_requested_open, has_pmu_requested),
+	{ .section = PROBE_SECTION_PMU, .text_key = "pmu_requested_errno",
+	  .json_key = "requested_errno", .json_error_key = "requested_error",
+	  .kind = PK_ERRNO_REQUESTED,
+	  .value_offset = offsetof(struct probe_report, pmu_requested_errno),
+	  .flag_offset = offsetof(struct probe_report, has_pmu_requested) },
+	PF(PROBE_SECTION_PMU, "pmu_note", "note", PK_STRING, pmu_note),
+};
+
+struct probe_section_desc {
+	enum probe_section section;
+	const char *json_name; /* NULL: top-level scalar members */
+};
+
+static const struct probe_section_desc probe_sections[] = {
+#define PROBE_SECTION_ROW(name, json_name) \
+	{ PROBE_SECTION_##name, json_name },
+	PROBE_SECTION_LIST(PROBE_SECTION_ROW)
+#undef PROBE_SECTION_ROW
+};
+_Static_assert(ARRAY_SIZE(probe_sections) == PROBE_SECTION_COUNT,
+	       "probe_sections must cover every probe section");
+
+struct probe_temp_field {
+	const char *key;
+	enum probe_field_kind kind; /* PK_INT, PK_STRING, or PK_OPT_INT */
+	size_t value_offset;
+	size_t flag_offset;
+};
+
+static const struct probe_temp_field probe_temp_fields[] = {
+	{ "slot", PK_INT, offsetof(struct probe_temp_sensor, slot), 0 },
+	{ "label", PK_STRING, offsetof(struct probe_temp_sensor, label), 0 },
+	{ "source", PK_STRING, offsetof(struct probe_temp_sensor, source), 0 },
+	{ "path", PK_STRING, offsetof(struct probe_temp_sensor, path), 0 },
+	{ "value_mc", PK_OPT_INT, offsetof(struct probe_temp_sensor, value_mc),
+	  offsetof(struct probe_temp_sensor, has_value) },
+};
+
+enum probe_value_type {
+	PV_INT,
+	PV_LLONG,
+	PV_FLOAT,
+	PV_BOOL,
+	PV_STRING,
+};
+
+struct probe_value {
+	enum probe_value_type type;
+	int text_show;          /* emit a text line for this field */
+	int text_unavailable;   /* absent value renders as "unavailable" */
+	int present;            /* JSON non-null; text value available */
+	long long i;
+	double d;
+	const char *s;
+};
+
+static int probe_read_int(const void *base, size_t offset)
 {
-	return value ? "yes" : "no";
+	int value;
+
+	memcpy(&value, (const char *)base + offset, sizeof(value));
+	return value;
 }
 
-static void print_optional_text(const char *key, int present,
-				const char *value)
+static long long probe_read_llong(const void *base, size_t offset)
 {
-	printf("  %s: %s\n", key, present && value && *value ? value :
-	       "unavailable");
+	long long value;
+
+	memcpy(&value, (const char *)base + offset, sizeof(value));
+	return value;
 }
 
-static void print_cpu_list(const struct probe_report *report)
+static double probe_read_double(const void *base, size_t offset)
+{
+	double value;
+
+	memcpy(&value, (const char *)base + offset, sizeof(value));
+	return value;
+}
+
+static const char *probe_read_str(const void *base, size_t offset)
+{
+	return (const char *)base + offset;
+}
+
+static void probe_resolve_temp(const struct probe_temp_sensor *sensor,
+			       const struct probe_temp_field *field,
+			       struct probe_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	value->text_show = 1;
+	value->present = 1;
+	if (field->kind == PK_STRING) {
+		value->type = PV_STRING;
+		value->s = probe_read_str(sensor, field->value_offset);
+	} else {
+		value->type = PV_INT;
+		value->i = probe_read_int(sensor, field->value_offset);
+		if (field->kind == PK_OPT_INT) {
+			value->present = probe_read_int(sensor,
+							field->flag_offset);
+			value->text_unavailable = 1;
+		}
+	}
+}
+
+static int probe_array_limit(const struct probe_field *field, int count)
+{
+	if (count <= 0)
+		return 0;
+	if (field->max_items > 0 && count > field->max_items)
+		return field->max_items;
+	return count;
+}
+
+/*
+ * Resolve one scalar field's presence and formatting class once, so text and
+ * JSON cannot drift on optional/nullable/availability rules.
+ */
+static int probe_resolve_scalar(const struct probe_report *report,
+				const struct probe_field *field,
+				struct probe_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	value->text_show = 1;
+	value->present = 1;
+
+	switch (field->kind) {
+	case PK_INT:
+	case PK_BOOL:
+		value->type = field->kind == PK_INT ? PV_INT : PV_BOOL;
+		value->i = probe_read_int(report, field->value_offset);
+		return 1;
+	case PK_STRING:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		return 1;
+	case PK_STRING_JSON_NULL:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		value->present = *value->s != '\0';
+		return 1;
+	case PK_OPT_STRING:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset) &&
+				 *value->s;
+		value->text_unavailable = 1;
+		return 1;
+	case PK_OPT_STRING_OMIT:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		value->text_show = probe_read_int(report, field->flag_offset);
+		value->present = value->text_show && *value->s;
+		return 1;
+	case PK_OPT_LLONG:
+		value->type = PV_LLONG;
+		value->i = probe_read_llong(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset);
+		value->text_unavailable = 1;
+		return 1;
+	case PK_OPT_FLOAT_OMIT:
+		value->type = PV_FLOAT;
+		value->d = probe_read_double(report, field->value_offset);
+		value->text_show = probe_read_int(report, field->flag_offset);
+		value->present = value->text_show;
+		return 1;
+	case PK_NULLABLE_INT:
+		value->type = PV_INT;
+		value->i = probe_read_int(report, field->value_offset);
+		value->present = value->i >= 0;
+		value->text_unavailable = 1;
+		return 1;
+	case PK_OPT_INT:
+	case PK_INT_AVAILABLE:
+		value->type = PV_INT;
+		value->i = probe_read_int(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset);
+		value->text_unavailable = 1;
+		return 1;
+	case PK_BOOL_AVAILABLE:
+		value->type = PV_BOOL;
+		value->i = probe_read_int(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset);
+		value->text_unavailable = 1;
+		return 1;
+	case PK_STRING_AVAILABLE:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset) &&
+				 probe_read_int(report, field->count_offset) &&
+				 *value->s;
+		value->text_unavailable = 1;
+		return 1;
+	case PK_CPUFREQ_SOURCE:
+		value->type = PV_STRING;
+		value->s = probe_read_str(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset);
+		if (!*value->s)
+			value->s = "none";
+		return 1;
+	case PK_BOOL_REQUESTED:
+		value->type = PV_BOOL;
+		value->i = probe_read_int(report, field->value_offset);
+		value->present = probe_read_int(report, field->flag_offset) &&
+				 value->i >= 0;
+		value->text_unavailable = 1;
+		return 1;
+	case PK_BOOL_JSON_ONLY:
+		value->type = PV_BOOL;
+		value->i = probe_read_int(report, field->value_offset);
+		value->text_show = 0;
+		return 1;
+	case PK_CONST_INT:
+		value->type = PV_INT;
+		value->i = field->const_value;
+		return 1;
+	case PK_TEXT_NOTE:
+		value->type = PV_STRING;
+		value->s = field->text_value;
+		value->text_show = probe_read_int(report, field->count_offset) > 1;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static void probe_write_value(FILE *out, const struct probe_value *value,
+			      int json)
+{
+	if (!value->present) {
+		if (json)
+			fputs("null", out);
+		else if (value->text_unavailable)
+			fputs("unavailable", out);
+		else if (value->type == PV_STRING)
+			fputs(value->s, out);
+		return;
+	}
+
+	switch (value->type) {
+	case PV_INT:
+	case PV_LLONG:
+		fprintf(out, "%lld", value->i);
+		break;
+	case PV_FLOAT:
+		fprintf(out, "%.2f", value->d);
+		break;
+	case PV_BOOL:
+		if (json)
+			fputs(value->i ? "true" : "false", out);
+		else
+			fputs(value->i ? "yes" : "no", out);
+		break;
+	case PV_STRING:
+		if (json)
+			machine_write_json_string(out, value->s);
+		else
+			fputs(value->s, out);
+		break;
+	}
+}
+
+static void print_cpu_list(FILE *out, const struct probe_report *report,
+			   int count)
 {
 	int i = 0;
 
-	if (report->selected_cpu_count <= 0) {
-		printf("none");
+	if (count <= 0) {
+		fputs("none", out);
 		return;
 	}
-	while (i < report->selected_cpu_count) {
+	while (i < count) {
 		int start = report->selected_cpus[i];
 		int end = start;
 
-		while (i + 1 < report->selected_cpu_count &&
-		       report->selected_cpus[i + 1] == end + 1) {
+		while (i + 1 < count &&
+		       report->selected_cpus[i + 1] == end + 1)
 			end = report->selected_cpus[++i];
-		}
 		if (start == end)
-			printf("%d", start);
+			fprintf(out, "%d", start);
 		else
-			printf("%d-%d", start, end);
-		if (++i < report->selected_cpu_count)
-			putchar(',');
+			fprintf(out, "%d-%d", start, end);
+		if (++i < count)
+			fputc(',', out);
 	}
 }
 
-static void print_errno_text(const char *key, int error)
+/* Indexed text keys in probe_fields[] use a "%d" pattern. */
+static void probe_format_indexed_key(char *buf, size_t size,
+				     const char *pattern, int index)
 {
-	if (error)
-		printf("  %s: %d (%s)\n", key, error, strerror(error));
+	const char *mark = strchr(pattern, '%');
+
+	if (!mark) {
+		snprintf(buf, size, "%s", pattern);
+		return;
+	}
+	snprintf(buf, size, "%.*s%d%s", (int)(mark - pattern), pattern,
+		 index, mark + 2);
+}
+
+static void probe_text_errno(FILE *out, const struct probe_report *report,
+			     const struct probe_field *field)
+{
+	int error = probe_read_int(report, field->value_offset);
+	int has = field->kind == PK_ERRNO_PAIR ? 1 :
+		probe_read_int(report, field->flag_offset);
+
+	fprintf(out, "  %s: ", field->text_key);
+	if (has && error)
+		fprintf(out, "%d (%s)\n", error, strerror(error));
 	else
-		printf("  %s: none\n", key);
+		fputs("none\n", out);
+}
+
+static void probe_text_events(FILE *out, const struct probe_report *report,
+			      const struct probe_field *field)
+{
+	int count = probe_read_int(report, field->count_offset);
+
+	fprintf(out, "  %s: ", field->text_key);
+	if (!probe_read_int(report, field->flag_offset)) {
+		fputs("none\n", out);
+		return;
+	}
+	for (int i = 0; i < count; i++) {
+		if (i)
+			fputc(',', out);
+		fputs(probe_read_str(report, field->value_offset +
+				     (size_t)i * field->item_size), out);
+	}
+	fputc('\n', out);
+}
+
+static void probe_text_temp_sensors(FILE *out,
+				    const struct probe_report *report,
+				    const struct probe_field *field)
+{
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
+
+	for (int i = 0; i < count; i++) {
+		const struct probe_temp_sensor *sensor =
+			&report->temp_sensors[i];
+
+		for (int j = 0; j < ARRAY_SIZE(probe_temp_fields); j++) {
+			const struct probe_temp_field *temp =
+				&probe_temp_fields[j];
+			struct probe_value value;
+
+			fprintf(out, "  temp_sensor_%d_%s: ", i, temp->key);
+			probe_resolve_temp(sensor, temp, &value);
+			probe_write_value(out, &value, 0);
+			fputc('\n', out);
+		}
+	}
+}
+
+static void probe_text_field(FILE *out, const struct probe_report *report,
+			     const struct probe_field *field)
+{
+	struct probe_value value;
+
+	if (!field->text_key)
+		return;
+
+	switch (field->kind) {
+	case PK_ERRNO_PAIR:
+	case PK_ERRNO_REQUESTED:
+		probe_text_errno(out, report, field);
+		return;
+	case PK_EVENTS_REQUESTED:
+		probe_text_events(out, report, field);
+		return;
+	case PK_STRING_ARRAY: {
+		int count = probe_array_limit(field,
+					      probe_read_int(report,
+							     field->count_offset));
+
+		for (int i = 0; i < count; i++) {
+			char key[64];
+
+			probe_format_indexed_key(key, sizeof(key),
+						 field->text_key, i);
+			fprintf(out, "  %s: %s\n", key,
+				probe_read_str(report, field->value_offset +
+					       (size_t)i * field->item_size));
+		}
+		return;
+	}
+	case PK_CPU_LIST:
+		fprintf(out, "  %s: ", field->text_key);
+		print_cpu_list(out, report,
+			       probe_read_int(report, field->count_offset));
+		fputc('\n', out);
+		return;
+	case PK_TEMP_SENSORS:
+		probe_text_temp_sensors(out, report, field);
+		return;
+	default:
+		break;
+	}
+
+	if (!probe_resolve_scalar(report, field, &value) || !value.text_show)
+		return;
+	fprintf(out, "  %s: ", field->text_key);
+	probe_write_value(out, &value, 0);
+	fputc('\n', out);
 }
 
 void probe_report_print_text(const struct probe_report *report)
 {
-	printf("armstat probe\n");
-	printf("  probe_schema_version: %d\n", PROBE_SCHEMA_VERSION);
-	printf("  armstat_version: %s\n", report->armstat_version);
-	print_optional_text("hostname", report->has_hostname,
-			    report->hostname);
-	print_optional_text("arch", report->has_arch, report->arch);
-	print_optional_text("kernel_release", report->has_kernel_release,
-			    report->kernel_release);
-	print_optional_text("cpu_model", report->has_cpu_model,
-			    report->cpu_model);
-	print_optional_text("cpu_implementer", report->has_cpu_implementer,
-			    report->cpu_implementer);
-	print_optional_text("cpu_part", report->has_cpu_part,
-			    report->cpu_part);
-	print_optional_text("midr", report->has_midr, report->midr);
-	printf("  euid: %d\n", report->euid);
-	if (report->has_perf_event_paranoid)
-		printf("  perf_event_paranoid: %d\n",
-		       report->perf_event_paranoid);
-	else
-		printf("  perf_event_paranoid: unavailable\n");
-
-	printf("  online_cpus: %d\n", report->online_cpus);
-	printf("  tracked_cpus: %d\n", report->tracked_cpus);
-	printf("  selected_cpus: ");
-	print_cpu_list(report);
-	putchar('\n');
-	printf("  sockets: %d\n", report->sockets);
-	printf("  cores_per_socket: %d\n", report->cores_per_socket);
-	printf("  cpus_per_core: %d\n", report->cpus_per_core);
-	printf("  numa_nodes: %d\n", report->numa_nodes);
-	printf("  idle_backend: %s\n", report->idle_backend);
-	printf("  busy_source_requested: %s\n", report->busy_source_requested);
-	printf("  busy_source_effective: %s\n", report->busy_source_effective);
-	printf("  nohz_full_cpus: %d\n", report->nohz_full_cpus);
-	printf("  idle_states: %d\n", report->idle_states);
-	for (int state = 0; state < report->idle_state_name_count; state++)
-		printf("  idle_state_%d_name: %s\n", state,
-		       report->idle_state_names[state]);
-
-	if (report->cpufreq_available) {
-		printf("  cpufreq_cpu: %d\n", report->cpufreq_cpu);
-		print_optional_text("cpufreq_driver",
-				    report->has_cpufreq_driver,
-				    report->cpufreq_driver);
-		printf("  cpufreq_cpuinfo_cur_freq: %s\n",
-		       yes_no(report->cpuinfo_cur_freq_available));
-		printf("  cpufreq_scaling_cur_freq: %s\n",
-		       yes_no(report->scaling_cur_freq_available));
-	} else {
-		printf("  cpufreq_cpu: unavailable\n");
-		printf("  cpufreq_driver: unavailable\n");
-		printf("  cpufreq_cpuinfo_cur_freq: unavailable\n");
-		printf("  cpufreq_scaling_cur_freq: unavailable\n");
-	}
-	printf("  freq_source: %s\n",
-	       report->freq_source[0] ? report->freq_source : "none");
-
-	printf("  uncore_freq_supported: %s\n",
-	       yes_no(report->uncore_freq_supported));
-	if (report->has_uncore_freq_device)
-		printf("  uncore_freq_device: %s\n",
-		       report->uncore_freq_device);
-	if (report->has_uncore_freq_mhz)
-		printf("  uncore_freq_mhz: %.2f\n", report->uncore_freq_mhz);
-	printf("  uncore_freq_candidates: %d\n",
-	       report->uncore_freq_candidate_count);
-	for (int i = 0; i < report->uncore_freq_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++)
-		printf("  uncore_freq_candidate_%d: %s\n", i,
-		       report->uncore_freq_candidates[i]);
-
-	if (report->has_package_power_mw)
-		printf("  package_power_mw: %lld\n", report->package_power_mw);
-	else
-		printf("  package_power_mw: unavailable\n");
-	if (report->has_package_power_source)
-		printf("  package_power_source: %s\n",
-		       report->package_power_source);
-	printf("  package_power_candidates: %d\n",
-	       report->package_power_candidate_count);
-	if (report->package_power_candidate_count > 1)
-		printf("  package_power_note: ambiguous; expected exactly one "
-		       "power_meter/power1_average source\n");
-	for (int i = 0; i < report->package_power_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++)
-		printf("  package_power_candidate_%d: %s\n", i,
-		       report->package_power_candidates[i]);
-
-	printf("  temperature_policy: %s\n", report->temperature_policy);
-	printf("  temp_sensors: %d\n", report->temp_sensor_count);
-	printf("  per_core_power: %s\n", yes_no(report->per_core_power));
-	for (int i = 0; i < report->temp_sensor_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
-		const struct probe_temp_sensor *sensor =
-			&report->temp_sensors[i];
-
-		printf("  temp_sensor_%d_slot: %d\n", i, sensor->slot);
-		printf("  temp_sensor_%d_label: %s\n", i, sensor->label);
-		printf("  temp_sensor_%d_source: %s\n", i, sensor->source);
-		printf("  temp_sensor_%d_path: %s\n", i, sensor->path);
-		if (sensor->has_value)
-			printf("  temp_sensor_%d_value_mc: %d\n", i,
-			       sensor->value_mc);
-		else
-			printf("  temp_sensor_%d_value_mc: unavailable\n", i);
-	}
-
-	printf("  mem_bw_supported: %s\n",
-	       yes_no(report->mem_bw_supported));
-	if (report->has_mem_bw_source)
-		printf("  mem_bw_source: %s\n", report->mem_bw_source);
-	printf("  mem_bw_candidates: %d\n", report->mem_bw_candidate_count);
-	if (report->mem_bw_candidate_count > 1)
-		printf("  mem_bw_note: ambiguous; expected exactly one "
-		       "mem_bytes_read source\n");
-	for (int i = 0; i < report->mem_bw_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++)
-		printf("  mem_bw_candidate_%d: %s\n", i,
-		       report->mem_bw_candidates[i]);
-
-	printf("  pmu_cycles: %s\n", yes_no(report->pmu_cycles_available));
-	if (report->pmu_probe_cpu >= 0)
-		printf("  pmu_probe_cpu: %d\n", report->pmu_probe_cpu);
-	else
-		printf("  pmu_probe_cpu: unavailable\n");
-	print_errno_text("pmu_cycles_errno", report->pmu_cycles_errno);
-	if (report->has_pmu_requested) {
-		printf("  pmu_requested_events: ");
-		for (int i = 0; i < report->pmu_requested_event_count; i++) {
-			if (i)
-				putchar(',');
-			printf("%s", report->pmu_requested_events[i]);
-		}
-		putchar('\n');
-		if (report->pmu_requested_open >= 0)
-			printf("  pmu_requested_open: %s\n",
-			       yes_no(report->pmu_requested_open));
-		else
-			printf("  pmu_requested_open: unavailable\n");
-		print_errno_text("pmu_requested_errno",
-				 report->pmu_requested_errno);
-	} else {
-		printf("  pmu_requested_events: none\n");
-		printf("  pmu_requested_open: unavailable\n");
-		printf("  pmu_requested_errno: none\n");
-	}
-	printf("  pmu_note: %s\n", report->pmu_note);
+	fputs("armstat probe\n", stdout);
+	for (int i = 0; i < ARRAY_SIZE(probe_fields); i++)
+		probe_text_field(stdout, report, &probe_fields[i]);
 }
 
-static void print_json_optional_string(FILE *out, int present,
-				       const char *value)
-{
-	if (!present || !value || !*value)
-		fputs("null", out);
-	else
-		machine_write_json_string(out, value);
-}
-
-static void print_json_top_prefix(FILE *out, const char *key, int *first)
+static void probe_json_prefix(FILE *out, const char *indent,
+			      const char *key, int *first)
 {
 	if (!*first)
 		fputs(",\n", out);
+	fprintf(out, "%s\"%s\": ", indent, key);
 	*first = 0;
-	fprintf(out, "  \"%s\": ", key);
 }
 
-static void print_json_top_string(FILE *out, const char *key, int *first,
-				  int present, const char *value)
+static void probe_json_temp_sensors(FILE *out,
+				    const struct probe_report *report,
+				    const struct probe_field *field)
 {
-	print_json_top_prefix(out, key, first);
-	print_json_optional_string(out, present, value);
-}
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
 
-static void print_json_cpu(FILE *out, const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fprintf(out, "    \"online\": %d,\n", report->online_cpus);
-	fprintf(out, "    \"tracked\": %d,\n", report->tracked_cpus);
-	fputs("    \"selected\": [", out);
-	for (int i = 0; i < report->selected_cpu_count; i++) {
-		if (i)
-			fputs(", ", out);
-		fprintf(out, "%d", report->selected_cpus[i]);
-	}
-	fputs("],\n", out);
-	fprintf(out, "    \"sockets\": %d,\n", report->sockets);
-	fprintf(out, "    \"cores_per_socket\": %d,\n",
-		report->cores_per_socket);
-	fprintf(out, "    \"cpus_per_core\": %d,\n", report->cpus_per_core);
-	fprintf(out, "    \"numa_nodes\": %d\n", report->numa_nodes);
-	fputs("  }", out);
-}
-
-static void print_json_idle(FILE *out, const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fputs("    \"backend\": ", out);
-	machine_write_json_string(out, report->idle_backend);
-	fprintf(out, ",\n    \"states\": %d,\n", report->idle_states);
-	fputs("    \"names\": [", out);
-	for (int i = 0; i < report->idle_state_name_count; i++) {
-		if (i)
-			fputs(", ", out);
-		machine_write_json_string(out, report->idle_state_names[i]);
-	}
-	fputs("]\n  }", out);
-}
-
-static void print_json_busy_source(FILE *out,
-				   const struct probe_report *report)
-{
-	fputs("{\n    \"requested\": ", out);
-	machine_write_json_string(out, report->busy_source_requested);
-	fputs(",\n    \"effective\": ", out);
-	machine_write_json_string(out, report->busy_source_effective);
-	fputs("\n  }", out);
-}
-
-static void print_json_cpufreq(FILE *out, const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fprintf(out, "    \"available\": %s,\n",
-		report->cpufreq_available ? "true" : "false");
-	if (report->cpufreq_available) {
-		fprintf(out, "    \"cpu\": %d,\n", report->cpufreq_cpu);
-		fputs("    \"driver\": ", out);
-		print_json_optional_string(out, report->has_cpufreq_driver,
-					   report->cpufreq_driver);
-		fprintf(out, ",\n    \"cpuinfo_cur_freq\": %s,\n",
-			report->cpuinfo_cur_freq_available ? "true" : "false");
-		fprintf(out, "    \"scaling_cur_freq\": %s,\n",
-			report->scaling_cur_freq_available ? "true" : "false");
-		fputs("    \"source\": ", out);
-		machine_write_json_string(out, report->freq_source[0] ?
-				  report->freq_source : "none");
-		fputc('\n', out);
-	} else {
-		fputs("    \"cpu\": null,\n", out);
-		fputs("    \"driver\": null,\n", out);
-		fputs("    \"cpuinfo_cur_freq\": null,\n", out);
-		fputs("    \"scaling_cur_freq\": null,\n", out);
-		fputs("    \"source\": null\n", out);
-	}
-	fputs("  }", out);
-}
-
-static void print_json_uncore(FILE *out, const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fprintf(out, "    \"supported\": %s,\n",
-		report->uncore_freq_supported ? "true" : "false");
-	fputs("    \"device\": ", out);
-	print_json_optional_string(out, report->has_uncore_freq_device,
-				   report->uncore_freq_device);
-	fputs(",\n    \"mhz\": ", out);
-	if (report->has_uncore_freq_mhz)
-		fprintf(out, "%.2f", report->uncore_freq_mhz);
-	else
-		fputs("null", out);
-	fprintf(out, ",\n    \"candidate_count\": %d,\n",
-		report->uncore_freq_candidate_count);
-	fputs("    \"candidates\": [", out);
-	for (int i = 0; i < report->uncore_freq_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
-		if (i)
-			fputs(", ", out);
-		machine_write_json_string(out, report->uncore_freq_candidates[i]);
-	}
-	fputs("]\n  }", out);
-}
-
-static void print_json_package_power(FILE *out,
-				     const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fprintf(out, "    \"available\": %s,\n",
-		report->has_package_power_mw ? "true" : "false");
-	if (report->has_package_power_mw)
-		fprintf(out, "    \"mw\": %lld,\n", report->package_power_mw);
-	else
-		fputs("    \"mw\": null,\n", out);
-	fputs("    \"source\": ", out);
-	print_json_optional_string(out, report->has_package_power_source,
-				   report->package_power_source);
-	fprintf(out, ",\n    \"candidate_count\": %d,\n",
-		report->package_power_candidate_count);
-	fputs("    \"candidates\": [", out);
-	for (int i = 0; i < report->package_power_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
-		if (i)
-			fputs(", ", out);
-		machine_write_json_string(out,
-					  report->package_power_candidates[i]);
-	}
-	fputs("]\n  }", out);
-}
-
-static void print_json_temperature(FILE *out,
-				   const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fputs("    \"policy\": ", out);
-	machine_write_json_string(out, report->temperature_policy);
-	fprintf(out, ",\n    \"sensor_count\": %d,\n",
-		report->temp_sensor_count);
-	fprintf(out, "    \"per_core_power\": %s,\n",
-		report->per_core_power ? "true" : "false");
-	fputs("    \"sensors\": [", out);
-	for (int i = 0; i < report->temp_sensor_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
+	fputc('[', out);
+	for (int i = 0; i < count; i++) {
 		const struct probe_temp_sensor *sensor =
 			&report->temp_sensors[i];
 
 		if (i)
 			fputs(", ", out);
-		fputs("{\"slot\": ", out);
-		fprintf(out, "%d, \"label\": ", sensor->slot);
-		machine_write_json_string(out, sensor->label);
-		fputs(", \"source\": ", out);
-		machine_write_json_string(out, sensor->source);
-		fputs(", \"path\": ", out);
-		machine_write_json_string(out, sensor->path);
-		fputs(", \"value_mc\": ", out);
-		if (sensor->has_value)
-			fprintf(out, "%d", sensor->value_mc);
-		else
-			fputs("null", out);
+		fputc('{', out);
+		for (int j = 0; j < ARRAY_SIZE(probe_temp_fields); j++) {
+			const struct probe_temp_field *temp =
+				&probe_temp_fields[j];
+			struct probe_value value;
+
+			if (j)
+				fputs(", ", out);
+			fprintf(out, "\"%s\": ", temp->key);
+			probe_resolve_temp(sensor, temp, &value);
+			probe_write_value(out, &value, 1);
+		}
 		fputc('}', out);
 	}
-	fputs("]\n  }", out);
+	fputc(']', out);
 }
 
-static void print_json_mem_bw(FILE *out, const struct probe_report *report)
+static void probe_json_errno_pair(FILE *out,
+				  const struct probe_report *report,
+				  const struct probe_field *field,
+				  const char *indent, int *first)
 {
-	fputs("{\n", out);
-	fprintf(out, "    \"supported\": %s,\n",
-		report->mem_bw_supported ? "true" : "false");
-	fputs("    \"source\": ", out);
-	print_json_optional_string(out, report->has_mem_bw_source,
-				   report->mem_bw_source);
-	fprintf(out, ",\n    \"candidate_count\": %d,\n",
-		report->mem_bw_candidate_count);
-	fputs("    \"candidates\": [", out);
-	for (int i = 0; i < report->mem_bw_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
-		if (i)
-			fputs(", ", out);
-		machine_write_json_string(out, report->mem_bw_candidates[i]);
-	}
-	fputs("]\n  }", out);
-}
+	int error = probe_read_int(report, field->value_offset);
+	int has = field->kind == PK_ERRNO_PAIR ? 1 :
+		probe_read_int(report, field->flag_offset);
+	int show = has && error != 0;
 
-static void print_json_pmu(FILE *out, const struct probe_report *report)
-{
-	fputs("{\n", out);
-	fprintf(out, "    \"no_perf\": %s,\n",
-		report->no_perf ? "true" : "false");
-	fprintf(out, "    \"cycles\": %s,\n",
-		report->pmu_cycles_available ? "true" : "false");
-	if (report->pmu_probe_cpu >= 0)
-		fprintf(out, "    \"probe_cpu\": %d,\n", report->pmu_probe_cpu);
+	probe_json_prefix(out, indent, field->json_key, first);
+	if (show)
+		fprintf(out, "%d", error);
 	else
-		fputs("    \"probe_cpu\": null,\n", out);
-	if (report->pmu_cycles_errno) {
-		fprintf(out, "    \"cycles_errno\": %d,\n",
-			report->pmu_cycles_errno);
-		fputs("    \"cycles_error\": ", out);
-		machine_write_json_string(out,
-					  strerror(report->pmu_cycles_errno));
-		fputs(",\n", out);
-	} else {
-		fputs("    \"cycles_errno\": null,\n", out);
-		fputs("    \"cycles_error\": null,\n", out);
-	}
-	if (report->has_pmu_requested) {
-		fputs("    \"requested_events\": [", out);
-		for (int i = 0; i < report->pmu_requested_event_count; i++) {
+		fputs("null", out);
+	probe_json_prefix(out, indent, field->json_error_key, first);
+	if (show)
+		machine_write_json_string(out, strerror(error));
+	else
+		fputs("null", out);
+}
+
+static void probe_json_field(FILE *out, const struct probe_report *report,
+			     const struct probe_field *field,
+			     const char *indent, int *first)
+{
+	struct probe_value value;
+
+	if (!field->json_key)
+		return;
+
+	switch (field->kind) {
+	case PK_ERRNO_PAIR:
+	case PK_ERRNO_REQUESTED:
+		probe_json_errno_pair(out, report, field, indent, first);
+		return;
+	case PK_EVENTS_REQUESTED: {
+		int count = probe_read_int(report, field->count_offset);
+
+		probe_json_prefix(out, indent, field->json_key, first);
+		if (!probe_read_int(report, field->flag_offset)) {
+			fputs("null", out);
+			return;
+		}
+		fputc('[', out);
+		for (int i = 0; i < count; i++) {
 			if (i)
 				fputs(", ", out);
 			machine_write_json_string(out,
-						  report->pmu_requested_events[i]);
+				probe_read_str(report, field->value_offset +
+					       (size_t)i * field->item_size));
 		}
-		fputs("],\n", out);
-		if (report->pmu_requested_open >= 0)
-			fprintf(out, "    \"requested_open\": %s,\n",
-				report->pmu_requested_open ? "true" : "false");
-		else
-			fputs("    \"requested_open\": null,\n", out);
-		if (report->pmu_requested_errno) {
-			fprintf(out, "    \"requested_errno\": %d,\n",
-				report->pmu_requested_errno);
-			fputs("    \"requested_error\": ", out);
-			machine_write_json_string(out,
-					  strerror(report->pmu_requested_errno));
-			fputs(",\n", out);
-		} else {
-			fputs("    \"requested_errno\": null,\n", out);
-			fputs("    \"requested_error\": null,\n", out);
-		}
-	} else {
-		fputs("    \"requested_events\": null,\n", out);
-		fputs("    \"requested_open\": null,\n", out);
-		fputs("    \"requested_errno\": null,\n", out);
-		fputs("    \"requested_error\": null,\n", out);
+		fputc(']', out);
+		return;
 	}
-	fputs("    \"note\": ", out);
-	machine_write_json_string(out, report->pmu_note);
-	fputc('\n', out);
-	fputs("  }", out);
+	case PK_STRING_ARRAY: {
+		int count = probe_array_limit(field,
+					      probe_read_int(report,
+							     field->count_offset));
+
+		probe_json_prefix(out, indent, field->json_key, first);
+		fputc('[', out);
+		for (int i = 0; i < count; i++) {
+			if (i)
+				fputs(", ", out);
+			machine_write_json_string(out,
+				probe_read_str(report, field->value_offset +
+					       (size_t)i * field->item_size));
+		}
+		fputc(']', out);
+		return;
+	}
+	case PK_CPU_LIST: {
+		int count = probe_read_int(report, field->count_offset);
+
+		probe_json_prefix(out, indent, field->json_key, first);
+		fputc('[', out);
+		for (int i = 0; i < count; i++) {
+			if (i)
+				fputs(", ", out);
+			fprintf(out, "%d", report->selected_cpus[i]);
+		}
+		fputc(']', out);
+		return;
+	}
+	case PK_TEMP_SENSORS:
+		probe_json_prefix(out, indent, field->json_key, first);
+		probe_json_temp_sensors(out, report, field);
+		return;
+	default:
+		break;
+	}
+
+	if (!probe_resolve_scalar(report, field, &value))
+		return;
+	probe_json_prefix(out, indent, field->json_key, first);
+	probe_write_value(out, &value, 1);
+}
+
+static void probe_json_section(FILE *out, const struct probe_report *report,
+			       const struct probe_section_desc *section,
+			       int *first_top)
+{
+	int first_member = 1;
+
+	if (section->json_name) {
+		if (!*first_top)
+			fputs(",\n", out);
+		fprintf(out, "  \"%s\": {\n", section->json_name);
+		*first_top = 0;
+		for (int i = 0; i < ARRAY_SIZE(probe_fields); i++) {
+			const struct probe_field *field = &probe_fields[i];
+
+			if (field->section != section->section ||
+			    !field->json_key)
+				continue;
+			probe_json_field(out, report, field, "    ",
+					 &first_member);
+		}
+		fputs("\n  }", out);
+		return;
+	}
+
+	for (int i = 0; i < ARRAY_SIZE(probe_fields); i++) {
+		const struct probe_field *field = &probe_fields[i];
+
+		if (field->section != section->section || !field->json_key)
+			continue;
+		probe_json_field(out, report, field, "  ", first_top);
+	}
 }
 
 void probe_report_print_json(const struct probe_report *report)
 {
-	FILE *out = stdout;
-	int first = 1;
+	int first_top = 1;
 
-	fputs("{\n", out);
-	print_json_top_prefix(out, "probe_schema_version", &first);
-	fprintf(out, "%d", PROBE_SCHEMA_VERSION);
-	print_json_top_string(out, "armstat_version", &first, 1,
-			      report->armstat_version);
-	print_json_top_string(out, "hostname", &first, report->has_hostname,
-			      report->hostname);
-	print_json_top_string(out, "arch", &first, report->has_arch,
-			      report->arch);
-	print_json_top_string(out, "kernel_release", &first,
-			      report->has_kernel_release,
-			      report->kernel_release);
-	print_json_top_string(out, "cpu_model", &first, report->has_cpu_model,
-			      report->cpu_model);
-	print_json_top_string(out, "cpu_implementer", &first,
-			      report->has_cpu_implementer,
-			      report->cpu_implementer);
-	print_json_top_string(out, "cpu_part", &first, report->has_cpu_part,
-			      report->cpu_part);
-	print_json_top_string(out, "midr", &first, report->has_midr,
-			      report->midr);
-	print_json_top_prefix(out, "euid", &first);
-	fprintf(out, "%d", report->euid);
-	print_json_top_prefix(out, "perf_event_paranoid", &first);
-	if (report->has_perf_event_paranoid)
-		fprintf(out, "%d", report->perf_event_paranoid);
-	else
-		fputs("null", out);
-	print_json_top_prefix(out, "cpu", &first);
-	print_json_cpu(out, report);
-	print_json_top_prefix(out, "idle", &first);
-	print_json_idle(out, report);
-	print_json_top_prefix(out, "busy_source", &first);
-	print_json_busy_source(out, report);
-	print_json_top_prefix(out, "nohz_full_cpus", &first);
-	fprintf(out, "%d", report->nohz_full_cpus);
-	print_json_top_prefix(out, "cpufreq", &first);
-	print_json_cpufreq(out, report);
-	print_json_top_prefix(out, "uncore_frequency", &first);
-	print_json_uncore(out, report);
-	print_json_top_prefix(out, "package_power", &first);
-	print_json_package_power(out, report);
-	print_json_top_prefix(out, "temperature", &first);
-	print_json_temperature(out, report);
-	print_json_top_prefix(out, "memory_bandwidth", &first);
-	print_json_mem_bw(out, report);
-	print_json_top_prefix(out, "pmu", &first);
-	print_json_pmu(out, report);
-	fputs("\n}\n", out);
+	fputs("{\n", stdout);
+	for (int i = 0; i < ARRAY_SIZE(probe_sections); i++)
+		probe_json_section(stdout, report, &probe_sections[i],
+				   &first_top);
+	fputs("\n}\n", stdout);
 }

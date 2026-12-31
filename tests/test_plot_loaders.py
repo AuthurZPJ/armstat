@@ -40,7 +40,7 @@ def load_module(name: str, path: Path):
 plot_sum = load_module("plot_sum", SCRIPTS / "plot_sum.py")
 plot_cpu = load_module("plot_cpu", SCRIPTS / "plot_cpu.py")
 armstat_loader = sys.modules["armstat_loader"]
-plot_utils = sys.modules["plot_utils"]
+plot_utils = load_module("plot_utils", SCRIPTS / "plot_utils.py")
 
 
 class PlotLoaderTests(unittest.TestCase):

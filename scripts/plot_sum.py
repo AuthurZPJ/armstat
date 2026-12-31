@@ -34,28 +34,34 @@ from armstat_loader import (  # noqa: E402
     resolve_common_field,
     resolve_field_name,
 )
-from plot_utils import (  # noqa: E402
+from plot_cli import (  # noqa: E402
     add_label_and_recovery_arguments,
     add_metric_output_arguments,
     add_preset_argument,
-    align_comparison_x_axes,
     comparison_label_component,
-    create_plot_axes,
+    require_plot_field,
+    resolve_input_labels,
+    resolve_output_path,
+    validate_common_plot_options,
+)
+from plot_core import (  # noqa: E402
     field_axis_label,
     field_list_label,
+    smooth_series,  # compatibility re-export
+    to_float,
+)
+from plot_render import (  # noqa: E402
+    create_plot_axes,
     finish_plot,
     load_plotting_modules,
     new_plot_axes,
     plot_series_line,
-    require_comparable_x_axes,
-    require_plot_field,
-    resolve_common_preset as resolve_common_preset_shared,
-    resolve_input_labels,
-    resolve_output_path,
     save_figure,
-    smooth_series,
-    to_float,
-    validate_common_plot_options,
+)
+from plot_validation import (  # noqa: E402
+    align_comparison_x_axes,
+    require_comparable_x_axes,
+    resolve_common_preset as resolve_common_preset_shared,
 )
 
 PRESET_NAMES = ("freq", "power", "temp", "power-temp", "idle-lpi", "sysstat")
@@ -350,113 +356,122 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> int:
-    args = parse_args()
-    input_paths = [Path(value) for value in args.inputs]
-    multiple_inputs = len(input_paths) > 1
-
+def _validate_mode_options(args, multiple_inputs):
     if args.list_fields and multiple_inputs:
         raise SystemExit(
             "--list-fields only supports a single input. "
             "Inspect each capture separately."
         )
 
-    labels = resolve_input_labels(input_paths, args.label)
 
-    fields = None
-    if not args.list_fields:
-        if args.preset:
-            fields = PRESET_FIELDS[args.preset]
-        elif args.y:
-            fields = [args.y, *([args.y2] if args.y2 else [])]
-    series_list = [
+def _load_fields(args):
+    if args.list_fields:
+        return None
+    if args.preset:
+        return PRESET_FIELDS[args.preset]
+    if args.y:
+        return [args.y, *([args.y2] if args.y2 else [])]
+    return None
+
+
+def _load_series(args, input_paths, fields):
+    return [
         load_summary_series(
-            path,
-            args.sample_range,
-            fields=fields,
-            start_time=args.start_time,
-            end_time=args.end_time,
+            path, args.sample_range, fields=fields,
+            start_time=args.start_time, end_time=args.end_time,
             recover_tail=args.recover_tail,
         )
         for path in input_paths
     ]
-    series = series_list[0]
 
-    if args.list_fields:
-        list_fields(series)
-        return 0
 
-    validate_common_plot_options(args)
+def _resolve_comparison_fields(args, input_paths, series_list):
+    require_comparable_x_axes(series_list, input_paths)
+    if args.preset:
+        left, right, title = resolve_common_preset(
+            series_list, input_paths, args.preset
+        )
+        return left, right, f"{title} (comparison)"
+    require_plot_field(args)
+    left = [resolve_common_field(args.y, series_list, input_paths)]
+    right = ([resolve_common_field(args.y2, series_list, input_paths)]
+             if args.y2 else [])
+    return left, right, None
 
+
+def _resolve_single_fields(args, series):
+    if args.preset:
+        return resolve_preset(series, args.preset)
+    require_plot_field(args)
+    left = [resolve_field_name(args.y, series.numeric_fields)]
+    right = ([resolve_field_name(args.y2, series.numeric_fields)]
+             if args.y2 else [])
+    return left, right, None
+
+
+def _resolve_output_path(args, multiple_inputs, input_paths, labels,
+                         left_fields, right_fields):
     if multiple_inputs:
-        require_comparable_x_axes(series_list, input_paths)
-        if args.preset:
-            left_fields, right_fields, default_title = resolve_common_preset(
-                series_list, input_paths, args.preset
-            )
-            default_title = f"{default_title} (comparison)"
-        else:
-            require_plot_field(args)
-            left_fields = [
-                resolve_common_field(args.y, series_list, input_paths)
-            ]
-            right_fields = (
-                [resolve_common_field(args.y2, series_list, input_paths)]
-                if args.y2 else []
-            )
-            default_title = None
-    else:
-        if args.preset:
-            left_fields, right_fields, default_title = resolve_preset(
-                series, args.preset
-            )
-        else:
-            require_plot_field(args)
-            left_fields = [resolve_field_name(args.y, series.numeric_fields)]
-            right_fields = (
-                [resolve_field_name(args.y2, series.numeric_fields)]
-                if args.y2 else []
-            )
-            default_title = None
-
-    if multiple_inputs:
-        output_path = resolve_output_path(
+        return resolve_output_path(
             args,
             lambda output_dir: build_comparison_output_path(
                 input_paths, labels, left_fields, right_fields,
                 args.preset, output_dir, args.format,
             ),
         )
-    else:
-        output_path = resolve_output_path(
-            args,
-            lambda output_dir: build_output_path(
-                input_paths[0], left_fields, right_fields,
-                args.preset, output_dir, args.format,
-            ),
-        )
+    return resolve_output_path(
+        args,
+        lambda output_dir: build_output_path(
+            input_paths[0], left_fields, right_fields,
+            args.preset, output_dir, args.format,
+        ),
+    )
 
+
+def _render_summary(args, multiple_inputs, series_list, labels, input_paths,
+                    left_fields, right_fields, default_title, output_path):
     if multiple_inputs:
         plot_summary_comparison(
-            series_list,
-            labels,
-            left_fields,
-            right_fields,
-            output_path,
-            args.title or default_title,
-            args.smooth,
-            sources=input_paths,
+            series_list, labels, left_fields, right_fields, output_path,
+            args.title or default_title, args.smooth, sources=input_paths,
         )
     else:
         plot_summary(
-            series,
-            left_fields,
-            right_fields,
-            output_path,
-            args.title or default_title,
-            args.smooth,
+            series_list[0], left_fields, right_fields, output_path,
+            args.title or default_title, args.smooth,
             input_label=labels[0] if args.label is not None else None,
         )
+
+
+def main() -> int:
+    args = parse_args()
+    input_paths = [Path(value) for value in args.inputs]
+    multiple_inputs = len(input_paths) > 1
+
+    _validate_mode_options(args, multiple_inputs)
+    labels = resolve_input_labels(input_paths, args.label)
+    fields = _load_fields(args)
+    series_list = _load_series(args, input_paths, fields)
+    if args.list_fields:
+        list_fields(series_list[0])
+        return 0
+    validate_common_plot_options(args)
+
+    if multiple_inputs:
+        left_fields, right_fields, default_title = _resolve_comparison_fields(
+            args, input_paths, series_list
+        )
+    else:
+        left_fields, right_fields, default_title = _resolve_single_fields(
+            args, series_list[0]
+        )
+    output_path = _resolve_output_path(
+        args, multiple_inputs, input_paths, labels, left_fields, right_fields
+    )
+    _render_summary(
+        args, multiple_inputs, series_list, labels, input_paths,
+        left_fields, right_fields, default_title, output_path,
+    )
     print(f"wrote {output_path}")
     return 0
 
