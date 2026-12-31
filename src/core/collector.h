@@ -46,7 +46,9 @@ static inline void copy_cstring(char *dst, size_t dst_size, const char *src)
 		dst[0] = '\0';
 		return;
 	}
-	length = strnlen(src, dst_size - 1);
+	length = strlen(src);
+	if (length >= dst_size)
+		length = dst_size - 1;
 	memcpy(dst, src, length);
 	dst[length] = '\0';
 }
