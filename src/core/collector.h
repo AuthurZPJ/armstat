@@ -25,6 +25,7 @@
 #include <sys/types.h>
 #include <time.h>
 #include <ctype.h>
+#include <string.h>
 #include "cpufreq.h"
 #include "cpuidle.h"
 
@@ -37,13 +38,17 @@
 /* Shared string utility used by cpufreq, sample_cache, and formatter layers. */
 static inline void copy_cstring(char *dst, size_t dst_size, const char *src)
 {
+	size_t length;
+
 	if (!dst || dst_size == 0)
 		return;
 	if (!src) {
 		dst[0] = '\0';
 		return;
 	}
-	snprintf(dst, dst_size, "%s", src);
+	length = strnlen(src, dst_size - 1);
+	memcpy(dst, src, length);
+	dst[length] = '\0';
 }
 
 /* Reject empty comma-separated tokens, including leading/trailing commas. */
