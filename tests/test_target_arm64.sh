@@ -421,8 +421,9 @@ assert raw.returncode == 0, raw.stderr
 assert raw.stdout.startswith("armstat raw snapshot\n"), raw.stdout
 for label in ("/proc/stat", "/proc/schedstat", "Idle+IOWait[jiffies]",
               "Runtime[ns]", "memory_read[bytes]", "package_power[mW]",
-              "temperature_policy:", "temp_cpu_mapping:"):
+              "temperature_policy:"):
     assert label in raw.stdout, (label, raw.stdout)
+assert "temp_cpu_mapping:" not in raw.stdout
 (root / "raw-dump.txt").write_text(raw.stdout, encoding="utf-8")
 assert "tracked_cpus: 1" in raw.stdout
 assert "--- interval" not in raw.stdout and "duration_us" not in raw.stdout
@@ -471,7 +472,10 @@ case $idle_states:$temp_sensors in
 esac
 test "$temperature_policy" = sensors
 grep -F 'temperature_policy:' "$tmp_dir/raw-dump.txt" >/dev/null
-grep -F 'temp_cpu_mapping:' "$tmp_dir/raw-dump.txt" >/dev/null
+if grep -F 'temp_cpu_mapping:' "$tmp_dir/raw-dump.txt" >/dev/null; then
+	echo "target-test raw dump unexpectedly reported CPU temperature mapping" >&2
+	exit 1
+fi
 if [ "$temp_sensors" -gt 0 ]; then
 	grep -F 'Slot Label' "$tmp_dir/raw-dump.txt" >/dev/null
 else
@@ -561,7 +565,7 @@ assert probe["busy_source"]["effective"] == "procstat"
 assert isinstance(probe["nohz_full_cpus"], int)
 temperature = probe["temperature"]
 assert temperature["policy"] == "sensors"
-assert temperature["cpu_temp_mapping"] is False
+assert "cpu_temp_mapping" not in temperature
 assert temperature["sensor_count"] == int(temp_sensors)
 temperature_sensors = temperature["sensors"]
 assert len(temperature_sensors) == int(temp_sensors)
@@ -652,7 +656,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 assert temperature["policy"] == "thermal-zone-index"
 sensors = temperature["sensors"]
 assert temperature["sensor_count"] == len(sensors)
-assert temperature["cpu_temp_mapping"] == (len(sensors) > 0)
+assert "cpu_temp_mapping" not in temperature
 slots = []
 for sensor in sensors:
     assert sensor["source"] == "thermal_zone"
@@ -726,7 +730,8 @@ assert data["list_schema_version"] == 1
 assert "cpu" in data["groups"] and "all" in data["groups"]
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
-assert fields["cpu_temp_c"]["groups"] == ["temp"]
+assert fields["temp_vdie0"]["groups"] == ["temp"]
+assert "cpu_temp_c" not in fields
 assert "cycles" in data["pmu_events"]
 PY
 
@@ -945,7 +950,7 @@ full, hidden = map(fields, sys.argv[1:])
 for key in ["probe_schema_version", "armstat_version", "hostname", "arch",
             "kernel_release", "euid", "perf_event_paranoid", "selected_cpus",
             "tracked_cpus", "idle_states", "temperature_policy",
-            "temp_cpu_mapping", "temp_sensors", "mem_bw_supported",
+            "temp_sensors", "mem_bw_supported",
             "uncore_freq_supported", "cpufreq_cpu", "freq_source"]:
     assert hidden[key] == full[key], (key, full.get(key), hidden.get(key))
 for state in range(min(int(full["idle_states"]), 16)):
@@ -1130,8 +1135,9 @@ assert probe["probe_schema_version"] == 2
 with open(sys.argv[3], encoding="utf-8") as stream:
     listing = json.load(stream)
 assert listing["list_schema_version"] == 1
-assert any(field["id"] == "cpu_temp_c" and field["groups"] == ["temp"]
+assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in listing["fields"])
+assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
 PY
 "$armstat_bin" --list --out "$tmp_dir/list-option-output.txt"
 grep -F 'Exact fields (stable ID' "$tmp_dir/list-option-output.txt" >/dev/null

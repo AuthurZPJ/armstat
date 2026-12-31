@@ -307,8 +307,6 @@ struct field_desc all_fields[] = {
 	CPU_DOUBLE_FIELD("cpu_ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
 			 &show_ipc, get_cpu_ipc),
 	/* Note: cpu_power_mw removed - power only shown at SUM level */
-	CPU_DOUBLE_FIELD("cpu_temp_c", "Temp", "temp", "degC", 2, FIELD_GROUP_TEMP,
-			 &show_temp, get_cpu_temp_c),
 };
 
 #define NUM_FIELDS (int)(sizeof(all_fields) / sizeof(all_fields[0]))
@@ -378,10 +376,6 @@ static int field_is_effectively_enabled(int field_index)
 	if (field->series == FIELD_SERIES_SUMMARY_TEMP &&
 	    (field->series_index < 0 || field->series_index >= 4 ||
 	     !(get_temp_slot_mask() & (1U << field->series_index))))
-		return 0;
-
-	if (field->id && strcmp(field->id, "cpu_temp_c") == 0 &&
-	    !get_temp_cpu_mapping_active())
 		return 0;
 
 	if (field_hide_mask & (1ULL << field_index))

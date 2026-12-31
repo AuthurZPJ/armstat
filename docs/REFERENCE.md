@@ -155,7 +155,7 @@ keys. Below, `Δ` means the difference between valid consecutive samples,
 | `LPI-N`, `LPI-N_usage` | CPU `cpuidle/stateN/time`, `usage` | `Δtime_us / T_us * 100`; `Δusage / T_s` |
 | `Power` | Unique `power_meter/power1_average` sensor | Mean of endpoint power samples in mW; summary scope |
 | `Energy` | Derived from power | `Power_mW * T_s / 1000` → interval J |
-| `temp_vdie0` ... `temp_vdie3`, CPU `Temp` | Temperature policy below | Slots 0–3; m°C / 1000 → °C; CPU `Temp` only in legacy mode |
+| `temp_vdie0` ... `temp_vdie3` | Temperature policy below | Summary slots 0–3; m°C / 1000 → °C |
 | `MemBW` | Unique `/sys/class/memory/mem*/mem_bytes_read` | `Δbytes / T_s / 1024²` → MiB/s |
 | `CtxSw`, `IRQs`, `SoftIRQs` | `/proc/stat` ctxt, intr, softirq | `Δ` → count/interval |
 | PMU, `IPC` | Per-CPU perf groups | Scaled interval counts; `instructions / cycles` |
@@ -276,15 +276,15 @@ the label is `<chip>/<sensor>`, where `<chip>` comes from the hwmon `name` file
 (fallback `hwmonN`) and `<sensor>` comes from `tempM_label` (fallback `tempM`).
 Up to 16 present sensors fill slots 0 through 15 in that order. Duplicate labels receive
 `#2`, `#3`, and so on. Negative temperatures are preserved. Default discovery
-does not assign sensors to CPUs, so `temp_cpu_mapping` is false and CPU-row
-`Temp` is hidden.
+does not assign sensors to CPUs; temperatures are reported only in summary
+sensor slots and CPU rows never carry a temperature column.
 
 `ARMSTAT_TEMP_POLICY=thermal-zone-index` is a legacy compatibility mode. It
 considers only `thermal_zoneN/temp` where `/sys/devices/system/node/nodeN`
 exists, assigns slot and `numa_node` N, and ignores hwmon sensors. Labels come
 from `type`, falling back to `TempN`. Slots remain sparse when NUMA nodes are
-sparse. `temp_cpu_mapping` is true when at least one sensor is discovered, and
-CPU `Temp` uses the selected CPU's NUMA node reading.
+sparse and each slot reports its NUMA index as `numa_node`. This policy does
+not assign temperatures to CPUs.
 
 `none` and `disabled` disable temperature discovery; `disabled` reports policy
 `none`. Unknown values fail startup with an error listing `sensors`, `auto`,
@@ -330,8 +330,9 @@ Min/Max/Governor/Boost, `idle` selects residency and Busy/Idle/IOWait, and
 `temp` selects summary temperature slots; stable IDs `temp_vdie0`–`temp_vdie3`
 (JSON aliases `temp0`–`temp3`) are the reliable selectors. Runtime text headers
 use the discovered sensor labels, while JSON/CSV keys stay `temp0`–`temp3`.
-`--list` is static metadata and reports the default `TempN` labels. Default
-`sensors` mode hides CPU `Temp`; legacy `thermal-zone-index` keeps it.
+`--list` is static metadata and reports the default `TempN` labels.
+Temperatures are summary-only; there is no per-CPU or per-core temperature
+field in the registry or exports.
 
 Groups match without case and take precedence over exact stable IDs, which
 take precedence over text/JSON aliases. Shared aliases select fields without
@@ -402,8 +403,8 @@ selection; `-c` still limits CPUs. It includes cumulative procstat/schedstat
 and cpuidle counters, CPU configuration, memory-read bytes, and current
 sensors with labelled units. Dump reads schedstat without a source override
 and includes up to 16 cpuidle states, beyond the regular eight LPI columns.
-Its sensor section prints `temperature_policy` and `temp_cpu_mapping`, then
-one `Slot`/`Label`/`Temperature[mC]`/`Source` row per slot from 0 through the
+Its sensor section prints `temperature_policy`, then one
+`Slot`/`Label`/`Temperature[mC]`/`Source` row per slot from 0 through the
 slot span minus one; `Source` is the sensor path, and absent or unreadable
 values print `-`. With no temperature sensors it prints `temperature[mC]: -`.
 It calculates no interval delta, rate, percentage,
@@ -576,21 +577,23 @@ Candidate discovery reports counts and paths or device names:
   JSON `memory_bandwidth` has `supported`, `source`, `candidate_count`, and
   `candidates`.
 
-Temperature discovery reports `temperature_policy`, `temp_cpu_mapping`
-(`yes`/`no`), `temp_sensors` (present sensor count), `per_core_power`
+Temperature discovery reports `temperature_policy`, `temp_sensors` (present
+sensor count), `per_core_power`
 (`yes`/`no`), and one group per present sensor in ascending slot order:
 `temp_sensor_<i>_slot`, `_label`, `_source`, `_path`, `_value_mc` (integer or
 `unavailable`), plus `_numa_node` only in legacy mode. `_label` is the
 discovered label before summary-header sanitization. Index `i` is the
 enumeration index; in legacy mode `_slot` may be sparse. JSON `temperature`
-has `policy`, `cpu_temp_mapping` (boolean), `sensor_count`, `per_core_power`
-(boolean), and `sensors`, an array of
+has `policy`, `sensor_count`, `per_core_power` (boolean), and `sensors`, an
+array of
 `{slot, label, source, path, value_mc, numa_node}`;
 `value_mc` and `numa_node` are null when unavailable or not applicable.
 `source` is `thermal_zone` or `hwmon`; `policy` is `sensors`,
 `thermal-zone-index`, or `none` (`auto` reports `sensors`, `disabled` reports
 `none`). `temp_sensors`/`sensor_count` count present sensors, not the slot
-span; default slots are dense, legacy slots follow NUMA IDs.
+span; default slots are dense, legacy slots follow NUMA IDs. Probe schema
+remains 2, but `temp_cpu_mapping`/`cpu_temp_mapping` were removed because
+temperature is never mapped to CPUs.
 
 Candidate arrays hold at most 16 entries; counts report the total discovered.
 The temperature sensor list also holds at most 16 entries. Text ambiguity
@@ -868,12 +871,12 @@ The target test also checks options, output failures, probe text schema 2,
 JSON probe structure (identity, topology, idle names, cpufreq, candidates, and
 PMU), temperature policy and sensor list (`temperature_policy: sensors`,
 `temp_sensors`; JSON `temperature.policy: sensors` and `temperature.sensors`
-with unique slots, `cpu_temp_mapping: false`, and null `numa_node` in default
-mode), raw dump temperature section (`Slot Label` table only when sensors
+with unique slots and null `numa_node` in default mode), raw dump temperature
+section (`Slot Label` table only when sensors
 exist), legacy `thermal-zone-index` probe policy/slot/numa_node consistency
 (target test pins the default `sensors` mode for its runtime checks),
-default `-a` CSV omits `cpu.temp`, requested-event probes for `-p`, `-I`, and
-`-s ipc`, no-perf JSON
+output and field metadata omit `cpu.temp`/`cpu_temp_c`, requested-event probes
+for `-p`, `-I`, and `-s ipc`, no-perf JSON
 probe (`-P`), list JSON
 (`list_schema_version: 1`, groups, fields, and PMU events), text list `groups=`
 rows, `-o -` for interval/list/probe without creating a `-` file, probe discovery

@@ -199,19 +199,6 @@ DEFINE_CPU_IDLE_STATE_USAGE_GETTER(7)
 
 /* --- Temperature getters --- */
 
-/*
- * Get per-CPU temperature. Only populated by the legacy thermal-zone-index
- * mapping; generic labeled sensors do not assign a temperature to each CPU.
- */
-double get_cpu_temp_c(const struct interval_record *rec, int row_idx)
-{
-	const struct cpu_row *row = get_cpu_row(rec, row_idx);
-
-	if (!row)
-		return 0;
-	return row->temp_c;
-}
-
 /* Temperature slot getters for SUM level (stable field IDs retained). */
 static double get_temp_by_slot(const struct interval_record *rec, int slot)
 {

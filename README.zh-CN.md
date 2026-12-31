@@ -43,7 +43,7 @@ sudo make install
 | 默认 | 一行 `SUM` |
 | `-a` | `SUM` 与每 CPU 动态指标，保留 CPU 拓扑 |
 | `-S` | 一行 `SUM` |
-| `-s cpu` | 每 CPU 频率、Busy/Idle/IOWait、LPI 驻留与可用 IPC；仅 legacy 映射包含 CPU `Temp` |
+| `-s cpu` | 每 CPU 频率、Busy/Idle/IOWait、LPI 驻留与可用 IPC |
 | `-s all` | 完整基础视图，包含插槽行、配置、LPI usage 与汇总温度槽位 |
 | 显式 `-s` | 所选列组或字段要求的层级 |
 
@@ -82,7 +82,7 @@ sudo make install
 | `LPI-N` | % | 状态 N 的 cpuidle 时间增量除以区间时长 |
 | `LPI-N_usage` | /s | 每 CPU 状态进入次数的区间增量/秒 |
 | `Power`、`Energy` | mW、J | package 传感器功耗与区间能量估算 |
-| `Temp0` ... `Temp3`、CPU `Temp` | °C | 槽位 0–3；仅 legacy 映射包含 CPU `Temp` |
+| `Temp0` ... `Temp3` | °C | 汇总传感器槽位 0–3 |
 | `MemBW` | MiB/s | 平台内存读取字节计数器的速率 |
 | `CtxSw`、`IRQs`、`SoftIRQs`、PMU | count/interval | 区间计数，不是每秒速率 |
 | `IPC` | instructions/cycle | 指令数除以周期数 |
@@ -93,8 +93,8 @@ sudo make install
 
 `Temp0`–`Temp3` 是汇总槽位 0–3（稳定 ID `temp_vdie0`–`temp_vdie3`）。运行时
 文本表头使用已发现传感器的 label（清理并截断到 31 字节，缺省回退 `TempN`），
-JSON/CSV key 仍为 `temp0`–`temp3`。默认 `sensors` 模式隐藏 CPU 行 `Temp`；
-legacy `thermal-zone-index` 恢复它。
+JSON/CSV key 仍为 `temp0`–`temp3`。温度只出现在汇总传感器槽位中，armstat
+不提供逐 CPU 或逐核温度。
 详见[传感器映射](docs/REFERENCE.zh-CN.md#传感器映射与缺失数据)。
 
 ### Busy/Idle 与 LPI
@@ -139,7 +139,7 @@ armstat -s all,membw                   # 额外请求内存读取带宽
 armstat -s pkg_freq_mhz                 # 仅插槽频率
 armstat -s power,temp                   # 功耗与温度
 armstat -s temp                         # 汇总温度槽位
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp  # Legacy CPU Temp 映射
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp  # Legacy NUMA 索引传感器槽位
 armstat -H temp                         # 隐藏温度
 armstat -H ipc                          # 不自动采集 IPC
 armstat -P                             # 禁用 perf PMU 采集
@@ -205,7 +205,7 @@ SIG_IGN 时转发，继承的 HUP 忽略状态（例如 `nohup` 下）会同时�
 
 `-D`/`--Dump` 不等待区间，立即输出一份诊断文本，包含累计计数器和当前传感器
 读数并标明单位，不计算增量或利用率。`-c` 限定 CPU，视图和字段选择不限制快照。
-其温度段打印 `temperature_policy` 与 `temp_cpu_mapping`，随后是
+其温度段打印 `temperature_policy`，随后是
 存在传感器时的 `Slot Label Temperature[mC] Source` 表，`Source` 为传感器路径。
 它不能与命令、
 显式 `-i`/`-n`、`--probe`、`-l`、非文本格式或显式 PMU/IPC 请求组合；`-q` 和
@@ -392,18 +392,17 @@ lm-sensors（完整传感器发现与配置）或 perf（任意事件跟踪与�
 `#3`。槽位 0–3 对应汇总 `temp_vdie0`–`temp_vdie3` / JSON `temp0`–`temp3`；
 文本表头使用传感器 label（空格、制表符和控制字符替换为 `_`，截断到 31 字节，
 缺省回退 `TempN`；清理截断后仍重名的表头再追加 `#2`、`#3`）。缺失槽位的汇总
-字段隐藏。通用传感器不分配给 CPU，因此
-CPU 行 `Temp` 隐藏。
+字段隐藏。CPU 行不输出温度列。
 `ARMSTAT_TEMP_POLICY=thermal-zone-index` 是 legacy 兼容模式：仅当
 `/sys/devices/system/node/nodeN` 存在时把 `thermal_zoneN/temp` 映射为槽位与
-NUMA 节点 N，保留稀疏槽位、忽略 hwmon，并在发现传感器时按 CPU 的 NUMA 节点
-恢复 CPU 行 `Temp`。`none` 与 `disabled` 关闭温度（`disabled` 报告策略 `none`）；
+NUMA 节点 N，保留稀疏槽位、忽略 hwmon，并把该槽位/NUMA 索引作为 `numa_node`
+元数据报告；不会把温度分配给 CPU。`none` 与 `disabled` 关闭温度（`disabled` 报告策略 `none`）；
 未知值导致启动失败，错误文案列出 `sensors`、`auto`、`thermal-zone-index`、
 `none` 与 `disabled`。负温度保留。
 此后端不提供逐核功耗或逐核温度。
 
 ```bash
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp
 ```
 
 编译表示范围不含 1023 以上的 CPU ID；工具会告警并采样可表示的在线 CPU。
@@ -419,7 +418,7 @@ armstat -d -i 1 -n 2
 
 `--probe` 报告平台身份、CPU 拓扑、候选来源（`package_power_candidates`、
 `mem_bw_candidates`、`uncore_freq_candidates`）、温度策略与传感器
-（`temperature_policy`、`temp_cpu_mapping`、`temp_sensors`，以及每个传感器的
+（`temperature_policy`、`temp_sensors`，以及每个传感器的
 `temp_sensor_<i>_slot`/`_label`/`_source`/`_path`/`_value_mc`，仅 legacy 模式
 额外含 `_numa_node`）、Busy/Idle 策略、cpufreq 可用性（`cpufreq_cpu`、
 `cpufreq_driver`、`cpufreq_cpuinfo_cur_freq`、`cpufreq_scaling_cur_freq` 与
@@ -428,9 +427,10 @@ armstat -d -i 1 -n 2
 `-f json` 输出 JSON 对象，顶层为身份/拓扑标量
 （含 `nohz_full_cpus`），并含 `cpu`、`idle`、`busy_source`、`cpufreq`、
 `uncore_frequency`、`package_power`、`temperature`、`memory_bandwidth` 和 `pmu`
-对象；`temperature` 含 `policy`、`cpu_temp_mapping`、`sensor_count`、
-`per_core_power` 和 `sensors`（`slot`、`label`、`source`、`path`、`value_mc`、
-`numa_node`）。`--list` 报告静态字段注册表；`-f json` 输出
+对象；`temperature` 含 `policy`、`sensor_count`、`per_core_power` 和
+`sensors`（`slot`、`label`、`source`、`path`、`value_mc`、`numa_node`）。
+probe schema 2 不再输出 `temp_cpu_mapping`/`cpu_temp_mapping`，因为不提供
+CPU 温度映射。`--list` 报告静态字段注册表；`-f json` 输出
 `list_schema_version: 1`，包含 groups、fields 和 PMU events。PMU 探测只在首个
 所选 CPU 上打开 `cycles` 及显式请求的事件组，不验证调度或每 CPU 可用性；这些
 仍需通过实际采集确认。探测
@@ -455,9 +455,9 @@ make analyze
 make target-test    # ARM64 Linux 运行检查
 ```
 
-目标机验收还检查 probe schema 2、JSON probe 结构、温度策略/传感器列表
-（含 `cpu_temp_mapping: false`）、requested events 探测、list JSON、raw dump
-温度表以及默认 `-a` CSV 不含 `cpu.temp`；还检查文本 `--list` 的 `groups=`
+目标机验收还检查 probe schema 2、JSON probe 结构、温度策略/传感器列表、
+requested events 探测、list JSON、raw dump 温度表，以及输出和字段元数据中
+不含 `cpu.temp`/`cpu_temp_c`；还检查文本 `--list` 的 `groups=`
 列组、区间/list/probe 的 `-o -` 输出且不创建名为 `-` 的文件、INT/TERM/HUP/QUIT
 优雅停止、JSON/NDJSON/CSV 有界采集的部分捕获诊断、继承 SIGHUP 忽略状态的
 保留，以及继承 INT/TERM/QUIT 忽略状态被覆盖后的停止行为。

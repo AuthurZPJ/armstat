@@ -68,7 +68,7 @@ Immediately print one raw proc/sysfs diagnostic snapshot and exit, without
 waiting for an interval. Counters are cumulative and sensors are current;
 no interval rates or percentages are calculated. Only text is supported.
 CPU filtering applies, but view and field selections do not restrict the dump.
-The temperature section prints temperature_policy and temp_cpu_mapping, then
+The temperature section prints temperature_policy, then
 Slot/Label/Temperature[mC]/Source rows; Source is the sensor path and
 unavailable readings print '-'. With no temperature sensors it prints
 temperature[mC]: -.
@@ -173,8 +173,8 @@ idle-usage automatically enable CPU rows.
 alone or combined with other selections. Default, \fB-S\fR, \fB-a\fR, and
 \fB-s all\fR do not enable it; use \fB-s all,membw\fR to include it.
 \fB-s cpu\fR alone supplies common per-CPU frequency, utilization, LPI
-residency, and available IPC without SUM; CPU Temp appears only in legacy
-thermal-zone-index mode. Combined selections use the requested fields and
+residency, and available IPC without SUM; CPU rows never include a temperature
+column. Combined selections use the requested fields and
 scopes. These defaults preserve explicit \fB-H\fR exclusions.
 Independent \fB-p\fR, \fB-I\fR, and \fB-J\fR requests retain required SUM
 output.
@@ -309,9 +309,9 @@ labels, JSON/CSV keys temp0 through temp3) are summary slots 0 through 3.
 Text labels replace spaces, tabs, and control characters with '_', truncate to
 31 bytes, fall back to TempN, and receive #2/#3 suffixes if they still collide.
 Slots without a sensor are hidden.
-Default sensors mode hides CPU \fBTemp\fR; legacy thermal-zone-index restores it
-from the CPU's NUMA node. Units are degrees Celsius; this backend does not
-provide per-core temperature or power. See ENVIRONMENT for policy discovery.
+Temperatures are reported only in summary sensor slots; CPU rows never carry a
+temperature column. Units are degrees Celsius; this backend does not provide
+per-core temperature or power. See ENVIRONMENT for policy discovery.
 .TP
 .B Other counters
 \fBMemBW\fR is memory-read counter delta per second in MiB/s.
@@ -414,19 +414,21 @@ mem_bw_candidates, mem_bw_candidate_N and mem_bw_note. JSON arrays are
 candidates (uncore_frequency, package_power, memory_bandwidth); candidate
 arrays hold at most 16 entries.
 .PP
-Temperature discovery reports temperature_policy, temp_cpu_mapping (yes/no),
-temp_sensors (present count), per_core_power (yes/no), and one group per
+Temperature discovery reports temperature_policy, temp_sensors (present count),
+per_core_power (yes/no), and one group per
 present sensor in ascending slot order: temp_sensor_<i>_slot, _label,
 _source, _path, _value_mc (integer or
 unavailable), plus _numa_node only in legacy mode. The label is the discovered
 label before summary-header sanitization. Index i is the enumeration
 index; slot may be sparse in legacy mode. JSON temperature has policy,
-cpu_temp_mapping (boolean), sensor_count, per_core_power (boolean), and
+sensor_count, per_core_power (boolean), and
 sensors (slot, label, source, path, value_mc or null, numa_node or null);
 source is thermal_zone or
 hwmon. policy is sensors, thermal-zone-index, or none (auto reports sensors,
 disabled reports none). The sensor list holds at most 16 entries;
-sensor_count counts present sensors, not the slot span.
+sensor_count counts present sensors, not the slot span. Probe schema remains 2;
+temp_cpu_mapping and cpu_temp_mapping were removed because temperatures are
+not mapped to CPUs.
 .PP
 PMU fields are pmu_cycles, pmu_probe_cpu, pmu_cycles_errno,
 pmu_requested_events, pmu_requested_open, pmu_requested_errno, and pmu_note
@@ -520,11 +522,13 @@ Default \fBsensors\fR (\fBauto\fR is an alias) discovers labeled sensors
 independent of NUMA: thermal_zoneN/temp in numeric order (label from type,
 fallback thermal_zoneN), then hwmonN/tempM_input in numeric order (label
 <chip>/<sensor> from hwmon name and tempM_label, fallbacks hwmonN and tempM),
-filling slots 0-15. Duplicate labels get #2, #3, and so on. CPU Temp is hidden
-in this mode. \fBthermal-zone-index\fR is a legacy compatibility mode: it maps
+filling slots 0-15. Duplicate labels get #2, #3, and so on. CPU rows never
+carry a temperature column. \fBthermal-zone-index\fR is a legacy
+compatibility mode: it maps
 thermal_zoneN/temp to slot and NUMA node N only when
 /sys/devices/system/node/nodeN exists, ignores hwmon, keeps sparse slots, and
-restores CPU Temp via each CPU's NUMA node when sensors are found. \fBnone\fR
+reports that index as numa_node metadata. It does not assign temperatures to
+CPUs. \fBnone\fR
 or \fBdisabled\fR
 disables temperature discovery; disabled reports policy none. Unknown values
 fail startup with an error listing sensors, auto, thermal-zone-index, none, and
@@ -584,7 +588,7 @@ armstat -S -a -i 1 -n 10
 armstat -a --cpu 0-3
 armstat -s cpu
 armstat -s temp
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp
 armstat -s cpu,freq,idle
 armstat -s freq-config
 armstat -s idle-usage

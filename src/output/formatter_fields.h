@@ -30,7 +30,6 @@ double get_cpu_busy_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_idle_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_iowait_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_ipc(const struct interval_record *rec, int row_idx);
-double get_cpu_temp_c(const struct interval_record *rec, int row_idx);
 
 /* Per-idle-state residency getters (CPU scope) */
 double get_cpu_idle_state0(const struct interval_record *rec, int row_idx);

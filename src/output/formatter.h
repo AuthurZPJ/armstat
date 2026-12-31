@@ -47,7 +47,6 @@ struct cpu_row {
 	double iowait_percent;
 	double busy_percent;
 	double ipc;                /* NAN when unavailable */
-	double temp_c;             /* NAN when unavailable */
 
 	/* Display-adjusted per-idle-state residency (NAN when column hidden) */
 	double idle_state_pct[MAX_VISIBLE_IDLE_STATES];

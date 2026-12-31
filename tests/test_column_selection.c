@@ -181,7 +181,6 @@ static void test_temp_group_whitelist_obeys_runtime_temp_availability(void)
 static void test_temp_and_idle_field_metadata(void)
 {
 	struct field_desc *summary_temp = require_field("temp_vdie0");
-	struct field_desc *cpu_temp = require_field("cpu_temp_c");
 	struct field_desc *cpu_lpi0 = require_field("idle_state0");
 	struct field_desc *cpu_lpi0_usage = require_field("idle_state_usage0");
 
@@ -189,8 +188,7 @@ static void test_temp_and_idle_field_metadata(void)
 	assert(summary_temp->series == FIELD_SERIES_SUMMARY_TEMP);
 	assert(summary_temp->series_index == 0);
 	assert(summary_temp->enabled_ptr == &show_temp);
-	assert((cpu_temp->group_mask & FIELD_GROUP_TEMP) != 0);
-	assert(cpu_temp->series == FIELD_SERIES_NONE);
+	assert(get_field_desc("cpu_temp_c") == NULL);
 	assert(cpu_lpi0->series == FIELD_SERIES_IDLE_STATE_RESIDENCY);
 	assert(cpu_lpi0->series_index == 0);
 	assert(cpu_lpi0_usage->series == FIELD_SERIES_IDLE_STATE_USAGE);

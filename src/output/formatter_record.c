@@ -169,28 +169,6 @@ static void materialize_cpu_idle_usage(struct cpu_row *row,
 	}
 }
 
-static double compute_cpu_temp_c(const struct sys_snapshot *raw,
-				 int tracked_idx)
-{
-	int cpu_id;
-	int numa;
-
-	if (!raw || tracked_idx < 0 || !raw->temp_cpu_mapped ||
-	    !raw->temp_valid_mask)
-		return NAN;
-
-	cpu_id = get_cpu_id_by_tracked_idx(tracked_idx);
-	if (cpu_id < 0)
-		return NAN;
-
-	numa = get_numa_node(cpu_id);
-	if (numa < 0 || numa >= raw->temp_count ||
-	    !(raw->temp_valid_mask & (1U << numa)))
-		return NAN;
-
-	return raw->temps[numa] / 1000.0;
-}
-
 static void materialize_cpu_rows(struct interval_record *rec,
 				 const struct sys_snapshot *raw,
 				 const struct interval_stats *stats,
@@ -215,8 +193,6 @@ static void materialize_cpu_rows(struct interval_record *rec,
 		row->iowait_percent = stats ? stats->per_cpu_iowait[i] : 0.0;
 		row->busy_percent = 100.0 - row->idle_percent;
 		row->ipc = stats ? stats->per_cpu_ipc[i] : NAN;
-
-		row->temp_c = compute_cpu_temp_c(raw, i);
 
 		compute_idle_state_display(row->idle_state_pct,
 					   raw ? (const struct idle_state **)raw->idle : NULL,

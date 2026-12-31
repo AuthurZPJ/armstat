@@ -129,7 +129,7 @@ cpufreq/cpuidle 的 FD 缓存与 procstat 流缓存减少重复打开和解析�
 | `LPI-N`、`LPI-N_usage` | CPU `cpuidle/stateN/time`、`usage` | `Δtime_us / T_us * 100`；`Δusage / T_s` |
 | `Power` | 唯一 `power_meter/power1_average` 传感器 | 两端功耗采样值的平均，mW；汇总字段 |
 | `Energy` | 由功耗推导 | `Power_mW * T_s / 1000` → 区间 J |
-| `temp_vdie0` ... `temp_vdie3`、CPU `Temp` | 下述温度策略 | 槽位 0–3；毫摄氏度 / 1000 → °C；仅 legacy 模式含 CPU `Temp` |
+| `temp_vdie0` ... `temp_vdie3` | 下述温度策略 | 汇总槽位 0–3；毫摄氏度 / 1000 → °C |
 | `MemBW` | 唯一 `/sys/class/memory/mem*/mem_bytes_read` | `Δbytes / T_s / 1024²` → MiB/s |
 | `CtxSw`、`IRQs`、`SoftIRQs` | `/proc/stat` ctxt、intr、softirq | `Δ` → count/interval |
 | PMU、`IPC` | 每 CPU perf 事件组 | 缩放后的区间计数；`instructions / cycles` |
@@ -225,14 +225,14 @@ NUMA 拓扑。它按数字顺序扫描 `/sys/class/thermal/thermal_zoneN/temp`�
 取 hwmon `name`（缺失回退 `hwmonN`），`<sensor>` 取 `tempM_label`（缺失回退
 `tempM`）。最多 16 个已发现传感器按该顺序填充槽位 0–15；重复 label 依次追加
 `#2`、`#3`。
-负温度保留。默认发现不把传感器分配给 CPU，因此 `temp_cpu_mapping` 为 false，
-CPU 行 `Temp` 隐藏。
+负温度保留。默认发现不把传感器分配给 CPU；温度只出现在汇总传感器槽位中，
+CPU 行不携带温度列。
 
 `ARMSTAT_TEMP_POLICY=thermal-zone-index` 是 legacy 兼容模式：仅考虑存在
 `/sys/devices/system/node/nodeN` 的 `thermal_zoneN/temp`，将槽位与 `numa_node`
 设为 N，并忽略 hwmon 传感器。label 取 `type`，缺失回退 `TempN`。NUMA 节点稀疏时
-槽位保持稀疏。发现至少一个传感器时 `temp_cpu_mapping` 为 true，CPU `Temp` 使用
-所选 CPU 的 NUMA 节点读数。
+槽位保持稀疏，并在每个槽位的 `numa_node` 中报告该 NUMA 索引。该策略不会把
+温度分配给 CPU。
 
 `none` 与 `disabled` 关闭温度发现；`disabled` 报告策略 `none`。未知值导致启动
 失败，错误文案列出 `sensors`、`auto`、`thermal-zone-index`、`none` 与
@@ -267,7 +267,7 @@ PMU 探测只做 open-only 检查，详见下文探测与列表契约。
 `temp` 选择汇总温度槽位；稳定 ID `temp_vdie0`–`temp_vdie3`（JSON 别名
 `temp0`–`temp3`）是可靠的选择方式。运行时文本表头使用已发现传感器 label，
 JSON/CSV key 仍为 `temp0`–`temp3`。`--list` 是静态元数据，报告默认 `TempN`
-label。默认 `sensors` 模式隐藏 CPU `Temp`；legacy `thermal-zone-index` 保留它。
+label。温度仅存在于汇总层级；字段注册表和导出中不存在逐 CPU 或逐核温度字段。
 
 列组不区分大小写，优先于精确稳定 ID；稳定 ID 又优先于文本/JSON 别名。
 重名别名选择字段但不展开行层级。稳定 CPU 字段 ID 及
@@ -320,7 +320,7 @@ SUM 视图的时间列宽估算换行，并预留两行屏幕空间。若放不�
 cpuidle 计数、CPU 配置、内存读取字节和当前传感器，并标明单位。
 Dump 无需切换来源即可读取 schedstat，并包含最多 16 个 cpuidle 状态，超出常规
 八列 LPI 的显示范围。不计算区间增量、速率、百分比或能量，也不打开 perf 事件。
-其传感器段打印 `temperature_policy` 与 `temp_cpu_mapping`，随后从槽位 0 到槽位
+其传感器段打印 `temperature_policy`，随后从槽位 0 到槽位
 跨度减一逐行输出 `Slot`/`Label`/`Temperature[mC]`/`Source`；`Source` 为传感器
 路径，缺失或不可读值打印 `-`。没有温度传感器时打印 `temperature[mC]: -`。
 quiet 选项不隐藏诊断正文，`-N` 无效。
@@ -463,19 +463,19 @@ null（文本打印 `unavailable`）。仅当 `cpuinfo_cur_freq` 存在时 `sour
   `mem_bw_candidate_N`，以及候选多于一个时的 `mem_bw_note`；JSON
   `memory_bandwidth` 含 `supported`、`source`、`candidate_count`、`candidates`。
 
-温度发现报告 `temperature_policy`、`temp_cpu_mapping`（`yes`/`no`）、
-`temp_sensors`（存在的传感器数）、`per_core_power`（`yes`/`no`），并按槽位升序
+温度发现报告 `temperature_policy`、`temp_sensors`（存在的传感器数）、
+`per_core_power`（`yes`/`no`），并按槽位升序
 为每个存在传感器输出一组 `temp_sensor_<i>_slot`、`_label`、`_source`、`_path`、
 `_value_mc`（整数或 `unavailable`），仅 legacy 模式额外含 `_numa_node`。
 `_label` 是汇总表头清理前的已发现 label。索引 `i` 是枚举序号；legacy 模式下
-`_slot` 可能稀疏。JSON `temperature` 含
-`policy`、`cpu_temp_mapping`（布尔值）、`sensor_count`、`per_core_power`
-（布尔值）与 `sensors` 数组（每项
+`_slot` 可能稀疏。JSON `temperature` 含 `policy`、`sensor_count`、
+`per_core_power`（布尔值）与 `sensors` 数组（每项
 `{slot, label, source, path, value_mc, numa_node}`）；`value_mc` 与
 `numa_node` 在不可用/不适用时为 null。`source` 为 `thermal_zone` 或 `hwmon`；
 `policy` 为 `sensors`、`thermal-zone-index` 或 `none`（`auto` 报告 `sensors`，
 `disabled` 报告 `none`）。`temp_sensors`/`sensor_count` 统计存在的传感器数，
-不是槽位跨度；默认槽位连续，legacy 槽位沿用 NUMA ID。
+不是槽位跨度；默认槽位连续，legacy 槽位沿用 NUMA ID。probe schema 仍为 2，
+但已移除 `temp_cpu_mapping`/`cpu_temp_mapping`，因为温度不再映射到 CPU。
 
 候选数组最多 16 项，计数报告发现到的总数；温度传感器列表也最多 16 项。文本在
 功耗或内存带宽候选多于一个时给出歧义说明；JSON 提供计数与候选列表。
@@ -707,11 +707,10 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 目标测试还检查选项、输出失败、probe 文本 schema 2、JSON probe 结构（身份、
 拓扑、空闲状态名、cpufreq、候选来源与 PMU）、温度策略与传感器列表（文本
 `temperature_policy: sensors`、`temp_sensors`，JSON `temperature.policy: sensors`
-且 `temperature.sensors` 槽位唯一、默认模式 `cpu_temp_mapping: false`、
-`numa_node` 为 null）、raw dump 的
+且 `temperature.sensors` 槽位唯一、默认模式 `numa_node` 为 null）、raw dump 的
 温度段（仅存在传感器时输出 `Slot Label` 表）、legacy `thermal-zone-index`
 探测策略/槽位/`numa_node` 一致性（target 运行时检查固定默认 `sensors` 模式）、
-默认 `-a` CSV 不含 `cpu.temp`、`-p`/`-I`/`-s ipc` 的
+输出和字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` 的
 requested events 探测、`-P` 的 JSON 探测、list JSON（`list_schema_version: 1`、
 groups、fields 与 PMU events）、文本 `--list` 的 `groups=` 行、区间/list/probe
 的 `-o -` 输出且不创建 `-` 文件、

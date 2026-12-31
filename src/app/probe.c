@@ -285,7 +285,6 @@ static void collect_sensors(struct probe_report *report)
 
 	copy_text(report->temperature_policy,
 		  sizeof(report->temperature_policy), get_temp_policy_name());
-	report->temp_cpu_mapping = get_temp_cpu_mapping_active();
 	report->per_core_power = get_per_core_power_support();
 	read_all_temps_checked(temp_values, &temp_valid_mask, 16);
 	report->temp_sensor_count = 0;
@@ -594,8 +593,6 @@ void probe_report_print_text(const struct probe_report *report)
 		       report->package_power_candidates[i]);
 
 	printf("  temperature_policy: %s\n", report->temperature_policy);
-	printf("  temp_cpu_mapping: %s\n",
-	       yes_no(report->temp_cpu_mapping));
 	printf("  temp_sensors: %d\n", report->temp_sensor_count);
 	printf("  per_core_power: %s\n", yes_no(report->per_core_power));
 	for (int i = 0; i < report->temp_sensor_count &&
@@ -851,9 +848,7 @@ static void print_json_temperature(FILE *out,
 	fputs("{\n", out);
 	fputs("    \"policy\": ", out);
 	print_json_string(out, report->temperature_policy);
-	fprintf(out, ",\n    \"cpu_temp_mapping\": %s,\n",
-		report->temp_cpu_mapping ? "true" : "false");
-	fprintf(out, "    \"sensor_count\": %d,\n",
+	fprintf(out, ",\n    \"sensor_count\": %d,\n",
 		report->temp_sensor_count);
 	fprintf(out, "    \"per_core_power\": %s,\n",
 		report->per_core_power ? "true" : "false");

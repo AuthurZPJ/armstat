@@ -7,12 +7,13 @@
  * Temperature discovery has two modes:
  *   - "sensors" (default): labeled thermal_zoneN/temp and hwmon
  *     tempN_input sensors, independent of NUMA topology.
- *   - "thermal-zone-index": legacy thermal_zoneN -> NUMA N mapping retained
- *     for CPU-row Temp compatibility.
+ *   - "thermal-zone-index": explicit legacy thermal_zoneN -> slot/NUMA N
+ *     mapping with sparse slots and numa_node metadata.
  * "none"/"disabled" disables temperature discovery.
  *
- * The current platform does not expose reliable per-core power/temperature
- * telemetry, so those capabilities are intentionally reported as unsupported.
+ * Temperatures are reported only as platform sensor slots, never per CPU.
+ * The current platform does not expose reliable per-core power telemetry
+ * either, so that capability is intentionally reported as unsupported.
  */
 
 #include <ctype.h>
@@ -54,7 +55,7 @@ struct temp_info {
 	char sensor_path[POWER_SYSFS_PATH_LEN];
 	char label[TEMP_LABEL_LEN];
 	char source[TEMP_SOURCE_LEN];
-	int numa_node;		/* Only set by legacy thermal-zone-index mode. */
+	int numa_node;		/* Legacy thermal-zone-index mapping, else -1. */
 	int present;
 	int fd;
 };
@@ -69,7 +70,6 @@ static struct temp_info temp_sensors[MAX_TEMP_SENSORS];
 static int temp_slot_count;
 static int temp_sensor_count;
 static unsigned int temp_slot_mask;
-static int temp_cpu_mapping_active;
 static enum summary_temp_policy summary_temp_policy;
 
 /* ============================================================================
@@ -214,7 +214,6 @@ static void reset_sensor_state(void)
 	temp_slot_count = 0;
 	temp_sensor_count = 0;
 	temp_slot_mask = 0;
-	temp_cpu_mapping_active = 0;
 	summary_temp_policy = SUMMARY_TEMP_POLICY_NONE;
 }
 
@@ -523,7 +522,6 @@ static void discover_generic_temp_sensors(void)
 	}
 	free(ids);
 
-	temp_cpu_mapping_active = 0;
 }
 
 static void discover_legacy_numa_temp_sensors(void)
@@ -551,7 +549,6 @@ static void discover_legacy_numa_temp_sensors(void)
 			snprintf(label, sizeof(label), "Temp%d", zone);
 		store_temp_sensor(zone, temp_path, label, "thermal_zone", zone);
 	}
-	temp_cpu_mapping_active = temp_sensor_count > 0;
 }
 
 static void discover_temp_sensors(void)
@@ -614,11 +611,6 @@ int get_temp_sensor_count(void)
 unsigned int get_temp_slot_mask(void)
 {
 	return temp_slot_mask;
-}
-
-int get_temp_cpu_mapping_active(void)
-{
-	return temp_cpu_mapping_active;
 }
 
 const char *get_temp_policy_name(void)

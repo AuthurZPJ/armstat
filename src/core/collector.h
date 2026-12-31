@@ -92,7 +92,6 @@ struct sys_snapshot {
 	int temps[16];                        /* Temperature per sensor slot */
 	int temp_count;                       /* Number of sensor slots (span) */
 	unsigned int temp_valid_mask;         /* Bit N: temps[N] is current */
-	int temp_cpu_mapped;                  /* Legacy NUMA -> CPU Temp mapping active */
 
 	/* ===== RAW SYSTEM COUNTERS ===== */
 	struct raw_counters counters;

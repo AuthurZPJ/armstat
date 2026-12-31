@@ -48,7 +48,7 @@ the collector itself has no Python dependency. See the reference for
 | Default | One `SUM` row |
 | `-a` | `SUM` and per-CPU live metrics, including CPU topology |
 | `-S` | One `SUM` row |
-| `-s cpu` | Per-CPU frequency, Busy/Idle/IOWait, LPI residency, and available IPC; CPU `Temp` only in legacy mapping |
+| `-s cpu` | Per-CPU frequency, Busy/Idle/IOWait, LPI residency, and available IPC |
 | `-s all` | Full base view, including package rows, configuration, LPI usage, and summary temperature slots |
 | Explicit `-s` | Scopes requested by the selected groups or fields |
 
@@ -94,7 +94,7 @@ available for CPU identification and plotting.
 | `LPI-N` | % | State N's cpuidle time increment divided by the interval |
 | `LPI-N_usage` | /s | Per-CPU state entry-count increment per second |
 | `Power`, `Energy` | mW, J | Package sensor power and estimated interval energy |
-| `Temp0` ... `Temp3`, CPU `Temp` | °C | Slots 0–3; CPU `Temp` only in legacy mapping |
+| `Temp0` ... `Temp3` | °C | Summary sensor slots 0–3 |
 | `MemBW` | MiB/s | Rate from a platform memory-read byte counter |
 | `CtxSw`, `IRQs`, `SoftIRQs`, PMU | count/interval | Interval counts, not per-second rates |
 | `IPC` | instructions/cycle | Instructions divided by cycles |
@@ -107,8 +107,8 @@ are maintained in the reference.
 `Temp0`–`Temp3` are summary slots 0–3 (stable IDs `temp_vdie0`–`temp_vdie3`).
 Runtime text headers use the discovered sensor label (sanitized and truncated
 to 31 bytes, falling back to `TempN`), while JSON/CSV keys remain
-`temp0`–`temp3`. Default `sensors` mode hides CPU-row `Temp`; legacy
-`thermal-zone-index` restores it. See
+`temp0`–`temp3`. Temperatures are reported only in summary sensor slots; armstat
+does not report per-CPU or per-core temperature. See
 [sensor mapping](docs/REFERENCE.md#sensor-mapping-and-missing-data).
 
 ### Busy/Idle and LPI
@@ -160,7 +160,7 @@ armstat -s all,membw                   # Also request memory-read bandwidth
 armstat -s pkg_freq_mhz                 # Package frequency only
 armstat -s power,temp                   # Power and temperature
 armstat -s temp                         # Summary temperature slots
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp  # Legacy CPU Temp mapping
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp  # Legacy NUMA-indexed sensor slots
 armstat -H temp                         # Hide temperature
 armstat -H ipc                          # Skip automatic IPC collection
 armstat -P                             # Disable perf-backed PMU collection
@@ -243,9 +243,9 @@ statistics would share one stream; omit `-o` (statistics on stderr) or use
 for an interval. It reports cumulative counters and current sensors, with
 labelled units, rather than deltas or utilization percentages. `-c` limits CPU
 sources; view/field selections do not restrict the dump. Its temperature
-section prints `temperature_policy` and `temp_cpu_mapping`, then, when sensors
-are discovered, a `Slot Label Temperature[mC] Source` table; `Source` is the
-sensor path. It cannot be combined with a command, explicit `-i`/`-n`, `--probe`, `-l`,
+section prints `temperature_policy`, then, when sensors are discovered, a
+`Slot Label Temperature[mC] Source` table; `Source` is the sensor path. It
+cannot be combined with a command, explicit `-i`/`-n`, `--probe`, `-l`,
 non-text formats, or explicit PMU/IPC requests. `-q` and `-N` do not alter its
 diagnostic body.
 
@@ -470,13 +470,13 @@ name and `tempM_label`, falling back to `hwmonN` and `tempM`), filling slots
 discovered sensor label (spaces, tabs, and control characters become `_`,
 truncated to 31 bytes, falling back to `TempN`; headers that still collide get
 `#2`, `#3` suffixes). Summary fields for absent
-slots are hidden. CPU-row `Temp` is hidden because generic sensors are not
-assigned to CPUs.
+slots are hidden. CPU rows never carry a temperature column.
 
 `ARMSTAT_TEMP_POLICY=thermal-zone-index` is a legacy compatibility mode: it
 maps `thermal_zoneN/temp` to slot and NUMA node N only when
 `/sys/devices/system/node/nodeN` exists, keeps sparse slots, ignores hwmon, and
-restores CPU-row `Temp` via each CPU's NUMA node when sensors are found. `none`
+reports that slot/NUMA index as `numa_node` metadata. It does not assign
+temperature to CPUs. `none`
 and `disabled` disable temperature (the latter reports policy `none`); unknown
 values fail startup with an error listing `sensors`, `auto`,
 `thermal-zone-index`, `none`, and `disabled`. Negative temperatures are
@@ -484,7 +484,7 @@ preserved. This backend exposes neither per-core power nor per-core
 temperature.
 
 ```bash
-ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s temp
 ```
 
 CPU IDs above 1023 are outside the compiled representation; armstat warns and
@@ -502,8 +502,8 @@ armstat -d -i 1 -n 2
 
 `--probe` reports platform identity, CPU topology, candidate sources
 (`package_power_candidates`, `mem_bw_candidates`, `uncore_freq_candidates`),
-temperature policy and sensors (`temperature_policy`, `temp_cpu_mapping`,
-`temp_sensors`, and per-sensor `temp_sensor_<i>_slot`/`_label`/`_source`/
+temperature policy and sensors (`temperature_policy`, `temp_sensors`, and
+per-sensor `temp_sensor_<i>_slot`/`_label`/`_source`/
 `_path`/`_value_mc`, plus `_numa_node` only in legacy mode), Busy/Idle policy,
 cpufreq availability (`cpufreq_cpu`, `cpufreq_driver`,
 `cpufreq_cpuinfo_cur_freq`,
@@ -512,9 +512,10 @@ text form starts with `armstat probe` and `probe_schema_version: 2`;
 `-f json` emits a JSON object with top-level identity/topology scalars
 (including `nohz_full_cpus`) and `cpu`, `idle`, `busy_source`, `cpufreq`,
 `uncore_frequency`, `package_power`, `temperature`, `memory_bandwidth`, and
-`pmu` objects; `temperature` contains `policy`, `cpu_temp_mapping`,
-`sensor_count`, `per_core_power`, and `sensors` (`slot`, `label`, `source`,
-`path`, `value_mc`, `numa_node`). `--list` reports the static field registry;
+`pmu` objects; `temperature` contains `policy`, `sensor_count`, `per_core_power`,
+and `sensors` (`slot`, `label`, `source`, `path`, `value_mc`, `numa_node`).
+Probe schema 2 no longer emits `temp_cpu_mapping`/`cpu_temp_mapping` because no
+CPU temperature mapping exists. `--list` reports the static field registry;
 `-f json` emits `list_schema_version: 1` with groups, fields, and PMU events.
 Probe opens `cycles` and any explicitly requested event group on the first selected CPU
 only; scheduling and per-CPU availability must be confirmed in an actual
@@ -541,9 +542,9 @@ make target-test    # ARM64 Linux runtime checks
 ```
 
 Target acceptance checks probe schema 2, JSON probe structure, temperature
-policy/sensor list (including `cpu_temp_mapping: false`), requested-event
-probes, list JSON, the raw-dump temperature table, and omission of `cpu.temp`
-from default `-a` CSV in addition to runtime behavior. It also checks text
+policy/sensor list, requested-event probes, list JSON, the raw-dump temperature
+table, and absence of `cpu.temp`/`cpu_temp_c` from output and field metadata in
+addition to runtime behavior. It also checks text
 `--list` group metadata, `-o -` output for interval/list/probe without creating
 a `-` file, graceful INT/TERM/HUP/QUIT shutdown, bounded partial-capture
 diagnostics for JSON/NDJSON/CSV, preserved inherited SIGHUP ignore, and

@@ -139,7 +139,6 @@ static void fill_full_report(struct probe_report *report)
 
 	set_text(report->temperature_policy,
 		 sizeof(report->temperature_policy), "sensors");
-	report->temp_cpu_mapping = 0;
 	report->per_core_power = 0;
 	report->temp_sensor_count = 2;
 	report->temp_sensors[0].slot = 0;
@@ -208,7 +207,7 @@ static void test_full_text_output(void)
 	assert(strstr(text, "package_power_candidate_1: "
 			   "/sys/class/hwmon/hwmon1/power1_average\n") != NULL);
 	assert(strstr(text, "temperature_policy: sensors\n") != NULL);
-	assert(strstr(text, "temp_cpu_mapping: no\n") != NULL);
+	assert(strstr(text, "temp_cpu_mapping:") == NULL);
 	assert(strstr(text, "temp_sensors: 2\n") != NULL);
 	assert(strstr(text, "temp_sensor_0_label: soc-thermal\n") != NULL);
 	assert(strstr(text, "temp_sensor_0_value_mc: 45000\n") != NULL);
@@ -246,7 +245,7 @@ static void test_full_json_output(void)
 	assert(strstr(json, "\"candidates\": [\"uncore0\", \"ddr0\"]") != NULL);
 	assert(strstr(json, "\"mw\": 42000") != NULL);
 	assert(strstr(json, "\"policy\": \"sensors\"") != NULL);
-	assert(strstr(json, "\"cpu_temp_mapping\": false") != NULL);
+	assert(strstr(json, "cpu_temp_mapping") == NULL);
 	assert(strstr(json, "\"sensor_count\": 2") != NULL);
 	assert(strstr(json, "\"sensors\": [{\"slot\": 0, \"label\": \"soc-thermal\", "
 			   "\"source\": \"thermal_zone\", "
@@ -308,7 +307,7 @@ static void test_unavailable_json_and_text(void)
 	assert(strstr(json, "\"requested_error\": \"Invalid argument\",\n") != NULL);
 	assert(strstr(json, "\"policy\": \"none\"") != NULL);
 	assert(strstr(json, "\"sensor_count\": 0") != NULL);
-	assert(strstr(json, "\"cpu_temp_mapping\": false") != NULL);
+	assert(strstr(json, "cpu_temp_mapping") == NULL);
 	assert(strstr(json, "\"sensors\": []") != NULL);
 	assert(strstr(json, "\"source\": null") != NULL);
 	free(json);

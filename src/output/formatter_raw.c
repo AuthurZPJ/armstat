@@ -207,9 +207,7 @@ static void print_raw_sensors(const struct sys_snapshot *snapshot)
 		printf("  uncore_source: -\n");
 	printf("  uncore_frequency[Hz]: ");
 	print_raw_unsigned(snapshot->uncore_freq_hz, snapshot->uncore_freq_valid, 0);
-	printf("\n  temperature_policy: %s\n  temp_cpu_mapping: %s\n",
-	       raw_string(temp_policy),
-	       snapshot->temp_cpu_mapped ? "yes" : "no");
+	printf("\n  temperature_policy: %s\n", raw_string(temp_policy));
 	if (!count) {
 		printf("  temperature[mC]: -\n");
 		return;

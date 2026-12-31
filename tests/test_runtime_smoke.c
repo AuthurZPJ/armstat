@@ -208,7 +208,6 @@ static void make_synthetic_record(struct interval_record *rec,
 	raw->temp_count = 1;
 	raw->temps[0] = 45000;
 	raw->temp_valid_mask = 1U;
-	raw->temp_cpu_mapped = 1;
 
 	stats->avg_mhz = 2200.0;
 	stats->busy_percent = 1.0;
@@ -231,7 +230,6 @@ static void make_synthetic_record(struct interval_record *rec,
 	cpu_rows[0].iowait_percent = stats->per_cpu_iowait[0];
 	cpu_rows[0].busy_percent = 100.0 - stats->per_cpu_idle[0];
 	cpu_rows[0].ipc = stats->per_cpu_ipc[0];
-	cpu_rows[0].temp_c = raw->temps[0] / 1000.0;
 
 	rec->interval = 1;
 	rec->timestamp = 1774665600;
@@ -1704,7 +1702,6 @@ static void test_unavailable_sensor_values_are_not_fake_zeroes(void)
 	rec.cpu_rows[0].freq.cur_freq_valid = 0;
 	rec.cpu_rows[0].freq.min_freq_valid = 0;
 	rec.cpu_rows[0].freq.max_freq_valid = 0;
-	rec.cpu_rows[0].temp_c = NAN;
 	args.rec = &rec;
 
 	output = capture_stdout(emit_json_record, &args);
@@ -1712,7 +1709,6 @@ static void test_unavailable_sensor_values_are_not_fake_zeroes(void)
 	free(output);
 
 	assert(isnan(get_temp_vdie0(&rec, 0)));
-	assert(isnan(get_cpu_temp_c(&rec, 0)));
 	assert(isnan(get_cpu_freq_mhz(&rec, 0)));
 	assert(isnan(get_cpu_min_freq_mhz(&rec, 0)));
 	assert(isnan(get_cpu_max_freq_mhz(&rec, 0)));
@@ -2738,7 +2734,6 @@ static void test_interval_record_materializes_owned_values(void)
 	raw.temp_count = 1;
 	raw.temps[0] = 40000;
 	raw.temp_valid_mask = 1U;
-	raw.temp_cpu_mapped = 1;
 	raw.interval_delta_us = 1000000ULL;
 	raw.sample_timestamp = 1774665600;
 	raw.sample_timestamp_ns = 1774665600123456789ULL;
@@ -2779,10 +2774,9 @@ static void test_interval_record_materializes_owned_values(void)
 	assert(rec->cpu_rows[0].iowait_percent == 0.5);
 	assert(rec->cpu_rows[0].ipc == 2.0);
 
-	/* Owned temps; legacy mapping derives CPU row temp from its NUMA slot. */
+	/* Owned sensor slots remain summary-level; CPU rows carry no temperature. */
 	assert(rec->temp_count == 1);
 	assert(rec->temps[0] == 40000);
-	assert(rec->cpu_rows[0].temp_c == 40.0);
 
 	/* Owned package rows. */
 	assert(rec->package_count == 1);
@@ -2838,7 +2832,7 @@ static void test_interval_record_materializes_owned_values(void)
 	cleanup_formatter_pool();
 }
 
-static void test_sensor_mode_omits_cpu_temp_mapping(void)
+static void test_temperature_remains_summary_only(void)
 {
 	struct sys_snapshot raw = {0};
 	struct interval_stats stats = {0};
@@ -2854,14 +2848,12 @@ static void test_sensor_mode_omits_cpu_temp_mapping(void)
 	raw.temp_count = 1;
 	raw.temps[0] = 40000;
 	raw.temp_valid_mask = 1U;
-	raw.temp_cpu_mapped = 0;
 
 	rec = build_interval_record(&raw, &stats, 1);
 	assert(rec != NULL);
+	assert(rec->cpu_row_count == 1);
 	assert(rec->temp_count == 1 && rec->temps[0] == 40000);
 	assert(get_temp_vdie0(rec, 0) == 40.0);
-	assert(isnan(rec->cpu_rows[0].temp_c));
-	assert(isnan(get_cpu_temp_c(rec, 0)));
 	free_interval_record(rec);
 	cleanup_formatter_pool();
 }
@@ -3351,7 +3343,7 @@ int main(int argc, char **argv)
 	test_all_scope_csv_serializer_emits_package_rows();
 	test_summary_csv_serializer_emits_metadata_and_summary_fields();
 	test_interval_record_materializes_owned_values();
-	test_sensor_mode_omits_cpu_temp_mapping();
+	test_temperature_remains_summary_only();
 	test_pooled_package_rows_hide_and_restore_without_stale_values();
 	test_lpi_records_preserve_independent_states();
 	test_hotplug_rebuild_refreshes_cpufreq_state();

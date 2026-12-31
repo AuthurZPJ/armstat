@@ -79,7 +79,6 @@ struct probe_report {
 	char package_power_candidates[PROBE_MAX_CANDIDATES][PROBE_PATH_LEN];
 
 	char temperature_policy[32];
-	int temp_cpu_mapping;
 	int temp_sensor_count;
 	struct probe_temp_sensor temp_sensors[PROBE_MAX_CANDIDATES];
 	int per_core_power;

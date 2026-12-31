@@ -84,7 +84,6 @@ void fixture_close_power_sensor_subsystem(void);
 int fixture_get_temp_slot_count(void);
 int fixture_get_temp_sensor_count(void);
 unsigned int fixture_get_temp_slot_mask(void);
-int fixture_get_temp_cpu_mapping_active(void);
 const char *fixture_get_temp_policy_name(void);
 const char *fixture_get_temp_sensor_label(int slot);
 const char *fixture_get_temp_sensor_path(int slot);
@@ -103,7 +102,6 @@ int fixture_read_total_power_mw(long long *power_mw);
 #define get_temp_slot_count fixture_get_temp_slot_count
 #define get_temp_sensor_count fixture_get_temp_sensor_count
 #define get_temp_slot_mask fixture_get_temp_slot_mask
-#define get_temp_cpu_mapping_active fixture_get_temp_cpu_mapping_active
 #define get_temp_policy_name fixture_get_temp_policy_name
 #define get_temp_sensor_label fixture_get_temp_sensor_label
 #define get_temp_sensor_path fixture_get_temp_sensor_path
@@ -129,7 +127,6 @@ int fixture_read_total_power_mw(long long *power_mw);
 #undef get_temp_slot_count
 #undef get_temp_sensor_count
 #undef get_temp_slot_mask
-#undef get_temp_cpu_mapping_active
 #undef get_temp_policy_name
 #undef get_temp_sensor_label
 #undef get_temp_sensor_path
@@ -266,7 +263,6 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 	assert(fixture_get_temp_slot_count() == 7);
 	assert(fixture_get_temp_sensor_count() == 7);
 	assert(fixture_get_temp_slot_mask() == 0x7fU);
-	assert(!fixture_get_temp_cpu_mapping_active());
 	assert(fixture_get_temp_sensor_label(7) == NULL);
 	assert(fixture_get_temp_sensor_path(-1) == NULL);
 
@@ -297,7 +293,6 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 	assert(strcmp(fixture_get_temp_policy_name(), "sensors") == 0);
 	assert(fixture_get_temp_sensor_count() == 7);
 	assert(strcmp(fixture_get_temp_sensor_label(0), "soc-thermal") == 0);
-	assert(!fixture_get_temp_cpu_mapping_active());
 	fixture_close_power_sensor_subsystem();
 }
 
@@ -359,14 +354,13 @@ static void test_legacy_thermal_zone_index_keeps_sparse_numa_slots(void)
 	int values[16];
 	unsigned int valid_mask = 0;
 
-	/* Legacy mapping is the only mode that consults NUMA nodes. */
+	/* Legacy mapping is the only mode that keeps NUMA-indexed sparse slots. */
 	ensure_dir("devices/system/node");
 	ensure_dir("devices/system/node/node0");
 	ensure_dir("devices/system/node/node2");
 	(void)setenv("ARMSTAT_TEMP_POLICY", "thermal-zone-index", 1);
 	assert(fixture_init_power_sensor_subsystem() == 0);
 	assert(strcmp(fixture_get_temp_policy_name(), "thermal-zone-index") == 0);
-	assert(fixture_get_temp_cpu_mapping_active());
 	assert(fixture_get_temp_slot_count() == 3);
 	assert(fixture_get_temp_sensor_count() == 2);
 	assert(fixture_get_temp_slot_mask() == 0x5U);
@@ -396,7 +390,6 @@ static void test_none_disables_temperature(void)
 	assert(fixture_get_temp_slot_count() == 0);
 	assert(fixture_get_temp_sensor_count() == 0);
 	assert(fixture_get_temp_slot_mask() == 0);
-	assert(!fixture_get_temp_cpu_mapping_active());
 	assert(fixture_get_temp_sensor_label(0) == NULL);
 	fixture_close_power_sensor_subsystem();
 	unsetenv("ARMSTAT_TEMP_POLICY");

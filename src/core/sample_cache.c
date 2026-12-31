@@ -639,8 +639,9 @@ static void collect_power_and_temp_snapshot(struct sys_snapshot *snapshot)
 
 	/*
 	 * Package power and labeled temperature sensors are valid platform-level
-	 * signals. Per-CPU power/temp arrays remain capability-gated because they
-	 * are not backed by reliable per-core telemetry here.
+	 * signals. Per-CPU power arrays remain capability-gated because they are
+	 * not backed by reliable per-core telemetry here; temperatures are never
+	 * assigned per CPU.
 	 */
 	snapshot->package_power_mw = 0;
 	snapshot->package_power_valid = 0;
@@ -651,13 +652,11 @@ static void collect_power_and_temp_snapshot(struct sys_snapshot *snapshot)
 	/* ---- Per-interval: temperature sensor slots ---- */
 	if (need_temp) {
 		snapshot->temp_count = get_temp_slot_count();
-		snapshot->temp_cpu_mapped = get_temp_cpu_mapping_active();
 		read_all_temps_checked(snapshot->temps,
 				       &snapshot->temp_valid_mask, 16);
 	} else {
 		snapshot->temp_count = 0;
 		snapshot->temp_valid_mask = 0;
-		snapshot->temp_cpu_mapped = 0;
 		memset(snapshot->temps, 0, sizeof(snapshot->temps));
 	}
 }

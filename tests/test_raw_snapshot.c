@@ -199,7 +199,7 @@ static void test_units_cumulative_values_and_sparse_cpu_identity(void)
 	assert(strstr(output, "package_power[mW]: 120000") != NULL);
 	assert(strstr(output, "uncore_frequency[Hz]: 1600000000") != NULL);
 	assert(strstr(output, "normalized from the hwmon source unit to mW") != NULL);
-	assert(strstr(output, "temp_cpu_mapping: no") != NULL);
+	assert(strstr(output, "temp_cpu_mapping:") == NULL);
 	assert(strstr(output, "Slot Label") != NULL &&
 	       strstr(output, "Temperature[mC]") != NULL);
 	table_row(output, "temperature_policy:", "2", row, sizeof(row));

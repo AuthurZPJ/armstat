@@ -29,13 +29,13 @@ int read_all_temps_checked(int *temps, unsigned int *valid_mask,
 /*
  * Temperature sensors are exposed in slots. Default sensor discovery fills
  * dense slots in display order; legacy thermal-zone-index mode keeps sparse
- * NUMA slots for CPU-row Temp compatibility. Slot count is the highest used
- * slot plus one; sensor count is the number of present sensors.
+ * NUMA-indexed slots and numa_node metadata. Temperatures are never assigned
+ * to individual CPUs. Slot count is the highest used slot plus one; sensor
+ * count is the number of present sensors.
  */
 int get_temp_slot_count(void);
 int get_temp_sensor_count(void);
 unsigned int get_temp_slot_mask(void);
-int get_temp_cpu_mapping_active(void);
 const char *get_temp_policy_name(void);
 const char *get_temp_sensor_label(int slot);
 const char *get_temp_sensor_path(int slot);

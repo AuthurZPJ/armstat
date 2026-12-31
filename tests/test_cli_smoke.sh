@@ -50,15 +50,20 @@ assert "cpu" in data["groups"] and "all" in data["groups"]
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["unit"] == "MHz"
-assert fields["cpu_temp_c"]["scope"] == "cpu"
-assert fields["cpu_temp_c"]["groups"] == ["temp"]
+assert fields["temp_vdie0"]["scope"] == "summary"
+assert fields["temp_vdie0"]["groups"] == ["temp"]
+assert "cpu_temp_c" not in fields
 assert "cycles" in data["pmu_events"]
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
 grep -F -- "Exact fields (stable ID" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "summary_freq_mhz" "$tmp_dir/list.txt" >/dev/null
-grep -F -- "cpu_temp_c" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "temp_vdie0" "$tmp_dir/list.txt" >/dev/null
+if grep -F -- "cpu_temp_c" "$tmp_dir/list.txt" >/dev/null; then
+	echo "list text unexpectedly exposed cpu_temp_c" >&2
+	exit 1
+fi
 grep -F -- "unit=MHz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
@@ -74,7 +79,7 @@ rows = [
     line for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
     if " groups=" in line
 ]
-assert len(rows) >= 59, len(rows)
+assert len(rows) >= 58, len(rows)
 positions = {line.index(" groups=") for line in rows}
 assert len(positions) == 1, sorted(positions)
 PY
@@ -96,8 +101,9 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as stream:
     data = json.load(stream)
 assert data["list_schema_version"] == 1
-assert any(field["id"] == "cpu_temp_c" and field["groups"] == ["temp"]
+assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in data["fields"])
+assert not any(field["id"] == "cpu_temp_c" for field in data["fields"])
 PY
 test ! -e "$tmp_dir/dash-cwd/-"
 "$armstat_bin" -v >"$tmp_dir/version.txt"
