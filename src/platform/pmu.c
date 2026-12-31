@@ -23,6 +23,7 @@
 
 #include "pmu.h"
 #include "cpu_inventory.h"
+#include "diagnostics.h"
 
 /*
  * Minimal perf_event UAPI subset needed by armstat.
@@ -229,28 +230,64 @@ struct perf_group_read_data {
  */
 static const struct pmu_event_catalog {
 	const char *name;
+	const char *description;
+	const char *unit;
 	int           type;
 	unsigned long long config;
 } pmu_catalog[] = {
 	/* Hardware events */
-	{ "cycles",             PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES          },
-	{ "instructions",       PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS        },
-	{ "cache-references",   PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_REFERENCES    },
-	{ "cache-misses",       PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES        },
-	{ "branches",           PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS },
-	{ "branch-misses",      PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES       },
+	{ "cycles",
+	  "CPU cycles counted during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES },
+	{ "instructions",
+	  "Instructions retired during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS },
+	{ "cache-references",
+	  "Cache accesses counted during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_REFERENCES },
+	{ "cache-misses",
+	  "Cache misses counted during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES },
+	{ "branches",
+	  "Branch instructions retired during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS },
+	{ "branch-misses",
+	  "Branch instructions mispredicted during the interval (perf generic hardware event).",
+	  "count/interval", PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES },
 	/* ARMv8 raw events */
-	{ "mem-access",         PERF_TYPE_RAW, ARMV8_PMU_MEM_ACCESS        },
-	{ "mem-read",           PERF_TYPE_RAW, ARMV8_PMU_LD_RETIRED        },
-	{ "mem-write",          PERF_TYPE_RAW, ARMV8_PMU_ST_RETIRED        },
-	{ "l1d-cache-refill",   PERF_TYPE_RAW, ARMV8_PMU_L1D_CACHE_REFILL },
-	{ "l1d-cache",          PERF_TYPE_RAW, ARMV8_PMU_L1D_CACHE        },
-	{ "l1i-cache-refill",   PERF_TYPE_RAW, ARMV8_PMU_L1I_CACHE_REFILL },
-	{ "l1i-cache",          PERF_TYPE_RAW, ARMV8_PMU_L1I_CACHE        },
-	{ "l2d-cache-refill",   PERF_TYPE_RAW, ARMV8_PMU_L2D_CACHE_REFILL },
-	{ "l2d-cache",          PERF_TYPE_RAW, ARMV8_PMU_L2D_CACHE        },
-	{ "l3d-cache-refill",   PERF_TYPE_RAW, ARMV8_PMU_L3D_CACHE_REFILL },
-	{ "l3d-cache",          PERF_TYPE_RAW, ARMV8_PMU_L3D_CACHE        },
+	{ "mem-access",
+	  "Memory access operations during the interval (Armv8 PMU raw event 0x13).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_MEM_ACCESS },
+	{ "mem-read",
+	  "Retired load instructions during the interval (Armv8 PMU raw event 0x06); not bytes.",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_LD_RETIRED },
+	{ "mem-write",
+	  "Retired store instructions during the interval (Armv8 PMU raw event 0x07); not bytes.",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_ST_RETIRED },
+	{ "l1d-cache-refill",
+	  "L1 data cache refills during the interval (Armv8 PMU raw event 0x03).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L1D_CACHE_REFILL },
+	{ "l1d-cache",
+	  "L1 data cache accesses during the interval (Armv8 PMU raw event 0x04).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L1D_CACHE },
+	{ "l1i-cache-refill",
+	  "L1 instruction cache refills during the interval (Armv8 PMU raw event 0x01).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L1I_CACHE_REFILL },
+	{ "l1i-cache",
+	  "L1 instruction cache accesses during the interval (Armv8 PMU raw event 0x14).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L1I_CACHE },
+	{ "l2d-cache-refill",
+	  "L2 data cache refills during the interval (Armv8 PMU raw event 0x17).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L2D_CACHE_REFILL },
+	{ "l2d-cache",
+	  "L2 data cache accesses during the interval (Armv8 PMU raw event 0x16).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L2D_CACHE },
+	{ "l3d-cache-refill",
+	  "L3 data cache refills during the interval (Armv8 PMU raw event 0x2A).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L3D_CACHE_REFILL },
+	{ "l3d-cache",
+	  "L3 data cache accesses during the interval (Armv8 PMU raw event 0x2B).",
+	  "count/interval", PERF_TYPE_RAW, ARMV8_PMU_L3D_CACHE },
 };
 #define PMU_CATALOG_SIZE ((int)(sizeof(pmu_catalog) / sizeof(pmu_catalog[0])))
 
@@ -323,7 +360,9 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 	int idx = 0;
 
 	if (!events || !*events || list_has_empty_token(events, 1)) {
-		fprintf(stderr, "Error: PMU event list must not be empty\n");
+		diag_error("pmu.event_list_empty",
+			   "pass at least one event name, for example cycles,instructions.",
+			   "PMU event list must not be empty");
 		return -1;
 	}
 
@@ -341,29 +380,33 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 
 		event = trim_event_name(event);
 		if (*event == '\0') {
-			fprintf(stderr, "Error: PMU event list contains an empty token\n");
+			diag_error("pmu.event_list_empty_token",
+				   "remove empty entries from the comma-separated event list.",
+				   "PMU event list contains an empty token");
 			goto fail;
 		}
 		if (idx >= MAX_PMU_EVENTS) {
-			fprintf(stderr, "Error: too many PMU events (maximum %d)\n",
-				MAX_PMU_EVENTS);
-			fprintf(stderr,
-				"  Next: reduce the event list to at most %d events.\n",
-				MAX_PMU_EVENTS);
+			char next[64];
+
+			snprintf(next, sizeof(next),
+				 "reduce the event list to at most %d events.",
+				 MAX_PMU_EVENTS);
+			diag_error("pmu.too_many_events", next,
+				   "too many PMU events (maximum %d)",
+				   MAX_PMU_EVENTS);
 			goto fail;
 		}
 		if (resolve_pmu_event(event, &type, &config) < 0) {
-			fprintf(stderr, "Error: unknown PMU event '%s'\n", event);
-			fprintf(stderr,
-				"  Next: run 'armstat --list' to see built-in PMU event names, or check the event name for typos.\n");
+			diag_error("pmu.unknown_event",
+				   "run 'armstat --list' to see built-in PMU event names, or check the event name for typos.",
+				   "unknown PMU event '%s'", event);
 			goto fail;
 		}
 		for (int i = 0; i < idx; i++) {
 			if (strcmp(seen_events[i], event) == 0) {
-				fprintf(stderr, "Error: duplicate PMU event '%s'\n",
-					event);
-				fprintf(stderr,
-					"  Next: remove the repeated event name.\n");
+				diag_error("pmu.duplicate_event",
+					   "remove the repeated event name.",
+					   "duplicate PMU event '%s'", event);
 				goto fail;
 			}
 		}
@@ -384,7 +427,9 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 
 	free(event_list);
 	if (idx <= 0) {
-		fprintf(stderr, "Error: PMU event list must not be empty\n");
+		diag_error("pmu.event_list_empty",
+			   "pass at least one event name, for example cycles,instructions.",
+			   "PMU event list must not be empty");
 		if (populate)
 			clear_pmu_metadata();
 		return -1;
@@ -421,6 +466,29 @@ const char *get_builtin_pmu_event_name(int index)
 		return NULL;
 	return pmu_catalog[index].name;
 }
+
+/*
+ * test_pmu_diagnostics.c includes this file with public symbols renamed.
+ * Skip these newer getters unless the including test has also renamed them,
+ * so the test object does not define duplicate global symbols.
+ */
+#if !defined(get_builtin_pmu_event_name) || \
+    (defined(get_builtin_pmu_event_description) && \
+     defined(get_builtin_pmu_event_unit))
+const char *get_builtin_pmu_event_description(int index)
+{
+	if (index < 0 || index >= PMU_CATALOG_SIZE)
+		return NULL;
+	return pmu_catalog[index].description;
+}
+
+const char *get_builtin_pmu_event_unit(int index)
+{
+	if (index < 0 || index >= PMU_CATALOG_SIZE)
+		return NULL;
+	return pmu_catalog[index].unit;
+}
+#endif
 
 static void clear_pmu_fds(void)
 {
@@ -692,11 +760,11 @@ static void prepare_pmu_fd_budget(int tracked)
 		limit.rlim_cur = updated.rlim_cur;
 
 	if (pmu_diagnostics && limit.rlim_cur < desired) {
-		fprintf(stderr,
-			"Warning: PMU needs up to %llu event fds plus runtime reserve, "
-			"but RLIMIT_NOFILE is %llu; reduce --cpu/events or raise ulimit -n\n",
-			(unsigned long long)required,
-			(unsigned long long)limit.rlim_cur);
+		diag_warning("pmu.fd_limit",
+			     "PMU needs up to %llu event fds plus runtime reserve, "
+			     "but RLIMIT_NOFILE is %llu; reduce --cpu/events or raise ulimit -n",
+			     (unsigned long long)required,
+			     (unsigned long long)limit.rlim_cur);
 	}
 }
 
@@ -723,11 +791,24 @@ static int open_pmu_counters_for_tracked_cpus(void)
 			if (fd < 0) {
 				int saved_errno = errno;
 
-				if (pmu_diagnostics)
-					fprintf(stderr,
-						"perf_event_open for '%s' on CPU %d failed: %s\n",
-						pmu_events[event].name ? pmu_events[event].name : "event",
-						cpu_id, strerror(saved_errno));
+				if (pmu_diagnostics) {
+					const char *name = pmu_events[event].name ?
+						pmu_events[event].name : "event";
+
+					/*
+					 * Preserve the legacy unprefixed human line;
+					 * JSON diagnostics still carry a warning code.
+					 */
+					if (diagnostics_json_enabled())
+						diag_warning("pmu.open_failed",
+							     "perf_event_open for '%s' on CPU %d failed: %s",
+							     name, cpu_id,
+							     strerror(saved_errno));
+					else
+						diag_info("perf_event_open for '%s' on CPU %d failed: %s",
+							  name, cpu_id,
+							  strerror(saved_errno));
+				}
 				pmu_cpu_count++;
 				clear_pmu_fds();
 				errno = saved_errno;
@@ -746,10 +827,18 @@ static int open_pmu_counters_for_tracked_cpus(void)
 				  PERF_IOC_FLAG_GROUP) < 0) {
 				int saved_errno = errno;
 
-				if (pmu_diagnostics)
-					fprintf(stderr,
-						"Failed to start PMU group on CPU %d: %s\n",
-						cpu_id, strerror(saved_errno));
+				if (pmu_diagnostics) {
+					/* Preserve the legacy unprefixed human line. */
+					if (diagnostics_json_enabled())
+						diag_warning("pmu.group_start_failed",
+							     "Failed to start PMU group on CPU %d: %s",
+							     cpu_id,
+							     strerror(saved_errno));
+					else
+						diag_info("Failed to start PMU group on CPU %d: %s",
+							  cpu_id,
+							  strerror(saved_errno));
+				}
 				pmu_cpu_count++;
 				clear_pmu_fds();
 				errno = saved_errno;
@@ -939,28 +1028,28 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 
 	if (pmu_diagnostics && !pmu_unscheduled_reported &&
 	    pmu_unscheduled_streak >= PMU_UNSCHEDULED_WARN_INTERVALS) {
-		fprintf(stderr,
-			"Warning: PMU group with %d event(s) was not scheduled on "
-			"all %d measured CPU(s) for %u consecutive intervals "
-			"(time_running did not advance); the group may exceed the "
-			"PMU's programmable counters or be blocked by another perf "
-			"user. PMU counters are unavailable for these intervals; "
-			"reduce the event list.\n",
-			pmu_event_count, measured_cpus, pmu_unscheduled_streak);
+		diag_warning("pmu.group_unscheduled_all",
+			     "PMU group with %d event(s) was not scheduled on "
+			     "all %d measured CPU(s) for %u consecutive intervals "
+			     "(time_running did not advance); the group may exceed the "
+			     "PMU's programmable counters or be blocked by another perf "
+			     "user. PMU counters are unavailable for these intervals; "
+			     "reduce the event list.",
+			     pmu_event_count, measured_cpus, pmu_unscheduled_streak);
 		pmu_unscheduled_reported = 1;
 	}
 	if (pmu_diagnostics && !pmu_partial_unscheduled_reported &&
 	    pmu_partial_unscheduled_streak >= PMU_UNSCHEDULED_WARN_INTERVALS) {
-		fprintf(stderr,
-			"Warning: PMU group with %d event(s) was not scheduled on "
-			"%d of %d measured CPU(s) for %u consecutive intervals "
-			"(time_running did not advance on those CPUs); per-CPU "
-			"counters are unavailable there, and summary PMU/IPC "
-			"requires all selected CPUs. The group may exceed the PMU's "
-			"programmable counters or be blocked by another perf user; "
-			"reduce the event list.\n",
-			pmu_event_count, unscheduled_cpus, measured_cpus,
-			pmu_partial_unscheduled_streak);
+		diag_warning("pmu.group_unscheduled_partial",
+			     "PMU group with %d event(s) was not scheduled on "
+			     "%d of %d measured CPU(s) for %u consecutive intervals "
+			     "(time_running did not advance on those CPUs); per-CPU "
+			     "counters are unavailable there, and summary PMU/IPC "
+			     "requires all selected CPUs. The group may exceed the PMU's "
+			     "programmable counters or be blocked by another perf user; "
+			     "reduce the event list.",
+			     pmu_event_count, unscheduled_cpus, measured_cpus,
+			     pmu_partial_unscheduled_streak);
 		pmu_partial_unscheduled_reported = 1;
 	}
 

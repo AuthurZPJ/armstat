@@ -109,12 +109,14 @@ Add estimated interval energy in J alongside power in mW.
 .TP
 .B \-l, \-\-list
 List groups, exact fields (with a groups= column), and PMU events as static
-metadata. Text is the default; \fB-f json\fR emits \fBlist_schema_version: 1\fR
-with groups, fields, and PMU events; \fB-o\fR writes the listing. It does not
-initialize collection or probe the platform. Measurement/view options are
-accepted but ignored; invalid values or combinations still fail parsing.
-Accepts only text/json and conflicts with \fB--probe\fR, \fB-D\fR, command mode,
-and non-text/json formats. Static output uses TempN labels. See PROBE AND LIST.
+metadata. Text is compact and adds a hint to use \fB-f json\fR. \fB-f json\fR
+emits \fBlist_schema_version: 2\fR with group objects (roles and opt-in
+policy), field metadata (json_path, description, availability, groups), PMU
+event metadata, and notes; \fB-o\fR writes the listing. It does not initialize
+collection or probe the platform. Measurement/view options are accepted but
+ignored; invalid values or combinations still fail parsing. Accepts only
+text/json and conflicts with \fB--probe\fR, \fB-D\fR, command mode, and
+non-text/json formats. Static output uses TempN labels. See PROBE AND LIST.
 .TP
 .B \-P, \-\-no-perf
 Disable perf-backed PMU collection and perf probing in \fB--probe\fR.
@@ -133,6 +135,27 @@ first selected CPU only, not scheduling or per-CPU availability. Discovery is
 independent of \fB-s\fR/\fB-H\fR. Cannot be combined with \fB-i\fR, \fB-n\fR,
 \fB-N\fR, \fB-J\fR, \fB-l\fR, \fB-D\fR, command mode, or non-text/json
 formats; \fB-P\fR conflicts with explicit PMU/IPC requests. See PROBE AND LIST.
+.TP
+.BI \-\-diagnostics " format"
+Select stderr diagnostics: \fBtext\fR (default) or \fBjson\fR (JSON Lines).
+JSON mode emits \fBdiagnostic_schema_version: 1\fR events and a final
+\fBresult\fR record; stdout is unchanged. Use \fB--diagnostics=json\fR or
+\fB--diagnostics json\fR; pre-scanning before normal parsing keeps CLI parse
+errors JSON. See DIAGNOSTICS, EVIDENCE, AND MCP.
+.TP
+.B \-\-require-complete
+Require bounded interval captures (\fB-n N\fR, N > 0) or \fB--bundle\fR to
+reach their requested intervals. An interrupted bounded capture exits 1 with
+\fBruntime.incomplete_capture\fR instead of the default 0. Rejected for
+unbounded captures and for command, probe, list, and Dump modes.
+.TP
+.BI \-\-bundle " directory"
+Write a new evidence directory: interval capture (NDJSON by default, or explicit
+\fB-f text/json/ndjson/csv\fR), \fBprobe.json\fR, \fBfields.json\fR,
+\fBversion.txt\fR, and \fBmanifest.json\fR. Existing directories are rejected
+and never overwritten. Conflicts with \fB-o\fR, \fB--probe\fR, \fB--list\fR,
+\fB-D\fR, and command mode. Use \fB-n N\fR and \fB--require-complete\fR for
+a strict bounded bundle. See DIAGNOSTICS, EVIDENCE, AND MCP.
 .TP
 .B \-d, \-\-debug
 Show initialization and runtime diagnostics on stderr. Interval mode reports
@@ -352,15 +375,17 @@ PMU/IPC requests.
 .PP
 \fB--list\fR is static metadata; it does not initialize collection or probe the
 platform. Text lists groups, exact fields (with a groups= column), and PMU
-events; \fB-f json\fR emits list_schema_version 1 groups, fields (id, scope,
-type, unit, label, json_key, groups), and pmu_events; \fB-o\fR writes it.
-Measurement/view options are accepted but ignored; invalid values or
-combinations
-still fail parsing. \fB--list\fR accepts only text/json and conflicts with
-\fB--probe\fR, \fB-D\fR, command mode, and non-text/json formats. Static output
-uses TempN labels; runtime headers use discovered labels. The source-tree
-reference documents every probe/list field, text/JSON error representation, and
-removed schema-2 field.
+events, plus a hint to use \fB-f json\fR. \fB-f json\fR emits
+\fBlist_schema_version: 2\fR with group objects (name, aliases, description,
+field_group, row_group, enables_cpu_rows, included_in_all, opt_in), field
+metadata (id, scope, type, unit, label, json_key, json_path, description,
+availability, groups), PMU event metadata (name, description, unit, json_paths),
+and notes; \fB-o\fR writes it. Measurement/view options are accepted but
+ignored; invalid values or combinations still fail parsing. \fB--list\fR
+accepts only text/json and conflicts with \fB--probe\fR, \fB-D\fR, command
+mode, and non-text/json formats. Static output uses TempN labels; runtime
+headers use discovered labels. The source-tree reference documents every
+probe/list field, error representation, and removed schema-2 field.
 
 .SH EXPORTS
 JSON, NDJSON, and CSV use \fBschema_version=9\fR; bundled plotting loaders
@@ -410,6 +435,47 @@ with \fBcompare__\fR; a single input keeps its name and legend unless
 plots) on a single input to inspect series. Full plotting and boundary rules
 are in the reference.
 
+.SH DIAGNOSTICS, EVIDENCE, AND MCP
+\fB--diagnostics=json\fR writes one JSON Lines diagnostic object per line on
+stderr with \fBdiagnostic_schema_version: 1\fR: levels error (code, message,
+next), warning (code, message), info/debug (message; debug needs \fB-d\fR),
+and a final result (status, exit_code, mode, requested/emitted intervals,
+complete, interrupted_by). Errors, help, version, list, probe, dump, command,
+interval, and bundle runs emit a result. Stdout remains the normal output;
+diagnostics only wrap armstat's own stderr. Interval counters are populated for
+interval and bundle captures and are null for other modes (including command
+mode in this implementation). \fB--require-complete\fR applies only to bounded
+interval or bundle captures with \fB-n N\fR, N > 0; an interrupted bounded
+capture otherwise exits 0, but with it emits \fBruntime.incomplete_capture\fR
+and exits 1. An unbounded capture (\fB-n 0\fR) has no finite target and cannot
+use it. Command-mode child stderr is not wrapped and may interleave with JSON
+lines; use \fB-o FILE\fR. In a bundle, the forked probe sidecar shares stderr
+and emits no second result.
+.PP
+\fB--bundle DIR\fR creates a new directory (existing paths are rejected) with
+the interval capture, \fBprobe.json\fR (probe schema 2), \fBfields.json\fR
+(list schema v2), \fBversion.txt\fR, and \fBmanifest.json\fR (manifest schema
+1). The probe sidecar is produced by a forked armstat probe child with the same
+permissions and CPU/Busy-source/PMU/IPC selection; it is open-only.
+Probe/fields/version failure removes the new directory; later initialization or
+capture failure keeps it and writes an error/interrupted manifest. The capture
+defaults to NDJSON; use \fB-f text\fR, \fB-f json\fR, \fB-f ndjson\fR, or
+\fB-f csv\fR to choose another format. See the reference for
+manifest fields, lifecycle, and failure rules.
+.PP
+\fBarmstat-mcp\fR (installed in \fBPREFIX/bin\fR) is a local stdio MCP adapter
+using newline-delimited JSON-RPC 2.0 on stdin/stdout; logs go to stderr. It
+provides \fBarmstat_list\fR, \fBarmstat_probe\fR, \fBarmstat_capture\fR, and
+\fBarmstat_bundle\fR, resolves armstat via \fB--armstat\fR, \fBARMSTAT_BIN\fR,
+or PATH, and supports \fB--self-test\fR and \fB--verbose\fR. Capture/bundle
+tools require bounded iterations (1-3600), force JSON diagnostics and
+\fB--require-complete\fR, enforce timeouts, and return structured errors;
+\fBarmstat_bundle\fR requires a new directory. It has no command-mode tool and
+is local-only; on non-ARM hosts list metadata still works while probe/capture
+return structured errors. JSON Schemas are installed under
+\fBPREFIX/share/armstat/schemas\fR; the reference and schemas README document
+their files and limits.
+
 .SH LIMITATIONS
 armstat is an interval sampler for ARM64 Linux servers. It does not replace
 cpupower (freq/governor policy management), lm-sensors (full sensor discovery
@@ -440,10 +506,14 @@ describes soak tests and limits.
 Without a command, zero means the operation and checked output flush succeeded.
 An interval capture stopped by INT, TERM, HUP, or QUIT also exits 0; a bounded
 capture interrupted before its requested count reports the completed count on
-stderr (see SIGNALS).
+stderr (see SIGNALS), unless \fB--require-complete\fR is set, which makes that
+case exit 1 with \fBruntime.incomplete_capture\fR. A bundle whose probe,
+fields, or version pre-capture step fails removes the new directory and exits 1;
+later bundle failures retain the directory and manifest and exit 1.
 One means invalid arguments, initialization or collection failure, an unusable
 selection, or an output write/finalization failure. Closed pipes are handled as
-EPIPE so resources are cleaned up before exit.
+EPIPE so resources are cleaned up before exit. JSON diagnostics always emit a
+result with the process exit status but do not change exit-code meanings.
 .PP
 After successful command measurement and output, return the command's exit
 code: 127 for a command not found, 126 for other exec failures, and 128 plus the
@@ -452,9 +522,13 @@ overriding the command status.
 .SH EXAMPLES
 .nf
 armstat --probe
+armstat --list -f json -o fields.json
+armstat --diagnostics=json --require-complete -S -f json -o capture.json -i 1 -n 5
+armstat --bundle evidence -a -f ndjson -i 1 -n 300
 armstat -q -- sleep 2
 armstat -s cpu
 armstat -s all
+armstat-mcp --self-test
 armstat-plot-summary before.json after.json --preset freq --label before --label after
 armstat-plot-cpu before.csv after.csv --y busy --start-time 2026-03-28T10:40:00+08:00
 .fi
@@ -462,8 +536,11 @@ armstat-plot-cpu before.csv after.csv --y busy --start-time 2026-03-28T10:40:00+
 .SH FILES
 The installed README and integration reference are under
 \fBPREFIX/share/doc/armstat\fR; the default PREFIX is /usr.
-The reference covers architecture, formulas, export details, plotting, and
-release acceptance. Shared plotting modules are in PREFIX/share/armstat.
+The reference covers architecture, formulas, export details, plotting,
+diagnostics, evidence bundles, MCP, and release acceptance. Shared plotting
+modules and JSON Schemas (with their README) are in
+\fBPREFIX/share/armstat\fR and \fBPREFIX/share/armstat/schemas\fR;
+\fBarmstat-mcp\fR is installed in \fBPREFIX/bin\fR.
 .SH SEE ALSO
 .BR perf (1),
 .BR turbostat (8)

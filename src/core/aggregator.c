@@ -15,6 +15,7 @@
 #include "idle_backend.h"
 #include "sysstat.h"
 #include "cpu_inventory.h"
+#include "diagnostics.h"
 
 /* Previous raw counters for delta calculation */
 static struct raw_counters prev_counters;
@@ -150,9 +151,9 @@ static void warn_cpu_truncation(const struct sys_snapshot *raw, int cpu_count)
 	if (!sys_snapshot_get_cpu_truncated(raw) || warned)
 		return;
 
-	fprintf(stderr,
-		"WARNING: System has %d online CPUs, monitoring %d representable CPUs (MAX_CPUS=%d)\n",
-		raw->cpu_count, cpu_count, MAX_CPUS);
+	diag_warning("aggregator.cpu_truncated",
+		     "System has %d online CPUs, monitoring %d representable CPUs (MAX_CPUS=%d)",
+		     raw->cpu_count, cpu_count, MAX_CPUS);
 	warned = 1;
 }
 

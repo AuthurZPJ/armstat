@@ -18,6 +18,7 @@
 #include <limits.h>
 
 #include "cpu_inventory.h"
+#include "diagnostics.h"
 
 /*
  * cpu_catalog - Centralized CPU information store (private; access via the
@@ -305,7 +306,8 @@ static int parse_cpu_filter_list(const char *list)
 	char *saveptr = NULL;
 
 	if (!list || !*list || list_has_empty_token(list, 0)) {
-		fprintf(stderr, "Error: --cpu requires a non-empty CPU list\n");
+		diag_error("cpu.list_empty", NULL,
+			   "--cpu requires a non-empty CPU list");
 		return -1;
 	}
 
@@ -324,7 +326,8 @@ static int parse_cpu_filter_list(const char *list)
 
 		token = trim_token(token);
 		if (!*token) {
-			fprintf(stderr, "Error: --cpu contains an empty token\n");
+			diag_error("cpu.list_empty_token", NULL,
+				   "--cpu contains an empty token");
 			free(copy);
 			return -1;
 		}
@@ -333,15 +336,17 @@ static int parse_cpu_filter_list(const char *list)
 		if (dash) {
 			*dash = '\0';
 			if (strchr(dash + 1, '-')) {
-				fprintf(stderr, "Error: invalid --cpu range '%s-%s'\n",
-					token, dash + 1);
+				diag_error("cpu.range_syntax", NULL,
+					   "invalid --cpu range '%s-%s'",
+					   token, dash + 1);
 				free(copy);
 				return -1;
 			}
 			if (parse_cpu_id_strict(trim_token(token), &start) < 0 ||
 			    parse_cpu_id_strict(trim_token(dash + 1), &end) < 0 ||
 			    start > end) {
-				fprintf(stderr, "Error: invalid --cpu range\n");
+				diag_error("cpu.range_invalid", NULL,
+					   "invalid --cpu range");
 				free(copy);
 				return -1;
 			}
@@ -354,7 +359,8 @@ static int parse_cpu_filter_list(const char *list)
 		} else {
 			if (parse_cpu_id_strict(token, &start) < 0 ||
 			    cpu_filter_add(start) < 0) {
-				fprintf(stderr, "Error: invalid --cpu id '%s'\n", token);
+				diag_error("cpu.id_invalid", NULL,
+					   "invalid --cpu id '%s'", token);
 				free(copy);
 				return -1;
 			}
@@ -363,7 +369,8 @@ static int parse_cpu_filter_list(const char *list)
 
 	free(copy);
 	if (cpu_filter_count <= 0) {
-		fprintf(stderr, "Error: --cpu did not contain any CPU IDs\n");
+		diag_error("cpu.list_no_ids", NULL,
+			   "--cpu did not contain any CPU IDs");
 		return -1;
 	}
 
@@ -695,7 +702,8 @@ int set_cpu_inventory_filter(const char *cpu_list)
 		return 0;
 	}
 	if (!*cpu_list) {
-		fprintf(stderr, "Error: --cpu filter must not be empty\n");
+		diag_error("cpu.filter_empty", NULL,
+			   "--cpu filter must not be empty");
 		return -1;
 	}
 
@@ -731,9 +739,9 @@ int init_cpu_inventory(void)
 
 	inventory_build();
 	if (cpu_filter_enabled && cpu_inv.tracked_count <= 0) {
-		fprintf(stderr, "Error: --cpu filter does not match any online CPU\n");
-		fprintf(stderr,
-			"  Next: check online CPUs in /sys/devices/system/cpu/online or adjust --cpu.\n");
+		diag_error("cpu.filter_no_match",
+			   "check online CPUs in /sys/devices/system/cpu/online or adjust --cpu.",
+			   "--cpu filter does not match any online CPU");
 		return -1;
 	}
 	inventory_initialized = 1;

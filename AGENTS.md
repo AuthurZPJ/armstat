@@ -14,7 +14,8 @@ Compile-time limits: `MAX_CPUS = 1024`, `MAX_PMU_EVENTS = 16`.
 | `make test` | All regression and smoke tests |
 | `make analyze` | GCC/Clang path-sensitive analysis |
 | `make target-test` | ARM64 Linux runtime acceptance |
-| `make install`, `make uninstall` | Install/remove under `PREFIX` (default `/usr`) |
+| `make schemas`, `make schema-check` | Regenerate checked-in JSON Schemas / verify they match `--list -f json` |
+| `make install`, `make uninstall` | Install/remove under `PREFIX` (default `/usr`), including `armstat-mcp` and `schemas/` |
 
 Use `CROSS_COMPILE=aarch64-linux-gnu-` for cross builds and `O=/path/to/output`
 for out-of-tree builds. Tests must pass; host structural/export checks do not
@@ -25,7 +26,9 @@ prove ARM telemetry behavior. Validate runtime metrics on the target hardware.
 - On a non-ARM host, run host checks with an isolated build
   (`make O=/tmp/armstat-build test`). Target acceptance and NDJSON runtime are
   skipped or unavailable, rendering skips without matplotlib, and terminal
-  tests need a working PTY. See the
+  tests need a working PTY. `make test` also runs the hermetic
+  `armstat-mcp --self-test` and `generate_schemas.py --check`; real MCP
+  probe/capture/bundle runs still require ARM64 Linux sources. See the
   [build and validation matrix](docs/REFERENCE.md#build-and-validation).
 - Root `armstat`, compiled `tests/test_*` binaries, and `.armstat-*` are ignored
   build outputs. Build with `O=...` or run `make clean`; do not run or link
@@ -38,12 +41,16 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
 
 | Change | Owning code | Main checks |
 |---|---|---|
-| Field or column group | [columns.c](src/output/columns.c) (`all_fields[]`), getters in [formatter_values.c](src/output/formatter_values.c), CLI groups in [armstat_cli.c](src/app/armstat_cli.c) (`column_groups[]`) | `test_column_selection.c`, `test_runtime_smoke.c`, `--list -f json` |
-| CLI option or validation | [armstat_cli.c](src/app/armstat_cli.c): option table, parser/validators, help | `test_column_selection.c`, `test_cli_smoke.sh`, target tests |
-| Probe field | [probe.h](src/app/probe.h) report struct; `probe_fields[]` and collectors in [probe.c](src/app/probe.c) | `test_probe_output.c`, target tests |
-| Export format or schema | `src/output/formatter_*`, [armstat_loader.py](scripts/armstat_loader.py), schema in [plot_core.py](scripts/plot_core.py) | `test_plot_loaders.py`, `test_csv_streaming.py`, `test_ndjson_runtime.py` |
+| Field, column group, list v2 metadata | [columns.c](src/output/columns.c) (`all_fields[]`, descriptions/availability), getters in [formatter_values.c](src/output/formatter_values.c), CLI groups in [armstat_cli.c](src/app/armstat_cli.c) (`column_groups[]`, list JSON/text) | `test_column_selection.c`, `test_runtime_smoke.c`, `test_cli_smoke.sh`, `--list -f json`, `make schema-check`, target tests |
+| CLI option or validation | [armstat_cli.c](src/app/armstat_cli.c): option table, parser/validators, help, diagnostics prescan, bundle/require-complete validation | `test_column_selection.c`, `test_cli_smoke.sh`, target tests |
+| Structured diagnostics | [diagnostics.c](src/core/diagnostics.c), [diagnostics.h](src/core/diagnostics.h); result emission and mode selection in [armstat.c](src/app/armstat.c); option/prescan in [armstat_cli.c](src/app/armstat_cli.c) | `test_cli_smoke.sh`, target tests, `--diagnostics=json` examples in [schemas/README.md](schemas/README.md) |
+| Evidence bundle and manifest | [evidence.c](src/app/evidence.c), [evidence.h](src/app/evidence.h); bundle orchestration and probe sidecar in [armstat.c](src/app/armstat.c); [manifest schema](schemas/armstat-manifest-v1.schema.json) | target tests, `armstat-mcp --self-test`, `make schema-check` |
+| JSON Schemas and generator | [schemas/](schemas/), [schemas/README.md](schemas/README.md), [generate_schemas.py](scripts/generate_schemas.py) | `make schemas`, `make schema-check` (also part of `make test`) |
+| MCP adapter | [armstat_mcp.py](scripts/armstat_mcp.py), installed as `armstat-mcp`; tool wrappers consume list/probe/capture/bundle interfaces | `python3 scripts/armstat_mcp.py --self-test` (part of `make test`); real probe/capture/bundle require ARM64 Linux |
+| Probe field | [probe.h](src/app/probe.h) report struct; `probe_fields[]` and collectors in [probe.c](src/app/probe.c) | `test_probe_output.c`, [probe schema](schemas/armstat-probe-v2.schema.json), target tests |
+| Export format or schema | `src/output/formatter_*`, [armstat_loader.py](scripts/armstat_loader.py), constants in [plot_core.py](scripts/plot_core.py); interval/list/probe/diagnostics/manifest schemas under [schemas/](schemas/) | `test_plot_loaders.py`, `test_csv_streaming.py`, `test_ndjson_runtime.py`, `make schema-check` |
 | Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py) | `test_plot_loaders.py`, `test_plot_render.py` |
-| Startup or sampling loop | [armstat.c](src/app/armstat.c): phased init helpers and `run_loop` helpers | `test_runtime_smoke.c`, `test_command.c`, `test_target_arm64.sh` |
+| Startup, sampling loop, result and bundle lifecycle | [armstat.c](src/app/armstat.c): phased init helpers, `run_loop` helpers, mode/result emission, evidence-bundle orchestration | `test_runtime_smoke.c`, `test_command.c`, `test_cli_smoke.sh`, `test_target_arm64.sh` |
 
 ## Code and Documentation
 
@@ -56,11 +63,24 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   option/behavior summary in `man/armstat.8` only where behavior changed, and
   link to the reference instead of repeating full schemas or contracts. Update
   or add tests for the changed behavior.
+- `list_schema_version: 2`, `diagnostic_schema_version: 1`, and evidence
+  `manifest_schema_version: 1` are machine contracts alongside interval
+  `schema_version: 9` and probe `probe_schema_version: 2`. Keep
+  [schemas/README.md](schemas/README.md) as the schema guide; regenerate
+  checked-in schemas with `make schemas` and verify with `make schema-check`
+  whenever list metadata, interval fields, probe, diagnostics, or manifest
+  shapes change. Do not hand-edit generated schemas.
+- MCP tools are a local stdio front end over the same CLI contracts, not a
+  second implementation of telemetry. Keep tool arguments, forced flags
+  (`--diagnostics=json`, `--require-complete`, bounded `-n`), timeouts, and
+  error mappings aligned with [armstat_mcp.py](scripts/armstat_mcp.py) and the
+  reference; do not expose a daemon or remote transport through it.
 - Extend existing documents before adding Markdown files. README covers usage
   and examples; the reference pair is the single source for architecture,
-  formulas, full schemas, exports, plotting, and release validation;
-  `man/armstat.8` is the installed CLI manual. Do not copy complete contracts
-  into README or man.
+  formulas, full contracts, exports, plotting, diagnostics, bundles, MCP, and
+  release validation; `schemas/README.md` documents schema validation examples
+  and limits; `man/armstat.8` is the installed CLI manual. Do not copy complete
+  contracts into README or man.
 - Keep shared metadata single-sourced (field/group tables, probe report fields,
   plot helpers) and split long dispatch/parsing functions before extending
   them; do not add parallel lists that can drift.

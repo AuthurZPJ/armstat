@@ -129,6 +129,8 @@ struct field_desc {
 	enum field_series series; /* Indexed field family, if any */
 	int series_index;         /* Index within the field family */
 	int *enabled_ptr;         /* Pointer to show_* variable */
+	const char *description;  /* Concise English semantics for tools and AI */
+	const char *availability; /* Special platform prerequisite, or NULL */
 
 	/* Getter functions - based on type */
 	union {

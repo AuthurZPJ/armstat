@@ -75,8 +75,14 @@ MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 test -x "$stage_dir/usr/bin/armstat"
 test -x "$stage_dir/usr/bin/armstat-plot-summary"
 test -x "$stage_dir/usr/bin/armstat-plot-cpu"
+test -x "$stage_dir/usr/bin/armstat-mcp"
 test -r "$stage_dir/usr/share/armstat/plot_utils.py"
 test -r "$stage_dir/usr/share/armstat/armstat_loader.py"
+test -r "$stage_dir/usr/share/armstat/schemas/armstat-list-v2.schema.json"
+test -r "$stage_dir/usr/share/armstat/schemas/armstat-interval-v9.schema.json"
+test -r "$stage_dir/usr/share/armstat/schemas/armstat-probe-v2.schema.json"
+test -r "$stage_dir/usr/share/armstat/schemas/armstat-diagnostics-v1.schema.json"
+test -r "$stage_dir/usr/share/armstat/schemas/armstat-manifest-v1.schema.json"
 test -r "$stage_dir/usr/share/man/man8/armstat.8"
 test -r "$stage_dir/usr/share/doc/armstat/COPYING"
 test -r "$stage_dir/usr/share/doc/armstat/VERSION"
@@ -86,6 +92,7 @@ test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.zh-CN.md"
 "$stage_dir/usr/bin/armstat-plot-summary" --help >/dev/null
 "$stage_dir/usr/bin/armstat-plot-cpu" --help >/dev/null
+"$stage_dir/usr/bin/armstat-mcp" --self-test >/dev/null
 
 MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 	DESTDIR="$stage_dir" PREFIX=/usr uninstall
@@ -93,6 +100,7 @@ MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 test ! -e "$stage_dir/usr/bin/armstat"
 test ! -e "$stage_dir/usr/bin/armstat-plot-summary"
 test ! -e "$stage_dir/usr/bin/armstat-plot-cpu"
+test ! -e "$stage_dir/usr/bin/armstat-mcp"
 test ! -e "$stage_dir/usr/share/armstat"
 test ! -e "$stage_dir/usr/share/man/man8/armstat.8"
 test ! -e "$stage_dir/usr/share/doc/armstat"

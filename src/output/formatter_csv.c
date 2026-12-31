@@ -9,6 +9,7 @@
 #include "formatter_machine.h"
 #include "formatter_section.h"
 #include "pmu.h"
+#include "diagnostics.h"
 
 static int csv_header_printed;
 
@@ -333,11 +334,11 @@ int serialize_csv(const struct interval_record *rec)
 	get_csv_layout(&layout);
 	if (csv_header_printed &&
 	    memcmp(&layout, &initial_csv_layout, sizeof(layout))) {
-		fprintf(stderr,
-			"Error: CSV columns changed during sampling; stopped before "
-			"writing a mismatched row.\n"
-			"  Restart capture for the new capabilities, or use JSON/NDJSON "
-			"for changing column sets.\n");
+		diag_error("output.csv_columns_changed", NULL,
+			   "CSV columns changed during sampling; stopped before "
+			   "writing a mismatched row.\n"
+			   "  Restart capture for the new capabilities, or use JSON/NDJSON "
+			   "for changing column sets.");
 		return -1;
 	}
 	active_csv_layout = layout;

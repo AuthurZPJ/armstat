@@ -1,0 +1,626 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "armstat --probe JSON report (probe_schema_version 2)",
+  "description": "Single JSON object emitted by armstat --probe -f json. Optional identity, source, and sensor values are null when unavailable; candidate arrays are capped at 16 entries.",
+  "type": "object",
+  "required": [
+    "probe_schema_version",
+    "armstat_version",
+    "hostname",
+    "arch",
+    "kernel_release",
+    "cpu_model",
+    "cpu_implementer",
+    "cpu_part",
+    "midr",
+    "euid",
+    "perf_event_paranoid",
+    "cpu",
+    "idle",
+    "busy_source",
+    "nohz_full_cpus",
+    "cpufreq",
+    "uncore_frequency",
+    "package_power",
+    "temperature",
+    "memory_bandwidth",
+    "pmu"
+  ],
+  "properties": {
+    "probe_schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "armstat_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hostname": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "arch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kernel_release": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cpu_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cpu_implementer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cpu_part": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "midr": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "euid": {
+      "type": "integer"
+    },
+    "perf_event_paranoid": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cpu": {
+      "$ref": "#/$defs/cpu"
+    },
+    "idle": {
+      "$ref": "#/$defs/idle"
+    },
+    "busy_source": {
+      "$ref": "#/$defs/busy_source"
+    },
+    "nohz_full_cpus": {
+      "type": "integer"
+    },
+    "cpufreq": {
+      "$ref": "#/$defs/cpufreq"
+    },
+    "uncore_frequency": {
+      "$ref": "#/$defs/uncore_frequency"
+    },
+    "package_power": {
+      "$ref": "#/$defs/package_power"
+    },
+    "temperature": {
+      "$ref": "#/$defs/temperature"
+    },
+    "memory_bandwidth": {
+      "$ref": "#/$defs/memory_bandwidth"
+    },
+    "pmu": {
+      "$ref": "#/$defs/pmu"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "cpu": {
+      "type": "object",
+      "description": "CPU inventory and topology.",
+      "required": [
+        "online",
+        "tracked",
+        "selected",
+        "sockets",
+        "cores_per_socket",
+        "cpus_per_core",
+        "numa_nodes"
+      ],
+      "properties": {
+        "online": {
+          "type": "integer"
+        },
+        "tracked": {
+          "type": "integer"
+        },
+        "selected": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "sockets": {
+          "type": "integer"
+        },
+        "cores_per_socket": {
+          "type": "integer"
+        },
+        "cpus_per_core": {
+          "type": "integer"
+        },
+        "numa_nodes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "idle": {
+      "type": "object",
+      "description": "Idle-state discovery and names (up to 16 states).",
+      "required": [
+        "backend",
+        "states",
+        "names"
+      ],
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "states": {
+          "type": "integer"
+        },
+        "names": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "busy_source": {
+      "type": "object",
+      "description": "Busy/Idle source requested and effective hint names.",
+      "required": [
+        "requested",
+        "effective"
+      ],
+      "properties": {
+        "requested": {
+          "type": "string"
+        },
+        "effective": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cpufreq": {
+      "type": "object",
+      "description": "cpufreq discovery; fields other than available are null when unavailable.",
+      "required": [
+        "available",
+        "cpu",
+        "driver",
+        "cpuinfo_cur_freq",
+        "scaling_cur_freq",
+        "source"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "cpu": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpuinfo_cur_freq": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scaling_cur_freq": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "uncore_frequency": {
+      "type": "object",
+      "description": "Uncore/devfreq frequency discovery.",
+      "required": [
+        "supported",
+        "device",
+        "mhz",
+        "candidate_count",
+        "candidates"
+      ],
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "device": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mhz": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "candidate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "package_power": {
+      "type": "object",
+      "description": "Package power sensor discovery.",
+      "required": [
+        "available",
+        "mw",
+        "source",
+        "candidate_count",
+        "candidates"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "mw": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tempSensor": {
+      "type": "object",
+      "description": "One labeled temperature sensor; value_mc is null when unavailable.",
+      "required": [
+        "slot",
+        "label",
+        "source",
+        "path",
+        "value_mc"
+      ],
+      "properties": {
+        "slot": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "value_mc": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "temperature": {
+      "type": "object",
+      "description": "Labeled temperature sensor discovery (up to 16 entries).",
+      "required": [
+        "policy",
+        "sensor_count",
+        "per_core_power",
+        "sensors"
+      ],
+      "properties": {
+        "policy": {
+          "type": "string"
+        },
+        "sensor_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "per_core_power": {
+          "type": "boolean"
+        },
+        "sensors": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/tempSensor"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "memory_bandwidth": {
+      "type": "object",
+      "description": "Memory-bandwidth source discovery.",
+      "required": [
+        "supported",
+        "source",
+        "candidate_count",
+        "candidates"
+      ],
+      "properties": {
+        "supported": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "candidate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "pmu": {
+      "type": "object",
+      "description": "Open-only PMU probe. cycles_errno/cycles_error and requested_errno/requested_error are null together or populated together; requested_open may be null when the open result is unavailable.",
+      "required": [
+        "no_perf",
+        "cycles",
+        "probe_cpu",
+        "cycles_errno",
+        "cycles_error",
+        "requested_events",
+        "requested_open",
+        "requested_errno",
+        "requested_error",
+        "note"
+      ],
+      "properties": {
+        "no_perf": {
+          "type": "boolean"
+        },
+        "cycles": {
+          "type": "boolean"
+        },
+        "probe_cpu": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cycles_errno": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cycles_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requested_events": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        },
+        "requested_open": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requested_errno": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requested_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "cycles_errno": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cycles_errno"
+            ]
+          },
+          "then": {
+            "properties": {
+              "cycles_error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "cycles_error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "cycles_errno": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "cycles_errno"
+            ]
+          },
+          "then": {
+            "properties": {
+              "cycles_error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "cycles_error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "requested_errno": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requested_errno"
+            ]
+          },
+          "then": {
+            "properties": {
+              "requested_error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "requested_error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "requested_errno": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "requested_errno"
+            ]
+          },
+          "then": {
+            "properties": {
+              "requested_error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "requested_error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "requested_events": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "requested_events"
+            ]
+          },
+          "then": {
+            "properties": {
+              "requested_open": {
+                "type": "null"
+              },
+              "requested_errno": {
+                "type": "null"
+              },
+              "requested_error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "requested_open",
+              "requested_errno",
+              "requested_error"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

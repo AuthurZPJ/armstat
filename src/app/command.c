@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "command.h"
+#include "diagnostics.h"
 
 static volatile sig_atomic_t command_pid;
 static volatile sig_atomic_t resume_requested;
@@ -229,8 +230,9 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 		n = read(errors[0], &exec_error, sizeof(exec_error));
 	} while (n < 0 && errno == EINTR);
 	if (n == sizeof(exec_error))
-		fprintf(stderr, "Error: cannot execute %s: %s\n",
-			argv[0], strerror(exec_error));
+		diag_error("command.exec_failed", NULL,
+			   "cannot execute %s: %s",
+			   argv[0], strerror(exec_error));
 	goto out;
 
 failure:
@@ -243,10 +245,12 @@ failure:
 			;
 	}
 	if (saved_errno == EINTR)
-		fprintf(stderr, "Error: command monitoring interrupted before launch\n");
+		diag_error("command.interrupted", NULL,
+			   "command monitoring interrupted before launch");
 	else
-		fprintf(stderr, "Error: command monitoring failed: %s\n",
-			strerror(saved_errno));
+		diag_error("command.monitor_failed", NULL,
+			   "command monitoring failed: %s",
+			   strerror(saved_errno));
 out:
 	if (mask_saved)
 		sigprocmask(SIG_BLOCK, &blocked, NULL);
@@ -254,8 +258,8 @@ out:
 	if (tty_fd >= 0 && child_group > 0 &&
 	    tcgetpgrp(tty_fd) == child_group &&
 	    tcsetpgrp(tty_fd, getpgrp()) < 0) {
-		fprintf(stderr, "Error: failed to restore terminal: %s\n",
-			strerror(errno));
+		diag_error("command.terminal_restore", NULL,
+			   "failed to restore terminal: %s", strerror(errno));
 		result = -1;
 	}
 	if (tty_fd >= 0)

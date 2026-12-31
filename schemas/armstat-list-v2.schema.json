@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "armstat --list JSON output (list_schema_version 2)",
+  "description": "Static field and group registry emitted by armstat --list -f json. This is a single JSON document; measurement options do not change it.",
+  "type": "object",
+  "required": [
+    "list_schema_version",
+    "groups",
+    "fields",
+    "pmu_events",
+    "notes"
+  ],
+  "properties": {
+    "list_schema_version": {
+      "type": "integer",
+      "const": 2,
+      "description": "List metadata schema version."
+    },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/group"
+      }
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/field"
+      }
+    },
+    "pmu_events": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/pmuEvent"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "group": {
+      "type": "object",
+      "description": "A selectable column group, its aliases, and its row-level role.",
+      "required": [
+        "aliases",
+        "description",
+        "enables_cpu_rows",
+        "field_group",
+        "included_in_all",
+        "name",
+        "opt_in",
+        "row_group"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "field_group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row_group": {
+          "enum": [
+            "cpu",
+            "none",
+            "package"
+          ]
+        },
+        "enables_cpu_rows": {
+          "type": "boolean"
+        },
+        "included_in_all": {
+          "type": "boolean"
+        },
+        "opt_in": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "field": {
+      "type": "object",
+      "description": "A stable field ID and its output mapping and grouping metadata.",
+      "required": [
+        "availability",
+        "description",
+        "groups",
+        "id",
+        "json_key",
+        "json_path",
+        "label",
+        "scope",
+        "type",
+        "unit"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "cpu",
+            "package",
+            "summary"
+          ]
+        },
+        "type": {
+          "enum": [
+            "boolean",
+            "int",
+            "number",
+            "string"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "json_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "json_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "availability": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "pmuEvent": {
+      "type": "object",
+      "description": "A built-in PMU counter name and the interval JSON paths it can populate.",
+      "required": [
+        "description",
+        "json_paths",
+        "name",
+        "unit"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "json_paths": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -28,6 +28,7 @@
 #include "formatter.h"
 #include "formatter_section.h"
 #include "sysstat.h"
+#include "diagnostics.h"
 
 static unsigned long long prev_collector_time_us;
 
@@ -48,8 +49,9 @@ static int capture_collector_time(struct collector_time *sample_time)
 		return -1;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &monotonic) < 0) {
-		fprintf(stderr, "Error: clock_gettime(CLOCK_MONOTONIC) failed: %s\n",
-			strerror(errno));
+		diag_error("collector.monotonic_clock", NULL,
+			   "clock_gettime(CLOCK_MONOTONIC) failed: %s",
+			   strerror(errno));
 		return -1;
 	}
 	sample_time->monotonic_us =
@@ -69,7 +71,8 @@ static int capture_collector_time(struct collector_time *sample_time)
 
 	fallback = time(NULL);
 	if (fallback == (time_t)-1) {
-		fprintf(stderr, "Error: time() failed while reading realtime clock\n");
+		diag_error("collector.realtime_clock", NULL,
+			   "time() failed while reading realtime clock");
 		return -1;
 	}
 	sample_time->realtime_seconds = fallback;
@@ -86,8 +89,9 @@ static void disable_cpuidle_with_warning(const char *reason)
 	close_cpuidle();
 
 	if (reason && *reason)
-		fprintf(stderr, "Warning: %s, disabling cpuidle split LPI reporting\n",
-			reason);
+		diag_warning("collector.cpuidle_disabled",
+			     "%s, disabling cpuidle split LPI reporting",
+			     reason);
 	enable_cpuidle(0);
 }
 
@@ -162,12 +166,14 @@ int rebuild_hotplug_dependent_state(void)
 	 */
 	close_cpufreq();
 	if (init_cpufreq() < 0) {
-		fprintf(stderr, "Error: failed to rebuild cpufreq state after CPU topology change\n");
+		diag_error("collector.cpufreq_rebuild", NULL,
+			   "failed to rebuild cpufreq state after CPU topology change");
 		return -1;
 	}
 
 	if (realloc_sample_cache(tracked) < 0) {
-		fprintf(stderr, "Error: failed to rebuild sample cache after CPU topology change\n");
+		diag_error("collector.sample_cache_rebuild", NULL,
+			   "failed to rebuild sample cache after CPU topology change");
 		close_cpufreq();
 		return -1;
 	}
@@ -175,7 +181,8 @@ int rebuild_hotplug_dependent_state(void)
 	sync_cpuidle_runtime_state(1);
 	if (get_pmu_event_count() > 0 && rebuild_pmu_events() < 0 &&
 	    pmu_diagnostics_enabled())
-		fprintf(stderr, "Warning: PMU rebuild failed after CPU topology change; PMU columns will be unavailable\n");
+		diag_warning("collector.pmu_rebuild",
+			     "PMU rebuild failed after CPU topology change; PMU columns will be unavailable");
 
 	/*
 	 * topology is derived from cpu_catalog and must be refreshed whenever
@@ -185,7 +192,8 @@ int rebuild_hotplug_dependent_state(void)
 	 */
 	close_topology();
 	if (init_topology() < 0)
-		fprintf(stderr, "Warning: failed to refresh topology after CPU topology change\n");
+		diag_warning("collector.topology_refresh",
+			     "failed to refresh topology after CPU topology change");
 	reset_aggregator();
 	return 0;
 }

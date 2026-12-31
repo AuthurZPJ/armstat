@@ -31,6 +31,9 @@ grep -F -- "'-' writes stdout" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--Dump" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--no-perf" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--quiet-all" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--diagnostics <fmt>" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--require-complete" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--bundle <dir>" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "0 = unlimited" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "default: 0 = unlimited" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "text, json, ndjson, csv" "$tmp_dir/help.txt" >/dev/null
@@ -45,15 +48,37 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     data = json.load(stream)
-assert data["list_schema_version"] == 1
-assert "cpu" in data["groups"] and "all" in data["groups"]
+assert data["list_schema_version"] == 2
+groups = {group["name"]: group for group in data["groups"]}
+assert "cpu" in groups and "all" in groups
+assert groups["package"]["aliases"] == ["pkg", "package"]
+assert groups["package"]["row_group"] == "package"
+assert groups["package"]["included_in_all"] is True
+assert groups["pmu"]["opt_in"] is True
+assert groups["pmu"]["included_in_all"] is False
+assert groups["all"]["included_in_all"] is False
+assert all(group["description"] for group in data["groups"])
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["unit"] == "MHz"
+assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
+assert fields["summary_freq_mhz"]["description"]
+assert fields["summary_freq_mhz"]["availability"]
 assert fields["temp_vdie0"]["scope"] == "summary"
+assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
 assert fields["temp_vdie0"]["groups"] == ["temp"]
+assert fields["freq_mhz"]["json_path"] == "cpus[].freq"
+assert fields["pkg_freq_mhz"]["json_path"] == "packages[].freq"
+assert fields["pkg_id"]["json_path"] == "packages[].package"
 assert "cpu_temp_c" not in fields
-assert "cycles" in data["pmu_events"]
+pmu_events = {event["name"]: event for event in data["pmu_events"]}
+assert "cycles" in pmu_events
+assert pmu_events["cycles"]["unit"] == "count/interval"
+assert pmu_events["cycles"]["json_paths"] == [
+    "summary.pmu.cycles", "cpus[].pmu.cycles"
+]
+assert "not bytes" in pmu_events["mem-read"]["description"]
+assert data["notes"] and all(isinstance(note, str) for note in data["notes"])
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
@@ -68,6 +93,7 @@ grep -F -- "unit=MHz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups):" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "Use -f json for field descriptions" "$tmp_dir/list.txt" >/dev/null
 for group in package core numa freq idle power temp ipc membw sysstat energy; do
 	grep -F -- "groups=$group" "$tmp_dir/list.txt" >/dev/null
 done
@@ -100,7 +126,12 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     data = json.load(stream)
-assert data["list_schema_version"] == 1
+assert data["list_schema_version"] == 2
+groups = {group["name"]: group for group in data["groups"]}
+assert groups["cpu"]["enables_cpu_rows"] is True
+assert groups["all"]["included_in_all"] is False
+fields = {field["id"]: field for field in data["fields"]}
+assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
 assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in data["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in data["fields"])
@@ -256,6 +287,87 @@ if "$armstat_bin" --busy-source mystery >/dev/null 2>&1; then
 	echo "unknown busy source unexpectedly succeeded" >&2
 	exit 1
 fi
+
+# JSON diagnostics: errors and the final result event are JSON Lines on stderr.
+expect_cli_error --diagnostics=json -s not-a-real-field
+test ! -s "$tmp_dir/cli.stdout"
+python3 - "$tmp_dir/cli.stderr" <<'PY'
+import json
+import sys
+
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+errors = [record for record in records if record["level"] == "error"]
+assert errors and errors[-1]["code"] == "cli.unknown_field"
+assert "--list" in errors[-1]["next"]
+result = records[-1]
+assert result["level"] == "result"
+assert result["status"] == "error" and result["exit_code"] == 1
+assert result["mode"] == "cli"
+assert result["requested_intervals"] is None
+assert result["emitted_intervals"] is None
+assert result["complete"] is None
+assert result["interrupted_by"] is None
+assert all(record["diagnostic_schema_version"] == 1 for record in records)
+PY
+
+"$armstat_bin" --diagnostics=json --list -f json >"$tmp_dir/diag-list.json" \
+	2>"$tmp_dir/diag-list.stderr"
+python3 - "$tmp_dir/diag-list.json" "$tmp_dir/diag-list.stderr" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")]
+assert len(records) == 1
+assert records[0]["level"] == "result" and records[0]["mode"] == "list"
+assert records[0]["status"] == "ok" and records[0]["exit_code"] == 0
+assert records[0]["complete"] is None
+PY
+
+"$armstat_bin" --diagnostics json --help >"$tmp_dir/diag-help.out" \
+	2>"$tmp_dir/diag-help.err"
+grep -F -- "--diagnostics <fmt>" "$tmp_dir/diag-help.out" >/dev/null
+python3 - "$tmp_dir/diag-help.err" <<'PY'
+import json
+import sys
+
+result, = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+assert result["level"] == "result" and result["mode"] == "help"
+assert result["status"] == "ok" and result["exit_code"] == 0
+PY
+
+expect_cli_error --diagnostics=yaml -l
+grep -F -- "unknown diagnostics format 'yaml'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --require-complete -l
+grep -F -- "--require-complete applies only to interval captures" \
+	"$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --require-complete -i 1
+grep -F -- "--require-complete requires a bounded capture" \
+	"$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --bundle "$tmp_dir/not-created" --probe
+grep -F -- "--bundle cannot be combined with --probe or --list" \
+	"$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --bundle "$tmp_dir/not-created" -o "$tmp_dir/out"
+grep -F -- "--bundle writes its own files" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --bundle "$tmp_dir/not-created" -- true
+grep -F -- "--bundle cannot be combined with command mode" \
+	"$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --bundle "$tmp_dir/not-created" -D
+grep -F -- "--bundle cannot be combined with -D" \
+	"$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --bundle "" -n 1
+grep -F -- "--bundle requires a directory" "$tmp_dir/cli.stderr" >/dev/null
+test ! -e "$tmp_dir/not-created"
+
+mkdir "$tmp_dir/existing-bundle"
+if "$armstat_bin" --bundle "$tmp_dir/existing-bundle" -n 1 \
+	>"$tmp_dir/bundle-exists.stdout" 2>"$tmp_dir/bundle-exists.stderr"; then
+	echo "bundle unexpectedly reused an existing directory" >&2
+	exit 1
+fi
+grep -F -- "already exists" "$tmp_dir/bundle-exists.stderr" >/dev/null
+test -z "$(ls -A "$tmp_dir/existing-bundle")"
 
 # --probe must not crash regardless of platform; exit 0 (success) or 1
 # (init failure on non-ARM) are both acceptable, but signals are not.

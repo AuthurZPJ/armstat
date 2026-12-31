@@ -45,6 +45,9 @@ int probe_pmu_events(const char *events, int *cpu_id, int *err_out,
 void list_builtin_pmu_events(void);
 int get_builtin_pmu_event_count(void);
 const char *get_builtin_pmu_event_name(int index);
+/* Built-in PMU event semantics and unit for --list and AI tooling. */
+const char *get_builtin_pmu_event_description(int index);
+const char *get_builtin_pmu_event_unit(int index);
 
 /* Read PMU counters */
 int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],

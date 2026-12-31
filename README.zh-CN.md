@@ -7,7 +7,8 @@
 `armstat` 是面向 ARM64 Linux 服务器的监控工具，风格接近 `turbostat`。
 它观察 CPU 频率、Busy/Idle、空闲状态、功耗与能量、温度、PMU 计数和 IPC，
 通过 Linux 的 `sysfs`、`procfs`、`hwmon` 与 `perf_event_open()` 采集数据，
-输出带时间戳的文本、JSON、NDJSON 或 CSV，并提供绘图工具。
+输出带时间戳的文本、JSON、NDJSON 或 CSV，并提供绘图工具、JSON Schema、
+结构化诊断、一键证据包以及可选的 MCP stdio 适配器。
 
 首发目标平台为 **华为鲲鹏**。其他 ARM64 系统也可能提供兼容的基础指标。
 每个鲲鹏型号在部署前都需要通过[目标机验收](docs/REFERENCE.zh-CN.md#arm64-目标机验收)；
@@ -27,13 +28,15 @@ sudo make install
 ```
 
 `--probe` 列出可用数据源；`--probe -f json` 以 JSON 对象输出 schema 2 报告。
-`--list -f json` 输出静态字段表。PMU/IPC 通常需要 root 或宽松的
+`--list -f json` 输出 list v2 元数据（列组、字段、JSON 路径、可用性、PMU 事件、
+notes）；`--bundle DIR` 输出完整证据目录。PMU/IPC 通常需要 root 或宽松的
 `/proc/sys/kernel/perf_event_paranoid` 设置。可选指标是否可用，取决于服务器
 提供的接口及发现的传感器 label。
 
-安装后可使用 `armstat`、`armstat-plot-summary`、`armstat-plot-cpu` 和
-`man armstat`；绘图需 Python 3 与 matplotlib，采集器本身不依赖 Python。
-构建、安装、探测/列表与输出契约见[综合参考](docs/REFERENCE.zh-CN.md)。
+安装后可使用 `armstat`、`armstat-plot-summary`、`armstat-plot-cpu`、
+`armstat-mcp`、`PREFIX/share/armstat/schemas` 下的 JSON Schema 以及
+`man armstat`；绘图需 Python 3 与 matplotlib，采集器与 MCP 适配器不依赖第三方
+Python 包。构建、安装、探测/列表与输出契约见[综合参考](docs/REFERENCE.zh-CN.md)。
 
 ## 如何读输出
 
@@ -158,9 +161,12 @@ cpufreq 读取，失败/过期值不可用，`-d` 报告刷新耗时、轮询时
 指标且不带 SUM；独立 `-p`、`-I`、`-J` 保留所需 SUM。
 
 `armstat --list` 列出字段 ID、层级、单位、文本标签、JSON key、列组和 PMU
-名称；文本每行带 `groups=` 列，`--list -f json` 以 `list_schema_version: 1`
-输出同一注册表，并在字段中携带 `groups` 数组。脚本中优先使用稳定字段 ID。
-`armstat --help` 列出完整选项。
+名称；文本每行带 `groups=` 列并提示使用 `-f json`。`--list -f json` 以
+`list_schema_version: 2` 输出列组对象（角色与 opt-in 策略）、字段元数据
+（`json_path`、`description`、`availability`、`groups`）、PMU 事件描述/单位/
+JSON 路径以及 `notes`。脚本中优先使用稳定字段 ID；`--help` 列出完整选项。
+完整 v2 元数据契约见
+[探测与列表契约](docs/REFERENCE.zh-CN.md#探测与列表契约)。
 
 ### 命令模式与原始快照
 
@@ -291,24 +297,86 @@ CSV 或改用 JSON/NDJSON。已有输出只在初始化与基线采集成功后�
 
 ### 证据包与自动化采集
 
-使用与采集相同的权限，在采集旁保存发现元数据：
+机器可读契约及验证方式见 [schemas/README.md](schemas/README.md)：五个 Draft
+2020-12 schema 位于 [schemas/](schemas/)，覆盖 list v2、interval v9、probe v2、
+diagnostics v1 与证据包 manifest v1；安装后在
+`PREFIX/share/armstat/schemas`。`make schemas` 从 `--list -f json` 重新生成，
+`make schema-check`（`make test` 也会运行）校验已签入文件。
+
+`armstat --list -f json` 是静态元数据（list v2）：`groups` 对象含
+`name`/`aliases`/`description`/`field_group`/`row_group`/`enables_cpu_rows`/
+`included_in_all`/`opt_in`；`fields` 含 `id`/`scope`/`type`/`unit`/`label`/
+`json_key`/`json_path`/`description`/`availability`/`groups`；`pmu_events` 含
+`name`/`description`/`unit`/`json_paths`；`notes` 汇总选择、可用性、PMU/CSV
+路径和 schema 约定。`--list` 不探测平台；实时能力用 `--probe`。
+
+结构化诊断与完整性检查：
+
+```bash
+armstat --diagnostics=json --require-complete -S -f json \
+  -o capture.json -i 1 -n 5
+```
+
+`--diagnostics=json`（或 `--diagnostics json`）向 stderr 写 JSON Lines：
+`diagnostic_schema_version: 1`，包括 `error`（`code`、`message`、`next`）、
+`warning`（`code`、`message`）、`info`/`debug`（仅 `message`，debug 需 `-d`）
+以及最终 `result`（`status`、`exit_code`、`mode`、区间计数、`complete`、
+`interrupted_by`）。stdout 仍是正常数据流；`--help`、`--version` 与 `--list`
+也输出 result，CLI 解析错误经预扫描在 JSON 模式下仍输出 JSON。启用
+`--require-complete` 时，有界区间采集或 bundle 在 `-n N` 前被中断会输出
+`runtime.incomplete_capture` 并以 1 退出（默认以 0 退出），部分样本仍有效。
+命令模式子进程 stderr 不被包装，可能与 JSON Lines 交错；请使用 `-o FILE`。
+详见[结构化诊断](docs/REFERENCE.zh-CN.md#结构化诊断)。
+
+一键证据包：
+
+```bash
+armstat --bundle evidence -a -f ndjson -i 1 -n 300
+```
+
+`--bundle DIR` 写入新目录（拒绝已存在目录且绝不覆盖），包含采集文件（默认
+`capture.ndjson`，显式 `-f` 可选 `capture.json`/`capture.csv`/`capture.txt`）、
+`probe.json`（probe schema 2）、`fields.json`（list schema 2）、`version.txt`
+与 `manifest.json`（manifest schema 1）。它仅用于区间采集，与 `-o`、`--probe`、
+`--list`、`-D` 及命令模式冲突。probe 侧车由 fork 的 armstat probe 子进程按相同
+权限及 CPU/Busy 来源/PMU/IPC 选择生成；它是 open-only 的，调度与每 CPU 可用性
+需在采集中确认。probe/fields/version 失败会移除新建目录；之后的初始化或采集
+失败保留目录并写入 error/interrupted manifest。`--require-complete` 适用于
+有界 bundle（`-n N`）；`-n 0` 仍可用于无界采集。manifest 字段与生命周期见
+[证据包](docs/REFERENCE.zh-CN.md#证据包与自动化采集)。
+
+仍支持在分开的运行中手工收集侧车，并使用相同权限及显式 PMU/IPC 选择：
 
 ```bash
 armstat --probe -f json -o probe.json      # probe_schema_version 2
-armstat --list -f json -o fields.json      # list_schema_version 1
+armstat --list -f json -o fields.json      # list_schema_version 2
 armstat -v > armstat-version.txt
 armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
 ```
 
-`probe.json` 与 `fields.json` 是侧车文件，采集仍为 `schema_version=9`。探测
-记录身份、拓扑、候选源、温度策略与传感器、cpufreq 可用性、Busy/Idle 策略和
-open-only PMU 结果；`--list` 是静态元数据。`--probe` 只在首个所选 CPU 上检查
-`cycles` 和显式请求事件组，不验证调度或每 CPU 可用性；采集请求事件时请使用
-相同显式 PMU/IPC 选择。侧车只描述某一时刻，不内嵌于采集；请与采集同放，不要
-把探测当作调度或每 CPU 可用的证明。自动化建议有界 `-n N`、`-o FILE` 与
-JSON/NDJSON；命令模式机器格式应配合 `-o`。详见
-[证据包](docs/REFERENCE.zh-CN.md#证据包与自动化采集)与
-[探测与列表契约](docs/REFERENCE.zh-CN.md#探测与列表契约)。
+probe/list 只描述某一时刻，不内嵌于采集；请与采集同放，不要把探测当作调度或
+每 CPU 可用的证明。
+
+MCP 适配器（`armstat-mcp`，由 `scripts/armstat_mcp.py` 安装）在 stdio 上使用按行
+分隔的 JSON-RPC 2.0，提供 `armstat_list`、`armstat_probe`、`armstat_capture`
+与 `armstat_bundle`。可执行文件按 `--armstat`、`ARMSTAT_BIN`、`PATH` 顺序解析；
+`armstat-mcp --self-test` 运行基于 mock 的密封自检。capture 与 bundle 工具要求
+有界 `iterations`（1–3600），强制 `--diagnostics=json`、`--require-complete`，
+并执行超时限制；失败返回结构化错误（`isError: true`）而非伪数据。
+`armstat_bundle` 要求新目录。它仅本地使用，不提供 command 模式工具；在非 ARM
+主机上 `armstat_list` 仍可用，probe/capture 返回结构化错误。客户端配置示例：
+
+```json
+{"mcpServers":{"armstat":{"command":"armstat-mcp","args":["--armstat","/usr/bin/armstat"]}}}
+```
+
+工具参数、限制与错误码见 [MCP 适配器](docs/REFERENCE.zh-CN.md#mcp-适配器)。
+
+自动化边界：有界采集在 `-n` 前中断默认以 0 退出并保留有效部分数据（需要失败时
+用 `--require-complete`）；`-n 0` 没有有限目标；命令模式子进程 stderr 不属于
+诊断流；bundle 的 probe 是 open-only 的 fork 子进程；MCP 超时/失败可能留下不完整
+bundle 目录，重试前应移除。离线对比采集可向绘图脚本传多个输入，配合 `--label`
+与可选 `--start-time`/`--end-time`。
 
 ## 平台限制与排查
 
@@ -351,8 +419,8 @@ Busy/Idle 策略、空闲状态名与 open-only PMU 结果。文本以 `armstat 
 `nohz_full_cpus`）及 CPU、idle、busy-source、cpufreq、uncore、power、
 temperature、memory-bandwidth、PMU 对象的 JSON。它只在首个所选 CPU 上检查
 `cycles` 和显式请求事件组，不验证调度或每 CPU 可用性；当前 `Freq` 只读
-`cpuinfo_cur_freq`，`scaling_cur_freq` 仅报告可用性。`--list` 以文本或
-`list_schema_version: 1` JSON 报告静态注册表。发现独立于 `-s`/`-H`（显式
+`cpuinfo_cur_freq`，`scaling_cur_freq` 仅报告可用性。`--list` 以文本或 list v2
+JSON（`list_schema_version: 2`）报告静态注册表。发现独立于 `-s`/`-H`（显式
 PMU/IPC 请求仍可能增加 requested events 探测）。
 
 `--probe` 不能与 `-i`、`-n`、`-N`、`-J`、`-l`、`-D`、命令模式或非 text/json
@@ -370,17 +438,21 @@ make analyze
 make target-test    # ARM64 Linux 运行检查
 ```
 
-目标机验收覆盖 probe/list 契约、温度传感器、raw dump 行、requested events
+目标机验收覆盖 probe/list v2 契约、温度传感器、raw dump 行、requested events
 探测、输出/元数据中不含 `cpu.temp`/`cpu_temp_c`、`-o -`、信号、有界部分采集、
-信号忽略状态及资源预算；见
+信号忽略状态、结构化诊断与 result、`--require-complete`、完整证据包与 manifest
+及资源预算；见
 [ARM64 目标机验收](docs/REFERENCE.zh-CN.md#arm64-目标机验收)。
 
 非 ARM 主机可用隔离构建运行 host 检查
-（`make O=/tmp/armstat-build test`）；目标机验收和 NDJSON runtime 需要 ARM64
+（`make O=/tmp/armstat-build test`），其中也会运行 MCP 自检与 schema 检查；
+目标机验收、NDJSON runtime 与真实 MCP probe/capture/bundle 数据需要 ARM64
 Linux，绘图与终端检查依赖 matplotlib 与可用 PTY。见
 [构建与验证](docs/REFERENCE.zh-CN.md#构建与验证)。
 
-- [综合参考](docs/REFERENCE.zh-CN.md)：架构、公式、导出、绘图、构建、安装与目标机验收。
+- [综合参考](docs/REFERENCE.zh-CN.md)：架构、公式、导出、绘图、诊断、证据包、
+  JSON Schema、MCP、构建、安装与目标机验收。
+- [schemas/README.md](schemas/README.md)：Schema 验证示例与限制。
 - `man armstat`；源码目录 `AGENTS.md` 提供维护规则。
 
 项目采用 GPL-2.0 许可证，完整文本见 [COPYING](COPYING)。

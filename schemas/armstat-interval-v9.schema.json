@@ -1,0 +1,532 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "armstat interval JSON object (schema_version 9)",
+  "description": "One interval object (schema_version 9). A JSON export is an array of these objects; NDJSON exports one such object per line.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "interval",
+    "duration_us",
+    "timestamp",
+    "timestamp_ns",
+    "timestamp_iso"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 9,
+      "description": "Interval export schema version."
+    },
+    "interval": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "One-based interval number within the capture."
+    },
+    "duration_us": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Measured interval duration in microseconds."
+    },
+    "timestamp": {
+      "type": "integer",
+      "description": "Sample end time as Unix seconds."
+    },
+    "timestamp_ns": {
+      "type": "integer",
+      "description": "Sample end time as Unix nanoseconds."
+    },
+    "timestamp_iso": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{9}(?:Z|[+-]\\d{2}:\\d{2})$",
+      "description": "Sample end time as local RFC 3339 with nine fractional digits and a UTC offset (or Z)."
+    },
+    "summary": {
+      "$ref": "#/$defs/summary",
+      "description": "Selected summary-scope fields plus optional PMU counts."
+    },
+    "packages": {
+      "type": "array",
+      "description": "Selected package rows; absent when package scope is not emitted.",
+      "items": {
+        "$ref": "#/$defs/packageRow"
+      }
+    },
+    "cpus": {
+      "type": "array",
+      "description": "Selected CPU rows; absent when CPU scope is not emitted.",
+      "items": {
+        "$ref": "#/$defs/cpuRow"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "pmuCounts": {
+      "type": "object",
+      "description": "PMU event counts for this scope. Keys are runtime event names, including requested custom events; values are non-negative integers. An empty object is valid.",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "summary": {
+      "type": "object",
+      "description": "Summary section: any selected summary-scope fields, individually nullable, plus optional pmu counts.",
+      "properties": {
+        "freq": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean current frequency of valid selected CPU samples, in MHz (point samples, not an interval average)."
+        },
+        "uncore_freq": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Uncore frequency from the matching devfreq device, in MHz (summary only; current point sample)."
+        },
+        "lpi0": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 0 across selected CPUs."
+        },
+        "lpi1": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 1 across selected CPUs."
+        },
+        "lpi2": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 2 across selected CPUs."
+        },
+        "lpi3": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 3 across selected CPUs."
+        },
+        "lpi4": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 4 across selected CPUs."
+        },
+        "lpi5": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 5 across selected CPUs."
+        },
+        "lpi6": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 6 across selected CPUs."
+        },
+        "lpi7": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean residency percentage of cpuidle state 7 across selected CPUs."
+        },
+        "idle_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime."
+        },
+        "iowait_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean iowait percentage across valid selected CPU samples from /proc/stat."
+        },
+        "busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean busy percentage across valid selected CPU samples (100 minus idle)."
+        },
+        "power": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Package power averaged from the interval endpoints, in milliwatts."
+        },
+        "temp0": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 0 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp1": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 1 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp2": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 2 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp3": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 3 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "energy": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Energy for the interval in joules, derived from average power and measured interval duration."
+        },
+        "mem_bw": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Memory read bandwidth in MiB/s from the memory bandwidth counter."
+        },
+        "ctx_switches": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Context switches during the interval (delta of /proc/stat ctxt)."
+        },
+        "interrupts": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Interrupts serviced during the interval (delta of /proc/stat intr)."
+        },
+        "soft_interrupts": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Soft interrupts serviced during the interval (delta of /proc/stat softirq)."
+        },
+        "ipc": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Instructions per cycle for the interval (aggregate instructions divided by cycles)."
+        },
+        "pmu": {
+          "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/pmuCounts"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "packageRow": {
+      "type": "object",
+      "description": "Package aggregate row: package identity is required; selected package fields are a nullable subset.",
+      "required": [
+        "package"
+      ],
+      "properties": {
+        "package": {
+          "type": "integer",
+          "description": "Package ID of the aggregate row."
+        },
+        "freq": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean current frequency of valid tracked CPU samples in the package, in MHz (point samples, not an interval average)."
+        },
+        "idle_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean idle percentage across valid tracked CPU samples in the package."
+        },
+        "busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle)."
+        },
+        "iowait_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean iowait percentage across valid tracked CPU samples in the package."
+        },
+        "cpu_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Number of tracked CPUs in the package."
+        }
+      },
+      "additionalProperties": false
+    },
+    "cpuRow": {
+      "type": "object",
+      "description": "CPU row: real CPU identity is required; selected CPU fields are a nullable subset and pmu is optional.",
+      "required": [
+        "cpu"
+      ],
+      "properties": {
+        "cpu": {
+          "type": "integer",
+          "description": "Real Linux CPU ID."
+        },
+        "package": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Package ID of the CPU."
+        },
+        "core": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Core ID of the CPU."
+        },
+        "node": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "NUMA node ID of the CPU."
+        },
+        "freq": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Current CPU frequency in MHz from cpufreq (cpuinfo_cur_freq point sample)."
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Configured minimum CPU frequency in MHz (scaling_min_freq)."
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Configured maximum CPU frequency in MHz (scaling_max_freq)."
+        },
+        "governor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Active cpufreq governor name for the CPU."
+        },
+        "boost": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether cpufreq boost is enabled for the CPU (1 = enabled, 0 = disabled)."
+        },
+        "lpi0": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 0 during the interval."
+        },
+        "lpi1": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 1 during the interval."
+        },
+        "lpi2": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 2 during the interval."
+        },
+        "lpi3": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 3 during the interval."
+        },
+        "lpi4": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 4 during the interval."
+        },
+        "lpi5": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 5 during the interval."
+        },
+        "lpi6": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 6 during the interval."
+        },
+        "lpi7": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Residency percentage of cpuidle state 7 during the interval."
+        },
+        "lpi0_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 0 during the interval, in entries per second."
+        },
+        "lpi1_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 1 during the interval, in entries per second."
+        },
+        "lpi2_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 2 during the interval, in entries per second."
+        },
+        "lpi3_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 3 during the interval, in entries per second."
+        },
+        "lpi4_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 4 during the interval, in entries per second."
+        },
+        "lpi5_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 5 during the interval, in entries per second."
+        },
+        "lpi6_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 6 during the interval, in entries per second."
+        },
+        "lpi7_usage": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "State-entry rate of cpuidle state 7 during the interval, in entries per second."
+        },
+        "idle_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime."
+        },
+        "iowait_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Iowait percentage of the CPU during the interval from /proc/stat."
+        },
+        "busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Busy percentage of the CPU during the interval (100 minus idle)."
+        },
+        "ipc": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Instructions per cycle for the CPU during the interval (instructions divided by cycles)."
+        },
+        "pmu": {
+          "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/pmuCounts"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

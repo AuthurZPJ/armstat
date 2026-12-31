@@ -6,7 +6,9 @@
 </p>
 
 本文集中说明实现、指标公式、集成和验证。[README](../README.zh-CN.md) 负责日常
-使用，安装后可用 `man armstat` 查询命令选项。
+使用，安装后可用 `man armstat` 查询命令选项。机器可读契约包括列表元数据 v2、
+诊断 JSON Lines v1、带 manifest v1 的证据包，以及 [schemas/](../schemas/README.md)
+中的 JSON Schema；可选 stdio 适配器为 `armstat-mcp`。
 
 ## 仓库布局与运行架构
 
@@ -16,7 +18,8 @@
 | `src/core/` | 快照采集、缓存、区间聚合、CPU 清单与采样时刻 |
 | `src/platform/` | Linux/ARM procfs、sysfs、hwmon、cpufreq/cpuidle、功耗与 PMU 后端 |
 | `src/output/` | 字段注册、独立区间记录、文本/JSON/CSV/NDJSON 序列化 |
-| `scripts/` | 导出加载器与绘图辅助 |
+| `scripts/` | 导出加载器、绘图辅助、MCP 适配器（`armstat_mcp.py`）与 Schema 生成器（`generate_schemas.py`） |
+| `schemas/` | 机器输出 JSON Schema 与验证指南 |
 | `tests/` | 回归测试与 ARM64 目标机验收 |
 
 头文件是对应实现旁的内部接口，项目不提供公开 C 库 API。数据流为
@@ -49,11 +52,15 @@ serialize`：采集读取原始样本，聚合计算区间增量、百分比和�
 
 | 面 | 所属文件 |
 |---|---|
-| 启动、采样循环与信号 | `src/app/armstat.c`（分阶段初始化 helper 与 `run_loop` helper）；共享区间计时也在同文件 |
-| CLI 选项、帮助与列组 | `src/app/armstat_cli.c`（`long_options`、`column_groups[]`、解析/校验与 help）；选项摘要见 `man/armstat.8` |
-| 字段注册与取值 | `src/output/columns.c`（`all_fields[]`）、`src/output/formatter_values.c`（getter）、`src/output/formatter_record.c`（记录组装） |
-| Probe 报告 | `src/app/probe.h`（报告结构体）、`src/app/probe.c`（采集器与 `probe_fields[]`）；文本与 JSON 共用字段表 |
-| 序列化与 schema | `src/output/formatter_{text,json,csv,raw}.c`、`formatter_machine.c`、`formatter_section.c`；schema 版本在 `scripts/plot_core.py`，加载器在 `scripts/armstat_loader.py` |
+| 启动、采样循环、结果与证据包生命周期 | `src/app/armstat.c`（分阶段初始化与 `run_loop` helper、诊断模式/结果输出、证据包编排与 probe 子进程）；共享区间计时也在同文件 |
+| CLI 选项、帮助、列组与列表元数据 | `src/app/armstat_cli.c`（`long_options`、`column_groups[]`、解析/校验、help、诊断预扫描、list v2 JSON/text）；选项摘要见 `man/armstat.8` |
+| 字段注册与取值 | `src/output/columns.c`（`all_fields[]`、描述、可用性、JSON 路径）、`src/output/formatter_values.c`（getter）、`src/output/formatter_record.c`（记录组装） |
+| 结构化诊断 | `src/core/diagnostics.c`、`src/core/diagnostics.h`（text/JSON Lines 事件与 result）；选项/预扫描在 `armstat_cli.c`，结果在 `armstat.c` |
+| 证据包与 manifest | `src/app/evidence.c`、`src/app/evidence.h`（目录/侧车/manifest）；证据包流程与 probe fork 在 `armstat.c`；manifest schema 在 `schemas/` |
+| Probe 报告 | `src/app/probe.h`（报告结构体）、`src/app/probe.c`（采集器与 `probe_fields[]`）；文本与 JSON 共用字段表；probe schema 在 `schemas/` |
+| JSON Schema 与生成器 | `schemas/`（五个 schema 与 `README.md`）、`scripts/generate_schemas.py`；`make schemas` / `make schema-check` |
+| MCP 适配器 | `scripts/armstat_mcp.py`，安装为 `armstat-mcp`；基于 list/probe/capture/bundle 的 stdio JSON-RPC 工具 |
+| 序列化与 schema | `src/output/formatter_{text,json,csv,raw}.c`、`formatter_machine.c`、`formatter_section.c`；契约版本在 `scripts/plot_core.py`，加载器在 `scripts/armstat_loader.py`；schema 在 `schemas/` |
 | 采样与平台 | `src/core/`（collector、sample cache、aggregator、CPU 清单、采样时刻）；`src/platform/`（PMU、cpufreq、cpuidle、功耗、内存带宽、sysstat、拓扑、sysfs） |
 | 导出加载与绘图 | `scripts/armstat_loader.py`、`plot_core.py`、`plot_validation.py`、`plot_cli.py`、`plot_render.py`；入口 `plot_sum.py`/`plot_cpu.py`；`plot_utils.py` 为兼容门面 |
 | 验证 | `tests/`、`Makefile`、`.github/workflows/ci.yml` |
@@ -235,11 +242,21 @@ mask 判断：缺失槽位隐藏，读取失败独立显示不可用。不提供
 
 ## 输出契约
 
-JSON/NDJSON/CSV 与随附绘图加载器使用 **schema 第 9 版**。第 8 版 LPI 是补齐后的值，
-不能按独立状态统计解释或与第 9 版混用。`--list` 来自序列化器共用的字段注册表；
-`--list -f json` 输出 `list_schema_version: 1`。独立的探测契约为
-`probe_schema_version: 2`；`--probe` 默认输出文本，`-f json` 输出一个 JSON 对象。
-PMU 探测只做 open-only 检查，详见下文探测与列表契约。
+JSON/NDJSON/CSV 区间导出与随附绘图加载器使用 **schema 第 9 版**。第 8 版 LPI 是
+补齐后的值，不能按独立状态统计解释或与第 9 版混用。完整机器可读契约如下：
+
+| 契约 | 版本 | 验证 |
+|---|---|---|
+| 区间导出对象 | `schema_version: 9` | [armstat-interval-v9.schema.json](../schemas/armstat-interval-v9.schema.json) |
+| Probe JSON 报告 | `probe_schema_version: 2` | [armstat-probe-v2.schema.json](../schemas/armstat-probe-v2.schema.json) |
+| 列表元数据 | `list_schema_version: 2` | [armstat-list-v2.schema.json](../schemas/armstat-list-v2.schema.json) |
+| 结构化诊断 | `diagnostic_schema_version: 1` | [armstat-diagnostics-v1.schema.json](../schemas/armstat-diagnostics-v1.schema.json) |
+| 证据包 manifest | `manifest_schema_version: 1` | [armstat-manifest-v1.schema.json](../schemas/armstat-manifest-v1.schema.json) |
+
+`--list` 来自序列化器共用的字段注册表；`--list -f json` 输出列表元数据 v2，
+`--probe` 默认输出文本，`-f json` 输出一个 JSON 对象。PMU 探测只做 open-only
+检查，详见下文探测与列表契约。JSON Schema 与详细验证指南见
+[schemas/](../schemas/README.md)；安装后位于 `PREFIX/share/armstat/schemas`。
 
 ### 字段选择
 
@@ -395,6 +412,56 @@ armstat: interrupted by SIGTERM after 2 of 5 requested intervals
 忽略状态，使后台任务的显式停止请求仍然有效。命令模式沿用相同的继承 HUP
 规则，把 INT、TERM 和 QUIT 转发给子进程组，并按上文保留命令状态。
 
+### 结构化诊断
+
+`--diagnostics <format>` 选择 armstat 自身 stderr 诊断的编码：`text`（默认，
+沿用 `Error:`/`Warning:`/info/debug 行格式）或 `json`。`--diagnostics=json` 与
+`--diagnostics json` 等价。该选项只影响 stderr 诊断，stdout 仍是正常的文本、
+JSON、NDJSON、CSV、列表或探测输出。JSON 模式下，armstat 的每条诊断在 stderr
+上输出一个 JSON 对象，带 `diagnostic_schema_version: 1` 与 `level`：
+
+- `level:"error"`：`code`、`message` 和 `next`（修复提示或 `null`）；
+- `level:"warning"`：`code` 和 `message`；
+- `level:"info"` / `"debug"`：仅 `message`（`debug` 需要 `-d`）。
+
+每次运行最终在 stderr 输出且只输出一个 `level:"result"` 对象，包含
+`diagnostic_schema_version`、`status`（`ok`、`error` 或 `interrupted`）、
+`exit_code`、`mode`（`cli`、`help`、`version`、`list`、`probe`、`dump-raw`、
+`interval`、`command` 或 `bundle`）、`requested_intervals`、
+`emitted_intervals`、`complete` 和 `interrupted_by`（信号名或 `null`）。错误以及
+help/version/list/probe/dump/command/interval/bundle 模式都会输出 result。
+`requested_intervals`、`emitted_intervals` 和 `complete` 在 interval 与 bundle
+采集中有值，其余模式为 `null`；当前实现中 command 模式的这些字段也为 `null`，
+但 `exit_code` 仍保留子进程退出状态。`--probe` 的 result 对应探测本身；
+`--bundle` 中 fork 的 probe 侧车共享 stderr，但不输出第二个 result。最终 result
+不能替代退出状态与结构化 stdout 数据；schema 见
+[armstat-diagnostics-v1.schema.json](../schemas/armstat-diagnostics-v1.schema.json)。
+
+`--diagnostics=json` 在正常选项解析之前先对 argv 预扫描（`--diagnostics=json`
+与 `--diagnostics json` 均可，扫描在 `--` 处停止），因此未知字段或格式错误等
+CLI 解析错误也会以 `mode:"cli"` 输出 JSON 诊断。预扫描只识别字面量 `json` 与
+`text`；非法格式值由正常解析报错。未启用 JSON 诊断时，文本诊断/警告/错误的
+原有文案和退出语义保持不变（部分错误补充了简短的 `Next:` 修复提示）。
+`code` 按领域命名（`cli.*`、`runtime.*`、`pmu.*`、
+`bundle.*`、`collector.*`、`aggregator.*`、`command.*`、`cpu.*`、`output.*` 等）。
+
+`--require-complete` 加强有界区间采集：只适用于 interval 模式或 `--bundle`
+且 `-n N` 的 `N > 0`；用于 command、probe、list、Dump 模式或 `-n 0` 无界采集
+会被拒绝（`cli.require_complete_mode` / `cli.require_complete_unbounded`）。
+有界采集在 N 个区间前被中断时，默认仍以 0 退出并保留已刷新样本，result 为
+`status:"interrupted"`、`complete:false`，并设置 `interrupted_by`；加
+`--require-complete` 后改为输出 `runtime.incomplete_capture` 错误并以 1 退出，
+部分数据与已完成区间仍有效，证据包 manifest 记录未完成状态。无界采集
+（`-n 0`）没有有限目标：停止请求以 0 退出，result 为 `complete:true` 并在
+`interrupted_by` 记录信号；不能与 `--require-complete` 组合。
+
+诊断不会包装其他进程的 stderr。命令模式中子进程 stderr 与 JSON Lines 共用
+stderr，可能交错；请用 `-o FILE` 避免统计也混入 stderr，并只把 armstat 诊断对象
+当作结构化记录。证据包的 probe 侧车由 fork 的 armstat probe 运行产生，继承相同
+诊断格式与 stderr；其诊断在父进程采集开始前输出。Schema 逐条校验 JSON Lines
+对象，不能证明 result 行存在，也不能证明 stdout/stderr 未混流（见
+[schemas/README.md](../schemas/README.md)）。
+
 ### 探测与列表契约
 
 `--probe` 与 `--list` 是发现命令。两者默认输出文本，`-f json` 输出单个 JSON
@@ -402,6 +469,8 @@ armstat: interrupted by SIGTERM after 2 of 5 requested intervals
 两者都不改变区间导出 schema。
 两者都支持 `-o -` 写到 stdout。`--list` 文本的字段行末尾带 `groups=` 列，
 列出逗号分隔的列组名（无列组时为 `-`）；JSON 字段携带同名的 `groups` 数组。
+文本 `--list` 保持紧凑，并增加提示：使用 `-f json` 查询字段描述、JSON 路径、
+可用性、列组角色与 PMU 事件语义。
 
 `--probe` 文本以 `armstat probe` 和 `probe_schema_version: 2` 开头；JSON 顶层
 使用同一版本。文本为 `key: value` 行；缺失的可选身份与拓扑值打印
@@ -487,18 +556,93 @@ PMU 发现为 open-only。文本报告 `pmu_cycles`（`yes`/`no`）、`pmu_probe
 打开输出。
 
 `--list` 文本打印内置列组、精确字段（稳定 ID、层级、类型、单位、文本标签、
-JSON key 和 `groups=` 列组）和 PMU 事件。JSON 输出 `list_schema_version: 1`、`groups`（名称与
-别名）、`fields`（每项含 `id`、`scope`、`type`、`unit` 或 null、`label`、
-`json_key`、`groups`）以及 `pmu_events`。它读取字段注册表，不初始化采集，也不
-探测平台。测量/视图选项可接受但不改变列表；非法值或非法组合仍会报错。`--list`
-只接受 text/json 格式并支持 `-o`，不能与 `--probe`、`-D`、命令模式或非
-text/json 格式组合。
-由于 `--list` 是静态元数据，其温度 label 为默认 `TempN`；运行时文本表头使用
-已发现传感器 label。
+JSON key、列组）和 PMU 事件，并增加提示 `Use -f json for field descriptions,
+JSON paths, availability, group roles, and PMU event semantics.` JSON 输出
+`list_schema_version: 2`：
+
+- `groups`：对象数组，每项含 `name`、`aliases`、`description`、`field_group`
+  （字符串或 null）、`row_group`（`cpu`、`package` 或 `none`）、
+  `enables_cpu_rows`、`included_in_all` 与 `opt_in`。`cpu` 是仅行快捷
+  （`field_group: null`、`row_group: "cpu"`）；`pkg`/`package` 为插槽层级；
+  `pmu` 与 `membw` 为 opt-in，不包含在 `-a`/`-s all` 中；`all` 自身的
+  `included_in_all` 为 false。
+- `fields`：对象数组，每项含 `id`、`scope`、`type`、`unit` 或 null、`label`、
+  `json_key`、`json_path`、`description`、`availability` 和 `groups`。
+  `json_path` 相对单个区间对象（`summary.<json_key>`、`packages[].<json_key>`、
+  `cpus[].<json_key>`；身份字段为 `packages[].package` 与 `cpus[].cpu`）。
+  `availability` 为 null 或平台/来源前提条件字符串；null 表示无特殊前提，并不
+  保证每个样本都有值。`description` 是面向工具/agent 的简明英文语义。
+- `pmu_events`：对象数组，每项含 `name`、`description`、`unit` 与 `json_paths`
+  （`summary.pmu.<name>`、`cpus[].pmu.<name>`）。
+- `notes`：字符串数组，说明列组/选择规则、可用性、PMU/CSV 路径、列组角色与
+  schema 版本提醒。
+
+它读取字段注册表，不初始化采集，也不探测平台。测量/视图选项可接受但不改变
+列表；非法值或非法组合仍会报错。`--list` 只接受 text/json 格式、支持 `-o`，
+不能与 `--probe`、`-D`、命令模式或非 text/json 格式组合。本 CLI 不输出
+`list_schema_version: 1`；MCP 的 `armstat_list` 工具接受 v1 或 v2，以便兼容
+较旧的已安装二进制。由于 `--list` 是静态元数据，其温度 label 为默认 `TempN`；
+运行时文本表头使用已发现传感器 label。v2 schema 见
+[armstat-list-v2.schema.json](../schemas/armstat-list-v2.schema.json)。
 
 ### 证据包与自动化采集
 
-可移植的证据包将发现元数据与采集放在一起：
+`armstat --bundle DIR` 在一个**新建**目录中写入一次区间采集以及发现、版本和
+manifest 侧车。它仅用于区间采集：与 `-o`、`--probe`、`--list`、`-D` 及命令
+模式冲突。已存在的路径（包括空目录）会在采集前被拒绝，绝不覆盖。采集默认
+NDJSON；显式 `-f text`、`-f json`、`-f ndjson` 或 `-f csv` 分别选择
+`capture.txt`、`capture.json`、`capture.ndjson` 或 `capture.csv`。有界采集用
+`-n N`；需要将中断的有界采集视为失败时加 `--require-complete`。
+
+| 文件 | 内容 |
+|---|---|
+| `capture.{ndjson,json,csv,txt}` | 区间导出：JSON 数组、NDJSON 行、CSV 行或文本。JSON/NDJSON/CSV 使用 `schema_version: 9`；文本没有 schema 版本字段。 |
+| `probe.json` | 平台探测报告（`probe_schema_version: 2`），在采集前生成。 |
+| `fields.json` | 静态列表元数据（`list_schema_version: 2`）。 |
+| `version.txt` | 与 `armstat -v` 相同的文本。 |
+| `manifest.json` | `manifest_schema_version: 1`；通过 `.tmp` 文件与 rename 原子写入。 |
+
+probe 侧车由 fork 的 armstat probe 子进程在父进程采集初始化前生成。子进程继承
+调用者的权限及相同的 CPU/Busy 来源/PMU/IPC 选择（`-c`、`-B`、`-p`、`-I`、
+`-P` 等），运行 open-only 的 probe JSON（子进程强制覆盖 `-f`/`-o`/`--bundle`/
+`--require-complete`）并写入 `probe.json`；它不输出单独的 result 事件。其诊断沿用
+所选诊断格式写入 stderr，并出现在父进程采集开始之前。探测仍为 open-only：只在
+首个所选 CPU 上检查 `cycles` 与显式请求的事件组，不证明调度或每 CPU 可用性；
+这些需在采集中确认。
+
+manifest 记录：`manifest_schema_version`（1）、`armstat_version`、`mode`
+（`"bundle"`）、`status`（`ok`/`error`/`interrupted`）、`exit_code`、
+`created_at_unix`、`created_at_utc`（UTC 带 `Z`，或 null）、`command`（原始 argv
+数组）、`capture`（`file`、`format`、`schema_version`——JSON/NDJSON/CSV 为 9，
+text 为 null——`requested_intervals`、`emitted_intervals`、`complete`、
+`interrupted_by`）、`probe`（`file: "probe.json"`、`schema_version: 2`、
+`status: "ok"`）、`fields`（`file: "fields.json"`、`list_schema_version: 2`、
+`status: "ok"`）、`version_file: "version.txt"` 与 `diagnostics`（`"json"` 或
+`"text"`）。`status` 在有界采集于请求数量前被信号中断时为 `interrupted`（无论
+是否启用 `--require-complete`），其他非零退出为 `error`，否则为 `ok`。
+`capture.complete` 仅在写出者以 0 退出且达到有界目标（或无界采集）时为 true；
+使用 `-n 0` 时停止请求以 0 退出并记录 `complete: true` 与 `interrupted_by`，
+且不能使用 `--require-complete`。
+
+生命周期与失败边界：
+
+- 目录以 0755 模式创建；父目录必须存在且可写。已存在目录由 `bundle.exists`
+  拒绝，且不触碰原有内容。
+- probe、`fields.json` 或 `version.txt` 失败属于采集前失败：armstat 删除自己
+  创建的文件并移除新建目录，然后以 1 退出。
+- 侧车写入成功后，初始化或采集失败会保留目录并写入 manifest，记录
+  `status: "error"`、进程 `exit_code` 与 `capture.complete: false`；根据失败
+  发生时机，capture 文件可能不存在、为空或包含有效前缀。
+- 启用 `--require-complete` 时，中断的有界采集输出 `runtime.incomplete_capture`
+  错误、以 1 退出，manifest 记录 `status: "interrupted"`、`exit_code: 1` 与
+  `capture.complete: false`；未启用时同一次中断以 0 退出，manifest 的
+  interrupted/partial 字段相同。
+- manifest 写入或 rename 失败以 1 退出。采集前失败或 manifest 步骤失败时可能
+  没有 `manifest.json`；请检查目录与退出状态。
+- 证据包采集写入 capture 文件而非 stdout；stdout 为空，诊断写到 stderr。目录
+  及其文件是普通证据文件；不支持追加或覆盖模式。
+
+仍支持在分开的运行中手工收集侧车，且侧车不会内嵌到区间导出：
 
 ```bash
 armstat --probe -f json -o probe.json
@@ -507,17 +651,86 @@ armstat -v > armstat-version.txt
 armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
 ```
 
-发现与采集应使用相同权限。`probe.json`（`probe_schema_version: 2`）记录身份、
-拓扑、候选源、cpufreq 可用性、温度策略与传感器列表及 open-only PMU 结果；
-`fields.json`（`list_schema_version: 1`）记录静态字段注册表。两者都是侧车文件：
-采集仍为 `schema_version=9`，绘图加载器只读取采集。探测不能证明调度或每 CPU
-PMU 可用性，需由采集确认；采集请求事件时，请对 `--probe` 使用相同的显式
-PMU/IPC 选择（`-p`、`-I` 或 `-s ipc`），让侧车记录 requested group 的 open
-结果。自动化采集使用有界 `-n N`、`-o FILE` 与 JSON/NDJSON（`-n 0` 为无限）；
-命令模式机器格式应配合 `-o`。侧车只描述某一时刻，不内嵌于采集，应与采集同放
-并记录命令行或字段选择；有界采集被信号中断仍以 0 退出，但会在 stderr 报告
-已完成数量。
+分别采集 probe 与 capture 时使用相同权限与显式 PMU/IPC 选择（`-p`、`-I` 或
+`-s ipc`）；`probe.json`（`probe_schema_version: 2`）、`fields.json`
+（`list_schema_version: 2`）与 capture（`schema_version: 9`，或没有该字段的
+文本）都是侧车。probe/list 描述某一时刻，不证明调度或每 CPU 可用性；应与采集
+同放并记录命令行或字段选择。自动化采集使用有界 `-n N`、`-o FILE` 与
+JSON/NDJSON；命令模式机器格式应配合 `-o`。manifest schema 见
+[armstat-manifest-v1.schema.json](../schemas/armstat-manifest-v1.schema.json)；
+验证示例与限制见 [schemas/README.md](../schemas/README.md)。
 
+### JSON Schema 与生成
+
+[schemas/](../schemas/README.md) 提供机器输出的 Draft 2020-12 JSON Schema。
+文件名携带契约版本，各 schema 也强制校验版本常量：
+
+| Schema | 校验对象 | 版本 |
+|---|---|---|
+| [armstat-list-v2.schema.json](../schemas/armstat-list-v2.schema.json) | `armstat --list -f json` 文档 | `list_schema_version: 2` |
+| [armstat-interval-v9.schema.json](../schemas/armstat-interval-v9.schema.json) | 单个区间导出对象 | `schema_version: 9` |
+| [armstat-probe-v2.schema.json](../schemas/armstat-probe-v2.schema.json) | `armstat --probe -f json` 文档 | `probe_schema_version: 2` |
+| [armstat-diagnostics-v1.schema.json](../schemas/armstat-diagnostics-v1.schema.json) | 单条 stderr 诊断 JSON Lines 对象 | `diagnostic_schema_version: 1` |
+| [armstat-manifest-v1.schema.json](../schemas/armstat-manifest-v1.schema.json) | `--bundle DIR` 的 `manifest.json` | `manifest_schema_version: 1` |
+
+[schemas/README.md](../schemas/README.md) 是详细验证指南（示例、形状说明与
+限制），不要在用户文档中重复。list 与 interval schema 从实时 `--list -f json`
+v2 元数据生成，使字段注册表、JSON 路径、层级与类型只有单一来源；probe、诊断与
+manifest schema 是 [scripts/generate_schemas.py](../scripts/generate_schemas.py)
+中的静态模板。生成器只依赖 Python 标准库；验证示例使用可选的 `jsonschema` 包。
+
+interval schema 校验的是**单个区间对象**而非 JSON 数组：对 JSON 导出数组的每个
+元素或 NDJSON 的每一非空行分别校验；命令模式 JSON 使用同一对象形状。CSV、文本、
+raw 快照与文本诊断不在这五个 schema 的覆盖范围内。schema 使用
+`additionalProperties: false`；增加字段或层级需要重新生成 schema（不兼容时
+提升契约版本）。它们只校验结构、版本、身份与可空性，不校验指标算术、跨字段
+公式、候选计数一致性、时间戳一致性或平台行为。list schema 不硬编码字段 ID/
+数量；新增字段时必须重新生成 interval schema。诊断 schema 逐条校验，不能证明
+result 行存在或 stdout/stderr 未混流。采集前失败的证据包可能没有 manifest；
+存在 manifest 时，其中 `status` 与 `capture.complete` 是写出者记录的结果，不是
+schema 重新推导的。
+
+生成使用 `make schemas`；校验已签入文件使用 `make schema-check`（`make test`
+也会执行）。源码树中的生成器支持 `--armstat PATH`、`--list-json FILE`（互斥
+输入）、`--out-dir DIR` 与 `--check`；默认输入 `./armstat`，默认输出 `<repo>/schemas`。
+安装后在 `PREFIX/share/armstat/schemas` 提供 schema 与 README。
+
+### MCP 适配器
+
+`armstat-mcp`（由 [scripts/armstat_mcp.py](../scripts/armstat_mcp.py) 安装）是
+仅依赖标准库的本地 MCP stdio 适配器。它在 stdin/stdout 上使用按行分隔的
+JSON-RPC 2.0；日志与 `--verbose` 写到 stderr，stdout 只包含协议消息。它不启动
+守护进程，也不监听网络端口。
+
+调用方式：`armstat-mcp [--armstat PATH] [--verbose] [--version] [--self-test]`。
+armstat 可执行文件按 `--armstat`、`ARMSTAT_BIN`、`PATH` 中的 `'armstat'` 顺序
+解析；缺失或不可执行会返回结构化工具错误。`--self-test` 运行基于 mock 的
+密封协议/工具测试；若设置 `--armstat` 或 `ARMSTAT_BIN`，还会对真实二进制执行
+额外检查。四个工具的 `timeout_seconds` 均接受 0.1–90000 秒。服务器可协商 MCP
+协议版本 `2025-06-18`（最新）、`2025-03-26` 或
+`2024-11-05`，声明 `tools.listChanged: false`，支持 `initialize`、`ping`、
+`tools/list`、`tools/call`（及 `notifications/initialized`）。不支持 JSON-RPC
+批量请求；解析、非法请求、未知方法、非法参数与内部错误使用标准 JSON-RPC 错误码
+（`-32700`、`-32600`、`-32601`、`-32602`、`-32603`）。
+
+| 工具 | 参数 | 行为与限制 |
+|---|---|---|
+| `armstat_list` | `timeout_seconds`（默认 30，范围 0.1–90000） | 运行 `armstat --list -f json`；仅静态元数据，不探测平台。接受 list v1 或 v2。`structuredContent` 直接是 list 文档。 |
+| `armstat_probe` | 可选 `cpu`、`busy_source`（`auto`/`procstat`/`schedstat`/`task-clock`）、`pmu_events`、`ipc`、`no_perf`、`timeout_seconds`（默认 60） | 运行 `armstat --probe -f json --diagnostics=json` 并附带选择参数。若旧版 armstat 拒绝 `--diagnostics`，则去掉该参数重试，返回 `diagnostics_fallback: true` 与文本诊断。open-only 探测；返回 kind `armstat_probe`、`probe`、`diagnostics`、`result`、命令元数据与耗时。 |
+| `armstat_capture` | 必填 `iterations` 1–3600；`interval` 0.000001–86400，默认 1.0；`iterations * interval <= 86400`；`format` 为 `json`（默认）、`ndjson` 或 `csv`；可选 `show`、`hide`、`cpu`、`pmu_events`、`ipc`、`no_perf`、`busy_source`、`timeout_seconds` | 强制 `--diagnostics=json`、`--require-complete`、有界 `-n`，并用临时文件接收 `-o`；默认超时为 `min(90000, max(10, duration + 10))` 秒。解析记录并返回 `records`、`raw`、`diagnostics`、`result`、区间计数、命令元数据与耗时。未完成、超时、无法解析或失败时返回 `isError: true` 与结构化错误（`incomplete_capture`、`armstat_timeout`、`invalid_output`、`armstat_failed` 或 `unsupported_option`）。 |
+| `armstat_bundle` | 必填 `iterations`（1–3600）与新的 `directory`；其余选择/interval/format 参数同 capture，`format` 默认 `ndjson`；`timeout_seconds` 同上 | 运行 `armstat --bundle DIR ... --diagnostics=json --require-complete`。启动前拒绝已存在路径。返回 kind `armstat_bundle`、解析后的 `manifest`、`manifest_path`、相对 `files`/`file_details`、诊断、result、计数与耗时。错误包括 `bundle_unsupported`（旧版 armstat）、`bundle_missing`、`bundle_empty`、`bundle_unreadable`、`manifest_missing`、`manifest_invalid`、`incomplete_capture` 与 `armstat_timeout`。超时/失败可能留下不完整证据包目录；重试前请移除。 |
+
+成功结果包含 `content`（序列化同一对象的文本块）、`structuredContent`（对象）与
+`isError: false`；`armstat_list` 直接返回元数据文档，其余工具包含 `kind`。工具
+失败使用 `isError: true` 与结构化 `{kind, error: {code, message, hint?, details?},
+...}`（可用时附带 command、exit、diagnostics、result 与部分输出）；参数语义
+错误使用 `invalid_arguments`，二进制解析失败使用 `armstat_not_found`、
+`armstat_not_executable` 或 `armstat_spawn_error`，协议级问题使用 JSON-RPC 错误。
+MCP capture 写临时输出文件并在解析后清理；MCP bundle 持久
+写入指定证据包目录。适配器不提供 command 模式工具，不自行实现遥测；真实
+probe/capture 数据需要 ARM64 Linux 数据源：在非 ARM 主机上 `armstat_list` 仍可
+使用，probe/capture 返回结构化错误。Schema 验证与底层字段分别见
+[schemas/README.md](../schemas/README.md) 与[探测与列表契约](#探测与列表契约)。
 
 ## 范围边界
 
@@ -527,10 +740,11 @@ hwmon/perf 数据源，不替代 cpupower（频率与 governor 策略管理）�
 采集器、时序数据库或 Web 仪表盘，也不提供逐核功耗或温度。绘图辅助工具只离线
 处理已保存的采集。
 
-证据包是保存在采集旁的普通文件；`--probe`/`--list` 是发现侧车，不是内嵌的
-采集元数据，区间 schema 仍为 9。open-only PMU 结果与静态列表都不能证明调度、
-每 CPU 可用性或硬件行为，需在采集样本和目标服务器上确认。虚拟机/容器运行和
-主机结构检查只验证契约与可移植性。
+证据包是普通文件；`--probe`/`--list` 仍是发现侧车，不是内嵌的采集元数据，
+区间 schema 仍为 9。open-only PMU 结果、静态列表与 schema 校验都不能证明调度、
+每 CPU 可用性或硬件行为，需在采集样本和目标服务器上确认。`armstat-mcp` 是同一
+CLI 契约的本地 stdio 适配器，不是远程采集器或守护进程。虚拟机/容器运行和主机
+结构检查只验证契约与可移植性。
 
 
 ## 导出画图
@@ -633,10 +847,11 @@ CSV 的保留样本。任一边界可省略；两者构成闭区间。接受带�
 | 命令 | 用途 |
 |---|---|
 | `make`、`make clean` | 发布构建/清理所选输出目录 |
-| `make test` | C、CLI、导出、加载、流式处理，可选渲染和构建安装检查 |
+| `make test` | C、CLI、导出、加载、流式处理、MCP 自检、schema 可复现性、可选渲染与构建安装检查 |
 | `make debug`、`make debug-test` | ASan/UBSan 构建/完整检查 |
 | `make analyze` | GCC 路径敏感分析或 Clang 分析器 |
 | `make target-test` | ARM64 Linux 运行与能力检查 |
+| `make schemas`、`make schema-check` | 重新生成已签入 JSON Schema / 校验其仍匹配 `--list -f json` |
 
 ```bash
 make O=/tmp/armstat-build
@@ -652,7 +867,10 @@ ARMSTAT_REQUIRE_PLOT_RENDER=1 make test
 
 测试禁止写入 Python 字节码缓存。`make O=... clean` 保留源码缓存，源码目录内
 clean 则删除它们。只读源码配合可写 `O` 也能构建和测试；除退出状态外，还应核对
-实际产物。
+实际产物。`make test` 还会运行 `scripts/armstat_mcp.py --self-test`（基于 mock
+的密封测试；仅当设置 `--armstat`/`ARMSTAT_BIN` 时额外检查真实二进制）与
+`scripts/generate_schemas.py --check`。Schema 验证示例需要可选的 `jsonschema`
+包；采集器和生成器都不依赖它。
 
 源码树中可能残留被忽略的构建产物（根目录 `armstat`、编译后的 `tests/test_*`、
 `.armstat-*`）；优先使用 `make O=...`，或先执行 `make clean` 再使用 checkout
@@ -663,8 +881,8 @@ clean 则删除它们。只读源码配合可写 `O` 也能构建和测试；除
 | 环境 | 可完成的检查 |
 |---|---|
 | ARM64 Linux | `make test` 与 `make target-test`；CI 运行带 `-Werror` 的发布测试、分析器、ASan/UBSan、绘图渲染与目标机验收 |
-| 非 ARM 主机 | 通过 `make O=/tmp/armstat-build test` 运行 host 契约检查；目标机验收与 NDJSON runtime 跳过或不可用，无 matplotlib 时渲染检查跳过，终端测试需要可用 PTY |
-| 受限 agent 沙箱 | 使用可写 `O=...`；PTY/作业控制测试可能受环境影响，失败时应在正常终端或 ARM64 CI/目标机上复核 |
+| 非 ARM 主机 | 通过 `make O=/tmp/armstat-build test` 运行 host 契约检查；MCP 自检、schema 检查、list 元数据与 schema 验证示例可用。目标机验收、NDJSON runtime 与真实 MCP probe/capture/bundle 数据跳过或不可用；无 matplotlib 时渲染检查跳过，终端测试需要可用 PTY |
+| 受限 agent 沙箱 | 使用可写 `O=...` 与可写临时目录运行 MCP capture/bundle 测试；PTY/作业控制测试可能受环境影响，失败时应在正常终端或 ARM64 CI/目标机上复核 |
 
 真实 PMU、空闲、功耗、温度与带宽行为仍须在目标硬件上验证，见
 [ARM64 目标机验收](#arm64-目标机验收)。
@@ -692,13 +910,15 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 目标测试还检查选项、输出失败、probe 文本 schema 2 与 JSON 结构（身份、拓扑、
 空闲状态名、cpufreq、候选来源、温度传感器与 PMU）、raw dump 温度行、输出和
 字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` requested events
-探测、`-P` JSON 探测、list JSON（`list_schema_version: 1`）与文本 `groups=`、
-区间/list/probe 的 `-o -` 且不创建 `-` 文件、`-H all` 下的探测独立性、
-文本/JSON/CSV、时间戳、缺失值、资源用量、INT/TERM/HUP/QUIT 在 `-n 0` 下的
-优雅停止、`-n N` 有界部分捕获（JSON/NDJSON/CSV 输出合法、样本少于 N、stderr
-完成数量与样本数一致）、继承 SIGHUP 忽略状态保留，以及继承 INT/TERM/QUIT
-忽略状态被覆盖后的停止行为。稳定性采样检查 Busy/Idle 和所有强制能力的有效样本
-比例，默认至少 95%。
+探测、`-P` JSON 探测、list v2 JSON 元数据与文本 `groups=`、区间/list/probe 的
+`-o -` 且不创建 `-` 文件、`-H all` 下的探测独立性、文本/JSON/CSV、时间戳、
+缺失值、资源用量、INT/TERM/HUP/QUIT 在 `-n 0` 下的优雅停止、`-n N` 有界部分
+捕获（JSON/NDJSON/CSV 输出合法、样本少于 N、stderr 完成数量与样本数一致）、
+继承 SIGHUP 忽略状态保留，以及继承 INT/TERM/QUIT 忽略状态被覆盖后的停止行为。
+它还检查结构化 `--diagnostics=json` 错误与最终 result、`--require-complete` 的
+中断行为，以及完整的 `--bundle` 目录（capture、probe、fields、version 与
+manifest）。稳定性采样检查 Busy/Idle 和所有强制能力的有效样本比例，默认至少
+95%。
 可调整 `ARMSTAT_MIN_VALID_PERCENT`、`ARMSTAT_MAX_RSS_KIB`、`ARMSTAT_MAX_OPEN_FDS`
 和 `ARMSTAT_MAX_DIAGNOSTIC_LINES`。汇总稳定性采样按独立的源库存计算 FD 上限：
 
@@ -738,6 +958,7 @@ make DESTDIR=/tmp/armstat-stage PREFIX=/usr install
 make DESTDIR=/tmp/armstat-stage PREFIX=/usr uninstall
 ```
 
-`PREFIX` 默认为 `/usr`。采集器和两个绘图命令在 `bin`，共享绘图模块在
-`share/armstat`，man 手册在 `share/man/man8`，中英文 README/参考、`VERSION`
-和原样 `COPYING` 在 `share/doc/armstat`。
+`PREFIX` 默认为 `/usr`。采集器、两个绘图命令与 `armstat-mcp` 在 `bin`；
+共享绘图模块及 `schemas/`（schema 与其 README）在 `share/armstat`；man 手册在
+`share/man/man8`；中英文 README/参考、`VERSION` 和原样 `COPYING` 在
+`share/doc/armstat`。

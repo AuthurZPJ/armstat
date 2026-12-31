@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "armstat diagnostic JSON Lines object (diagnostic_schema_version 1)",
+  "description": "One JSON Lines diagnostic object emitted on stderr with --diagnostics=json. A run ends with one level=result object.",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/error"
+    },
+    {
+      "$ref": "#/$defs/warning"
+    },
+    {
+      "$ref": "#/$defs/message"
+    },
+    {
+      "$ref": "#/$defs/result"
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "description": "Error diagnostic; next is a remediation hint or null.",
+      "required": [
+        "diagnostic_schema_version",
+        "level",
+        "code",
+        "message",
+        "next"
+      ],
+      "properties": {
+        "diagnostic_schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "level": {
+          "const": "error"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "warning": {
+      "type": "object",
+      "description": "Warning diagnostic.",
+      "required": [
+        "diagnostic_schema_version",
+        "level",
+        "code",
+        "message"
+      ],
+      "properties": {
+        "diagnostic_schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "level": {
+          "const": "warning"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "message": {
+      "type": "object",
+      "description": "Informational or debug diagnostic.",
+      "required": [
+        "diagnostic_schema_version",
+        "level",
+        "message"
+      ],
+      "properties": {
+        "diagnostic_schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "level": {
+          "enum": [
+            "info",
+            "debug"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "description": "Final result record. requested/emitted/complete are null when not applicable to the mode; interrupted_by is a signal name or null.",
+      "required": [
+        "diagnostic_schema_version",
+        "level",
+        "status",
+        "exit_code",
+        "mode",
+        "requested_intervals",
+        "emitted_intervals",
+        "complete",
+        "interrupted_by"
+      ],
+      "properties": {
+        "diagnostic_schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "level": {
+          "const": "result"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "interrupted"
+          ]
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "cli",
+            "help",
+            "version",
+            "list",
+            "probe",
+            "dump-raw",
+            "interval",
+            "command",
+            "bundle"
+          ]
+        },
+        "requested_intervals": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "emitted_intervals": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "interrupted_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -8,6 +8,8 @@
 #ifndef ARMSTAT_CLI_H
 #define ARMSTAT_CLI_H
 
+#include <stdio.h>
+
 #define ARRAY_SIZE(arr) ((int)(sizeof(arr) / sizeof((arr)[0])))
 
 struct armstat_options {
@@ -39,11 +41,18 @@ struct armstat_options {
 	int dump_raw;
 	int probe_only;
 	char **command_argv; /* argv after the explicit -- command separator */
+
+	/* Agent / automation interfaces */
+	int diagnostics_json;  /* emit stderr diagnostics as JSON Lines */
+	int require_complete;  /* bounded interval capture must reach -n N */
+	char *bundle_dir;      /* --bundle DIR: evidence bundle output */
+	int format_explicit;   /* -f was provided (bundle defaults to NDJSON) */
 };
 
 extern struct armstat_options default_options;
 
 int parse_args(int argc, char *argv[], struct armstat_options *opts);
+void diagnostics_prescan_argv(int argc, char *argv[]);
 int apply_default_pmu_events(struct armstat_options *opts);
 /* Best-effort startup; callback is normally init_pmu_events(). */
 int initialize_selected_pmu(const struct armstat_options *opts,
@@ -63,5 +72,9 @@ void print_interval_header(const struct armstat_options *opts, double interval);
 void list_counters(void);
 /* List the field registry as JSON for automation. Implemented in armstat_cli.c. */
 void list_counters_json(void);
+void list_counters_json_to(FILE *out);
+
+const char *armstat_version_string(void);
+void write_version_report(FILE *out);
 
 #endif /* ARMSTAT_CLI_H */

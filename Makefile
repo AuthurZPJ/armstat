@@ -58,8 +58,9 @@ BUILD_CONFIG_KEY := $(shell printf '%s\n' "$(BUILD_CONFIG_INPUT)" | \
 	cksum | awk '{print $$1 "-" $$2}')
 BUILD_CONFIG_STAMP := $(BUILD_CONFIG).$(BUILD_CONFIG_KEY)
 
-SRCS = app/armstat.c app/armstat_cli.c app/command.c app/probe.c \
+SRCS = app/armstat.c app/armstat_cli.c app/command.c app/evidence.c app/probe.c \
 	core/aggregator.c core/collector.c core/cpu_inventory.c \
+	core/diagnostics.c \
 	core/sample_cache.c core/sampling_deadline.c \
 	platform/cpufreq.c platform/cpuidle.c platform/idle_backend.c \
 	platform/idle_display.c platform/membw.c platform/pmu.c \
@@ -178,11 +179,16 @@ install: $(TARGET)
 		$(DESTDIR)$(PREFIX)/bin/armstat-plot-summary
 	install -m 755 scripts/plot_cpu.py \
 		$(DESTDIR)$(PREFIX)/bin/armstat-plot-cpu
+	install -m 755 scripts/armstat_mcp.py \
+		$(DESTDIR)$(PREFIX)/bin/armstat-mcp
 	install -d $(ARMSTAT_DATA_DIR)
 	install -m 644 scripts/plot_utils.py scripts/plot_core.py \
 		scripts/plot_validation.py scripts/plot_cli.py \
 		scripts/plot_render.py scripts/armstat_loader.py \
 		$(ARMSTAT_DATA_DIR)
+	install -d $(ARMSTAT_DATA_DIR)/schemas
+	install -m 644 schemas/*.json schemas/README.md \
+		$(ARMSTAT_DATA_DIR)/schemas
 	install -d $(DESTDIR)$(PREFIX)/share/man/man8
 	install -m 644 $(MANPAGE) $(DESTDIR)$(PREFIX)/share/man/man8/armstat.8
 	install -d $(DESTDIR)$(PREFIX)/share/doc/armstat
@@ -192,11 +198,21 @@ install: $(TARGET)
 	install -m 644 $(DOC_DIR)/REFERENCE.md $(DOC_DIR)/REFERENCE.zh-CN.md \
 		$(DESTDIR)$(PREFIX)/share/doc/armstat/docs
 
+.PHONY: schemas schema-check
+schemas: $(TARGET)
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_schemas.py \
+		--armstat $(TARGET)
+
+schema-check: $(TARGET)
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/generate_schemas.py \
+		--armstat $(TARGET) --check
+
 .PHONY: uninstall
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-plot-summary
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-plot-cpu
+	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-mcp
 	rm -rf $(ARMSTAT_DATA_DIR)
 	rm -f $(DESTDIR)$(PREFIX)/share/man/man8/armstat.8
 	rm -rf $(DESTDIR)$(PREFIX)/share/doc/armstat
@@ -226,6 +242,10 @@ test: $(TARGET) $(TEST_BINS)
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_render.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_csv_streaming.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_target_resources.py
+	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/scripts/armstat_mcp.py \
+		--self-test
+	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/scripts/generate_schemas.py \
+		--armstat $(TARGET) --check
 	sh $(SRC_DIR)/tests/test_build.sh
 
 .PHONY: target-test

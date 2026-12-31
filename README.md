@@ -7,8 +7,9 @@
 `armstat` monitors ARM64 Linux servers in the style of `turbostat`: CPU
 frequency, Busy/Idle, idle states, power and energy, temperature, PMU counters,
 and IPC. It reads Linux `sysfs`, `procfs`, `hwmon`, and `perf_event_open()`
-interfaces and exports timestamped text, JSON, NDJSON, or CSV. Plotting helpers are
-included.
+interfaces and exports timestamped text, JSON, NDJSON, or CSV. Plotting helpers,
+JSON Schemas, structured diagnostics, one-command evidence bundles, and an
+optional MCP stdio adapter are included for automation.
 
 The initial target is **Huawei Kunpeng**. Other ARM64 systems may provide
 compatible basic metrics. Each Kunpeng model needs
@@ -30,15 +31,18 @@ sudo make install
 ```
 
 `--probe` shows which sources are available; `--probe -f json` writes the
-schema-2 report as a JSON object. `--list -f json` writes the static field
-table. PMU/IPC usually requires root or a permissive
-`/proc/sys/kernel/perf_event_paranoid`. Optional telemetry depends on the
+schema-2 report as a JSON object. `--list -f json` writes list v2 metadata
+(groups, fields, JSON paths, availability, PMU events, notes); `--bundle DIR`
+writes a complete evidence directory. PMU/IPC usually requires root or a
+permissive `/proc/sys/kernel/perf_event_paranoid`. Optional telemetry depends on the
 server's interfaces and discovered sensor labels.
 
 An installed build provides `armstat`, `armstat-plot-summary`,
-`armstat-plot-cpu`, and `man armstat`; plotting needs Python 3 and matplotlib,
-while the collector has no Python dependency. See the
-[reference](docs/REFERENCE.md) for builds, installation, and full contracts.
+`armstat-plot-cpu`, `armstat-mcp`, JSON Schemas under
+`PREFIX/share/armstat/schemas`, and `man armstat`; plotting needs Python 3 and
+matplotlib, while the collector and MCP adapter have no third-party Python
+dependency. See the [reference](docs/REFERENCE.md) for builds, installation, and
+full contracts.
 
 ## Reading the Output
 
@@ -177,10 +181,13 @@ supplies common live metrics without SUM; independent `-p`, `-I`, `-J` retain
 required SUM.
 
 Use `armstat --list` for field IDs, scopes, units, text labels, JSON keys,
-column groups, and PMU names. Text rows include a `groups=` column for each
-field; `--list -f json` emits the same registry, including each field's
-`groups` array, as `list_schema_version: 1`. Stable field IDs are the clearest
-script tokens. `armstat --help` lists all options.
+column groups, and PMU names. Text rows include a `groups=` column and a hint to
+use `-f json`; `--list -f json` emits `list_schema_version: 2` with group
+objects (roles and opt-in policy), field metadata (`json_path`, `description`,
+`availability`, `groups`), PMU event descriptions/units/JSON paths, and notes.
+Stable field IDs are the clearest script tokens. `armstat --help` lists all
+options. See [probe and list contracts](docs/REFERENCE.md#probe-and-list-contracts)
+for the full v2 metadata contract.
 
 ### Command Mode and Raw Snapshots
 
@@ -333,29 +340,101 @@ samples. See [plotting exports](docs/REFERENCE.md#plotting-exports) and
 
 ### Evidence Bundles and Automation
 
-Save discovery metadata beside a capture, using the same permissions:
+Machine-readable contracts are listed in
+[schemas/README.md](schemas/README.md) and validated by five Draft 2020-12
+schemas under [schemas/](schemas/): list v2, interval v9, probe v2, diagnostics
+v1, and evidence manifest v1. Installed builds place them under
+`PREFIX/share/armstat/schemas`. `make schemas` regenerates them from
+`--list -f json`; `make schema-check` (also run by `make test`) verifies the
+checked-in files.
+
+`armstat --list -f json` is static metadata (list v2): `groups` objects carry
+`name`/`aliases`/`description`/`field_group`/`row_group`/`enables_cpu_rows`/
+`included_in_all`/`opt_in`; `fields` carry `id`/`scope`/`type`/`unit`/`label`/
+`json_key`/`json_path`/`description`/`availability`/`groups`; `pmu_events` carry
+`name`/`description`/`unit`/`json_paths`; and `notes` summarize selection,
+availability, PMU/CSV path, and schema conventions. `--list` is not a platform
+probe; use `--probe` for live capabilities.
+
+Structured diagnostics and completeness checking:
+
+```bash
+armstat --diagnostics=json --require-complete -S -f json \
+  -o capture.json -i 1 -n 5
+```
+
+`--diagnostics=json` (or `--diagnostics json`) writes JSON Lines to stderr with
+`diagnostic_schema_version: 1`: `error` (`code`, `message`, `next`), `warning`
+(`code`, `message`), `info`/`debug` (`message`; debug requires `-d`), and a final
+`result` (`status`, `exit_code`, `mode`, interval counters, `complete`,
+`interrupted_by`). Stdout stays the normal data stream; `--help`, `--version`,
+and `--list` also emit a result, and CLI parse errors are pre-scanned so they
+remain JSON in JSON mode. With `--require-complete`, a bounded interval capture
+or bundle interrupted before `-n N` exits 1 with `runtime.incomplete_capture`
+instead of the default exit 0; partial samples remain valid. Command mode's
+child stderr is not wrapped and can interleave with JSON Lines; use `-o FILE`.
+See [structured diagnostics](docs/REFERENCE.md#structured-diagnostics).
+
+One-command evidence bundles:
+
+```bash
+armstat --bundle evidence -a -f ndjson -i 1 -n 300
+```
+
+`--bundle DIR` writes a new directory (existing directories are rejected and
+never overwritten) containing the capture (`capture.ndjson` by default, or
+`capture.json`/`capture.csv`/`capture.txt` with explicit `-f`), `probe.json`
+(probe schema 2), `fields.json` (list schema 2), `version.txt`, and
+`manifest.json` (manifest schema 1). It is interval-only and conflicts with
+`-o`, `--probe`, `--list`, `-D`, and command mode. The probe sidecar is produced
+by a forked armstat probe child with the same permissions and CPU/Busy-source/
+PMU/IPC selection; it is open-only, so confirm scheduling and per-CPU
+availability in the capture. Probe/fields/version failure removes the newly
+created directory; later initialization or capture failure leaves it and writes
+a manifest with error/interrupted status. `--require-complete` applies to
+bounded bundles with `-n N`; `-n 0` remains a valid unbounded capture. See
+[evidence bundles](docs/REFERENCE.md#evidence-bundles-and-automation) for the
+manifest fields and lifecycle.
+
+Manual sidecars remain supported for separate runs, using the same permissions
+and explicit PMU/IPC selection:
 
 ```bash
 armstat --probe -f json -o probe.json      # probe_schema_version 2
-armstat --list -f json -o fields.json      # list_schema_version 1
+armstat --list -f json -o fields.json      # list_schema_version 2
 armstat -v > armstat-version.txt
 armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
 ```
 
-`probe.json` and `fields.json` are sidecars; the capture keeps
-`schema_version=9`. Probe records identity, topology, candidates, temperature
-policy and sensors, cpufreq availability, Busy/Idle policy, and open-only PMU
-results; `--list` is static metadata. `--probe` checks `cycles` and any requested
-event group on the first selected CPU only, not scheduling or every-CPU
-availability; use the same explicit PMU/IPC selection with `--probe` when the
-capture requests events. Sidecars describe one moment and are not embedded; keep
-them beside the capture and do not treat probe as proof of scheduling or per-CPU
-availability. For automation prefer bounded `-n N`, `-o FILE`, and JSON/NDJSON;
-in command mode use `-o` with machine formats. See
-[evidence bundles](docs/REFERENCE.md#evidence-bundles-and-automation) and
-[probe/list contracts](docs/REFERENCE.md#probe-and-list-contracts). Compare
-captures offline with multiple plotting inputs, `--label`, and optional
-`--start-time`/`--end-time`.
+Probe/list describe one moment and are not embedded in the capture; keep them
+beside it and do not treat probe as proof of scheduling or per-CPU availability.
+
+MCP adapter (`armstat-mcp`, installed from `scripts/armstat_mcp.py`) speaks
+newline-delimited JSON-RPC 2.0 over stdio and exposes `armstat_list`,
+`armstat_probe`, `armstat_capture`, and `armstat_bundle`. It resolves the
+executable from `--armstat`, then `ARMSTAT_BIN`, then `PATH`; run
+`armstat-mcp --self-test` for the hermetic mock-backed self-test. Capture and
+bundle tools require bounded `iterations` (1–3600), force `--diagnostics=json`
+and `--require-complete`, enforce timeouts, and return structured errors
+(`isError: true`) rather than fake data; `armstat_bundle` requires a new
+directory. It is local-only, has no command-mode tool, and on non-ARM hosts
+`armstat_list` still works while probe/capture return structured errors. A
+client entry is for example:
+
+```json
+{"mcpServers":{"armstat":{"command":"armstat-mcp","args":["--armstat","/usr/bin/armstat"]}}}
+```
+
+See [MCP adapter](docs/REFERENCE.md#mcp-adapter) for tool arguments, limits, and
+error codes.
+
+Automation boundaries to keep in mind: bounded captures interrupted before `-n`
+normally exit 0 with valid partial data (use `--require-complete` to fail);
+`-n 0` has no finite target; command-mode child stderr is not part of the
+diagnostics stream; the bundle probe is an open-only forked child; and MCP
+timeouts/failures can leave a partial bundle directory that must be removed
+before retrying. Compare captures offline with multiple plotting inputs,
+`--label`, and optional `--start-time`/`--end-time`.
 
 ## Platform Limits and Troubleshooting
 
@@ -408,8 +487,8 @@ uncore, power, temperature, memory-bandwidth, and PMU objects. It checks `cycles
 and requested event groups on the first selected CPU only, not scheduling or
 per-CPU availability; current `Freq` reads only `cpuinfo_cur_freq` and
 `scaling_cur_freq` is availability-only. `--list` reports the static registry in
-text or `list_schema_version: 1` JSON. Discovery is independent of `-s`/`-H`
-(explicit PMU/IPC requests may add requested-event probing).
+text or list v2 JSON (`list_schema_version: 2`). Discovery is independent of
+`-s`/`-H` (explicit PMU/IPC requests may add requested-event probing).
 
 `--probe` cannot be combined with `-i`, `-n`, `-N`, `-J`, `-l`, `-D`, command
 mode, or non-text/json formats; `-P` skips perf probing but conflicts with
@@ -427,18 +506,22 @@ make analyze
 make target-test    # ARM64 Linux runtime checks
 ```
 
-Target acceptance covers probe/list contracts, temperature sensors, raw-dump
-rows, requested-event probes, absent `cpu.temp`/`cpu_temp_c`, `-o -`, signals,
-partial captures, signal-ignore handling, and resources; see
-[ARM64 target acceptance](docs/REFERENCE.md#arm64-target-acceptance).
+Target acceptance covers probe/list v2 contracts, temperature sensors,
+raw-dump rows, requested-event probes, absent `cpu.temp`/`cpu_temp_c`, `-o -`,
+signals, partial captures, signal-ignore handling, structured diagnostics and
+results, `--require-complete`, a complete evidence bundle with manifest, and
+resources; see [ARM64 target acceptance](docs/REFERENCE.md#arm64-target-acceptance).
 
 On a non-ARM host, run host checks with an isolated build
-(`make O=/tmp/armstat-build test`); target acceptance and NDJSON runtime require
-ARM64 Linux, and render/terminal checks depend on matplotlib and a working PTY.
-See [build and validation](docs/REFERENCE.md#build-and-validation).
+(`make O=/tmp/armstat-build test`); this also runs the MCP self-test and schema
+check. Target acceptance, NDJSON runtime, and real MCP probe/capture/bundle data
+require ARM64 Linux; render/terminal checks depend on matplotlib and a working
+PTY. See [build and validation](docs/REFERENCE.md#build-and-validation).
 
 - [Reference](docs/REFERENCE.md): architecture, formulas, exports, plotting,
-  builds, installation, and target acceptance.
+  diagnostics, evidence bundles, JSON Schemas, MCP, builds, installation, and
+  target acceptance.
+- [schemas/README.md](schemas/README.md): schema validation examples and limits.
 - `man armstat`; source-tree `AGENTS.md` for contribution rules.
 
 The project is licensed under GPL-2.0; see [COPYING](COPYING).

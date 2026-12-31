@@ -684,13 +684,22 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     data = json.load(stream)
-assert data["list_schema_version"] == 1
-assert "cpu" in data["groups"] and "all" in data["groups"]
+assert data["list_schema_version"] == 2
+groups = {group["name"]: group for group in data["groups"]}
+assert "cpu" in groups and "all" in groups
+assert groups["package"]["aliases"] == ["pkg", "package"]
+assert groups["pmu"]["opt_in"] is True
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
+assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
+assert fields["summary_freq_mhz"]["description"]
 assert fields["temp_vdie0"]["groups"] == ["temp"]
+assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
 assert "cpu_temp_c" not in fields
-assert "cycles" in data["pmu_events"]
+pmu_events = {event["name"]: event for event in data["pmu_events"]}
+assert "cycles" in pmu_events
+assert pmu_events["cycles"]["unit"] == "count/interval"
+assert "not bytes" in pmu_events["mem-read"]["description"]
 PY
 
 if [ "$require_pmu" -eq 1 ]; then
@@ -1092,7 +1101,9 @@ with open(sys.argv[2], encoding="utf-8") as stream:
 assert probe["probe_schema_version"] == 2
 with open(sys.argv[3], encoding="utf-8") as stream:
     listing = json.load(stream)
-assert listing["list_schema_version"] == 1
+assert listing["list_schema_version"] == 2
+groups = {group["name"]: group for group in listing["groups"]}
+assert groups["cpu"]["enables_cpu_rows"] is True
 assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in listing["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
@@ -1433,6 +1444,49 @@ assert f"after {len(records)} of 3 requested intervals" in diagnostics, diagnost
 PY
 done
 
+# --require-complete turns an interrupted bounded capture into exit 1 while
+# keeping the partial data valid and emitting structured completion state.
+require_json="$tmp_dir/require-partial.json"
+require_err="$tmp_dir/require-partial.stderr"
+"$armstat_bin" --diagnostics=json --require-complete -S -f json -i 1 -n 3 \
+	>"$require_json" 2>"$require_err" &
+child_pid=$!
+wait_for_sampling_ready "$child_pid"
+wait_for_first_sample "$require_json"
+kill -TERM "$child_pid"
+if wait "$child_pid"; then
+	echo "target-test --require-complete accepted a partial capture" >&2
+	exit 1
+else
+	require_ec=$?
+fi
+child_pid=
+test "$require_ec" -eq 1
+python3 - "$require_json" "$require_err" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    samples = json.load(stream)
+assert 0 < len(samples) < 3, samples
+records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")
+           if line.strip()]
+assert any(record.get("level") == "error" and
+           record.get("code") == "runtime.incomplete_capture"
+           for record in records), records
+assert any(record.get("level") == "info" and
+           "interrupted by SIGTERM" in record.get("message", "")
+           for record in records), records
+result = records[-1]
+assert result["level"] == "result"
+assert result["status"] == "interrupted"
+assert result["exit_code"] == 1 and result["mode"] == "interval"
+assert result["requested_intervals"] == 3
+assert result["emitted_intervals"] == len(samples)
+assert result["complete"] is False
+assert result["interrupted_by"] == "SIGTERM"
+PY
+
 python3 - "$armstat_bin" "$tmp_dir" <<'PY'
 import json
 import os
@@ -1671,5 +1725,190 @@ if require_uncore:
     )
 PY
 fi
+
+# Structured diagnostics: JSON Lines on stderr, clean stdout, final result.
+"$armstat_bin" --diagnostics=json --require-complete -P -S \
+	-s ctx_switches -f json -i "$sample_interval" -n 1 \
+	-o "$tmp_dir/ai-interval.json" >"$tmp_dir/ai-diagnostics.stdout" \
+	2>"$tmp_dir/ai-diagnostics.jsonl"
+test ! -s "$tmp_dir/ai-diagnostics.stdout"
+python3 - "$tmp_dir/ai-interval.json" "$tmp_dir/ai-diagnostics.jsonl" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    sample, = json.load(stream)
+assert sample["schema_version"] == 9
+assert isinstance(sample["summary"].get("ctx_switches"), int)
+records = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")
+           if line.strip()]
+assert all(record["diagnostic_schema_version"] == 1 for record in records)
+result = records[-1]
+assert result["level"] == "result" and result["mode"] == "interval"
+assert result["status"] == "ok" and result["exit_code"] == 0
+assert result["requested_intervals"] == 1
+assert result["emitted_intervals"] == 1
+assert result["complete"] is True and result["interrupted_by"] is None
+PY
+
+# Evidence bundle: one command writes capture, sidecars, version, and manifest.
+bundle_dir="$tmp_dir/evidence-bundle"
+"$armstat_bin" --bundle "$bundle_dir" -P -S -s ctx_switches -f json \
+	-i "$sample_interval" -n 1 >"$tmp_dir/bundle.stdout" \
+	2>"$tmp_dir/bundle.stderr"
+test ! -s "$tmp_dir/bundle.stdout"
+for bundle_file in capture.json probe.json fields.json version.txt manifest.json; do
+	test -s "$bundle_dir/$bundle_file"
+done
+grep -F 'armstat version' "$bundle_dir/version.txt" >/dev/null
+python3 - "$bundle_dir" <<'PY'
+import json
+import os
+import sys
+
+root = sys.argv[1]
+with open(os.path.join(root, "manifest.json"), encoding="utf-8") as stream:
+    manifest = json.load(stream)
+assert manifest["manifest_schema_version"] == 1
+assert manifest["mode"] == "bundle"
+assert manifest["status"] == "ok" and manifest["exit_code"] == 0
+assert manifest["diagnostics"] == "text"
+assert isinstance(manifest["armstat_version"], str) and manifest["armstat_version"]
+assert isinstance(manifest["created_at_unix"], int)
+assert isinstance(manifest["created_at_utc"], str)
+assert "--bundle" in manifest["command"]
+assert manifest["version_file"] == "version.txt"
+assert manifest["probe"] == {
+    "file": "probe.json", "schema_version": 2, "status": "ok"
+}
+assert manifest["fields"] == {
+    "file": "fields.json", "list_schema_version": 2, "status": "ok"
+}
+capture = manifest["capture"]
+assert capture == {
+    "file": "capture.json",
+    "format": "json",
+    "schema_version": 9,
+    "requested_intervals": 1,
+    "emitted_intervals": 1,
+    "complete": True,
+    "interrupted_by": None,
+}
+with open(os.path.join(root, "capture.json"), encoding="utf-8") as stream:
+    sample, = json.load(stream)
+assert sample["schema_version"] == 9
+assert isinstance(sample["summary"].get("ctx_switches"), int)
+with open(os.path.join(root, "probe.json"), encoding="utf-8") as stream:
+    assert json.load(stream)["probe_schema_version"] == 2
+with open(os.path.join(root, "fields.json"), encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+
+# Real MCP adapter smoke: list, bounded capture, and evidence bundle.
+python3 - "$src_dir/scripts/armstat_mcp.py" "$armstat_abs" "$tmp_dir" \
+	"$sample_interval" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+script, binary, root, interval = sys.argv[1:]
+process = subprocess.Popen(
+    [sys.executable, script, "--armstat", binary],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    text=True,
+)
+
+def rpc(payload):
+    process.stdin.write(json.dumps(payload) + "\n")
+    process.stdin.flush()
+    line = process.stdout.readline()
+    assert line, "MCP server closed stdout unexpectedly"
+    return json.loads(line)
+
+try:
+    init = rpc({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "target-test", "version": "1"},
+        },
+    })
+    assert init["result"]["serverInfo"]["name"] == "armstat-mcp"
+    process.stdin.write(json.dumps({
+        "jsonrpc": "2.0", "method": "notifications/initialized",
+    }) + "\n")
+    process.stdin.flush()
+    tools = rpc({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {},
+    })
+    assert [tool["name"] for tool in tools["result"]["tools"]] == [
+        "armstat_list", "armstat_probe", "armstat_capture", "armstat_bundle"
+    ]
+
+    listing = rpc({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "armstat_list", "arguments": {}},
+    })["result"]
+    assert listing["isError"] is False
+    assert listing["structuredContent"]["list_schema_version"] == 2
+
+    capture = rpc({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {
+            "name": "armstat_capture",
+            "arguments": {
+                "iterations": 1,
+                "interval": float(interval),
+                "format": "json",
+                "no_perf": True,
+                "show": "ctx_switches",
+                "timeout_seconds": 60,
+            },
+        },
+    })["result"]
+    assert capture["isError"] is False, capture
+    captured = capture["structuredContent"]
+    assert captured["complete"] is True
+    assert captured["requested_intervals"] == 1
+    assert captured["emitted_intervals"] == 1
+    assert len(captured["records"]) == 1
+    assert captured["records"][0]["schema_version"] == 9
+    assert isinstance(captured["records"][0]["summary"]["ctx_switches"], int)
+
+    bundle_dir = os.path.join(root, "mcp-bundle")
+    bundle = rpc({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {
+            "name": "armstat_bundle",
+            "arguments": {
+                "directory": bundle_dir,
+                "iterations": 1,
+                "interval": float(interval),
+                "format": "json",
+                "no_perf": True,
+                "show": "ctx_switches",
+                "timeout_seconds": 60,
+            },
+        },
+    })["result"]
+    assert bundle["isError"] is False, bundle
+    bundled = bundle["structuredContent"]
+    assert bundled["complete"] is True
+    assert bundled["manifest"]["status"] == "ok"
+    assert os.path.isfile(os.path.join(bundle_dir, "manifest.json"))
+    assert "capture.json" in bundled["files"]
+    assert "probe.json" in bundled["files"]
+finally:
+    process.stdin.close()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    stderr = process.stderr.read()
+    if process.returncode not in (0, -15):
+        raise AssertionError(f"MCP server exited {process.returncode}: {stderr}")
+PY
 
 echo "target-test: ARM64 Linux runtime checks passed"
