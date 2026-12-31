@@ -3,8 +3,20 @@
 
 set -eu
 
+# Target acceptance validates the default labeled-sensor temperature policy.
+# Legacy thermal-zone-index compatibility is checked with an explicit override.
+export ARMSTAT_TEMP_POLICY=sensors
+
 src_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 armstat_bin=${ARMSTAT_BIN:-./armstat}
+case $armstat_bin in
+/*)
+	armstat_abs=$armstat_bin
+	;;
+*)
+	armstat_abs=$(CDPATH= cd -- "$(dirname -- "$armstat_bin")" && pwd)/$(basename -- "$armstat_bin")
+	;;
+esac
 sample_interval=${ARMSTAT_TARGET_INTERVAL:-0.1}
 sample_count=${ARMSTAT_TARGET_SAMPLES:-5}
 soak_iterations=${ARMSTAT_SOAK_ITERATIONS:-0}
@@ -142,6 +154,23 @@ wait_for_sampling_ready()
 	return 1
 }
 
+wait_for_first_sample()
+{
+	sample_file=$1
+	attempt=0
+	while [ "$attempt" -lt 300 ]; do
+		if [ -s "$sample_file" ] &&
+			grep -q 'schema_version' "$sample_file"; then
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.02
+	done
+
+	echo "target-test timed out waiting for the first emitted sample" >&2
+	return 1
+}
+
 case $(uname -s) in
 Linux)
 	;;
@@ -219,10 +248,16 @@ online_cpus=$(probe_value online_cpus)
 tracked_cpus=$(probe_value tracked_cpus)
 test "$(probe_value busy_source_requested)" = auto
 test "$(probe_value busy_source_effective)" = procstat
-if [ "$probe_schema_version" != 1 ]; then
-	echo "target-test requires probe_schema_version 1" >&2
+if [ "$probe_schema_version" != 2 ]; then
+	echo "target-test requires probe_schema_version 2" >&2
 	exit 1
 fi
+for probe_key in armstat_version hostname arch kernel_release cpu_model \
+	cpu_implementer cpu_part midr euid perf_event_paranoid selected_cpus \
+	cpufreq_cpu cpufreq_driver cpufreq_cpuinfo_cur_freq \
+	cpufreq_scaling_cur_freq freq_source; do
+	grep -F "  $probe_key: " "$tmp_dir/probe.txt" >/dev/null
+done
 case $online_cpus:$tracked_cpus in
 *[!0-9:]*|:*)
 	echo "target-test could not parse probe CPU counts" >&2
@@ -385,8 +420,10 @@ raw = run(["-P", "-D", "-q", "-N", "1", "-s", "freq", "-c", str(cpu)])
 assert raw.returncode == 0, raw.stderr
 assert raw.stdout.startswith("armstat raw snapshot\n"), raw.stdout
 for label in ("/proc/stat", "/proc/schedstat", "Idle+IOWait[jiffies]",
-              "Runtime[ns]", "memory_read[bytes]", "package_power[mW]"):
+              "Runtime[ns]", "memory_read[bytes]", "package_power[mW]",
+              "temperature_policy:", "temp_cpu_mapping:"):
     assert label in raw.stdout, (label, raw.stdout)
+(root / "raw-dump.txt").write_text(raw.stdout, encoding="utf-8")
 assert "tracked_cpus: 1" in raw.stdout
 assert "--- interval" not in raw.stdout and "duration_us" not in raw.stdout
 assert "Busy%" not in raw.stdout and "schema_version" not in raw.stdout
@@ -414,36 +451,36 @@ grep -F "unknown ARMSTAT_TEMP_POLICY 'invalid'" \
 grep -Fx 'previous-valid-probe' "$tmp_dir/temp-policy.out" >/dev/null
 
 idle_states=$(probe_value idle_states)
-numa_temp_sensors=$(probe_value numa_temp_sensors)
-numa_temp_mask=$(probe_value numa_temp_mask)
+temp_sensors=$(probe_value temp_sensors)
+temperature_policy=$(probe_value temperature_policy)
 package_power_mw=$(probe_value package_power_mw)
 package_power_candidates=$(probe_value package_power_candidates)
 pmu_cycles=$(probe_value pmu_cycles)
 mem_bw_supported=$(probe_value mem_bw_supported)
 mem_bw_candidates=$(probe_value mem_bw_candidates)
 uncore_freq_supported=$(probe_value uncore_freq_supported)
+cpufreq_cpu=$(probe_value cpufreq_cpu)
+cpufreq_driver=$(probe_value cpufreq_driver)
+freq_source=$(probe_value freq_source)
 
-case $idle_states:$numa_temp_sensors in
+case $idle_states:$temp_sensors in
 *[!0-9:]*|:*|*:)
 	echo "target-test could not parse probe idle/temperature counts" >&2
 	exit 1
 	;;
 esac
-case $numa_temp_mask in
-0x[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
-	;;
-*)
-	echo "target-test could not parse probe temperature mask" >&2
-	exit 1
-	;;
-esac
-python3 - "$numa_temp_sensors" "$numa_temp_mask" <<'PY'
-import sys
-
-sensor_count = int(sys.argv[1])
-sensor_mask = int(sys.argv[2], 16)
-assert bin(sensor_mask).count("1") == sensor_count, (sensor_count, sensor_mask)
-PY
+test "$temperature_policy" = sensors
+grep -F 'temperature_policy:' "$tmp_dir/raw-dump.txt" >/dev/null
+grep -F 'temp_cpu_mapping:' "$tmp_dir/raw-dump.txt" >/dev/null
+if [ "$temp_sensors" -gt 0 ]; then
+	grep -F 'Slot Label' "$tmp_dir/raw-dump.txt" >/dev/null
+else
+	grep -F 'temperature[mC]: -' "$tmp_dir/raw-dump.txt" >/dev/null
+	if grep -F 'Slot Label' "$tmp_dir/raw-dump.txt" >/dev/null; then
+		echo "target-test raw dump included a temperature table without sensors" >&2
+		exit 1
+	fi
+fi
 case $package_power_mw in
 unavailable)
 	;;
@@ -489,6 +526,210 @@ if [ "$pmu_cycles" = no ]; then
 		"$tmp_dir/probe.txt" >/dev/null
 fi
 
+"$armstat_bin" --probe -f json -o "$tmp_dir/probe.json"
+python3 - "$tmp_dir/probe.json" "$online_cpus" "$tracked_cpus" \
+	"$idle_states" "$temp_sensors" \
+	"$package_power_candidates" "$mem_bw_candidates" \
+	"$uncore_freq_supported" "$pmu_cycles" "$cpufreq_cpu" \
+	"$cpufreq_driver" "$freq_source" <<'PY'
+import json
+import sys
+
+path, online, tracked, idle_states, temp_sensors = sys.argv[1:6]
+power_candidates, mem_bw_candidates, uncore_supported, pmu_cycles = sys.argv[6:10]
+text_cpufreq_cpu, text_cpufreq_driver, text_freq_source = sys.argv[10:13]
+with open(path, encoding="utf-8") as stream:
+    probe = json.load(stream)
+
+assert probe["probe_schema_version"] == 2
+assert isinstance(probe["armstat_version"], str) and probe["armstat_version"]
+for key in ("hostname", "arch", "kernel_release", "cpu_model",
+            "cpu_implementer", "cpu_part", "midr"):
+    assert key in probe
+assert isinstance(probe["euid"], int)
+assert probe["perf_event_paranoid"] is None or isinstance(probe["perf_event_paranoid"], int)
+assert probe["cpu"]["online"] == int(online)
+assert probe["cpu"]["tracked"] == int(tracked)
+selected = probe["cpu"]["selected"]
+assert isinstance(selected, list) and len(selected) == int(tracked)
+assert len(set(selected)) == len(selected)
+assert all(isinstance(cpu, int) and cpu >= 0 for cpu in selected)
+assert probe["idle"]["states"] == int(idle_states)
+assert len(probe["idle"]["names"]) == min(int(idle_states), 16)
+assert probe["busy_source"]["requested"] == "auto"
+assert probe["busy_source"]["effective"] == "procstat"
+assert isinstance(probe["nohz_full_cpus"], int)
+temperature = probe["temperature"]
+assert temperature["policy"] == "sensors"
+assert temperature["cpu_temp_mapping"] is False
+assert temperature["sensor_count"] == int(temp_sensors)
+temperature_sensors = temperature["sensors"]
+assert len(temperature_sensors) == int(temp_sensors)
+assert len({sensor["slot"] for sensor in temperature_sensors}) == len(temperature_sensors)
+for sensor in temperature_sensors:
+    assert isinstance(sensor["slot"], int) and sensor["slot"] >= 0
+    assert isinstance(sensor["label"], str) and sensor["label"]
+    assert isinstance(sensor["path"], str) and sensor["path"]
+    assert sensor["source"] in ("thermal_zone", "hwmon")
+    assert sensor["value_mc"] is None or isinstance(sensor["value_mc"], int)
+    assert sensor["numa_node"] is None
+assert probe["package_power"]["candidate_count"] == int(power_candidates)
+assert probe["memory_bandwidth"]["candidate_count"] == int(mem_bw_candidates)
+assert probe["uncore_frequency"]["supported"] == (uncore_supported == "yes")
+assert probe["pmu"]["cycles"] == (pmu_cycles == "yes")
+assert probe["pmu"]["no_perf"] is False
+assert probe["pmu"]["requested_events"] is None
+assert probe["pmu"]["requested_open"] is None
+assert isinstance(probe["pmu"]["note"], str) and probe["pmu"]["note"]
+cpufreq = probe["cpufreq"]
+assert isinstance(cpufreq["available"], bool)
+if cpufreq["available"]:
+    assert isinstance(cpufreq["cpu"], int)
+    assert isinstance(cpufreq["cpuinfo_cur_freq"], bool)
+    assert isinstance(cpufreq["scaling_cur_freq"], bool)
+    assert cpufreq["source"] in ("cpuinfo_cur_freq", "none")
+    assert str(cpufreq["cpu"]) == text_cpufreq_cpu
+    assert cpufreq["source"] == text_freq_source
+    if cpufreq["driver"] is None:
+        assert text_cpufreq_driver == "unavailable"
+    else:
+        assert cpufreq["driver"] == text_cpufreq_driver
+else:
+    assert cpufreq["source"] is None
+    assert text_cpufreq_cpu == "unavailable"
+    assert text_cpufreq_driver == "unavailable"
+    assert text_freq_source == "none"
+for key in ("uncore_frequency", "package_power", "memory_bandwidth"):
+    count = probe[key]["candidate_count"]
+    candidates = probe[key]["candidates"]
+    assert isinstance(count, int)
+    assert len(candidates) <= count
+    assert all(isinstance(path, str) and path for path in candidates)
+    if 0 < count <= 16:
+        assert len(candidates) == count
+if probe["uncore_frequency"]["supported"] and probe["uncore_frequency"]["candidate_count"] == 1:
+    assert probe["uncore_frequency"]["device"] == probe["uncore_frequency"]["candidates"][0]
+if probe["package_power"]["available"] and probe["package_power"]["candidate_count"] == 1:
+    assert probe["package_power"]["source"] == probe["package_power"]["candidates"][0]
+if probe["memory_bandwidth"]["supported"] and probe["memory_bandwidth"]["candidate_count"] == 1:
+    assert probe["memory_bandwidth"]["source"] == probe["memory_bandwidth"]["candidates"][0]
+PY
+
+python3 - "$armstat_bin" "$tmp_dir/probe.json" "$sample_interval" <<'PY'
+import json
+import subprocess
+import sys
+
+binary, probe_path, interval = sys.argv[1:]
+with open(probe_path, encoding="utf-8") as stream:
+    sensors = json.load(stream)["temperature"]["sensors"]
+if sensors:
+    raw = sensors[0]["label"].encode("utf-8")
+    if all(0x20 <= byte < 0x7f for byte in raw):
+        expected = "".join(
+            "_" if byte in (0x09, 0x20) or byte < 0x20 or byte == 0x7f
+            else chr(byte)
+            for byte in raw
+        )[:31]
+        result = subprocess.run(
+            [binary, "-S", "-s", "temp", "-i", interval, "-n", "1"],
+            capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        header = next(line for line in result.stdout.splitlines()
+                      if line.startswith("Timestamp"))
+        assert expected in header, (expected, header)
+PY
+
+ARMSTAT_TEMP_POLICY=thermal-zone-index "$armstat_bin" --probe -f json \
+	-o "$tmp_dir/probe-legacy.json"
+python3 - "$tmp_dir/probe-legacy.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    temperature = json.load(stream)["temperature"]
+assert temperature["policy"] == "thermal-zone-index"
+sensors = temperature["sensors"]
+assert temperature["sensor_count"] == len(sensors)
+assert temperature["cpu_temp_mapping"] == (len(sensors) > 0)
+slots = []
+for sensor in sensors:
+    assert sensor["source"] == "thermal_zone"
+    assert isinstance(sensor["numa_node"], int)
+    assert sensor["slot"] == sensor["numa_node"]
+    assert 0 <= sensor["slot"] < 16
+    assert isinstance(sensor["label"], str) and sensor["label"]
+    slots.append(sensor["slot"])
+assert slots == sorted(slots) and len(slots) == len(set(slots))
+PY
+
+"$armstat_bin" -P --probe -f json -o "$tmp_dir/probe-noperf.json"
+python3 - "$tmp_dir/probe-noperf.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    probe = json.load(stream)
+pmu = probe["pmu"]
+assert pmu["no_perf"] is True
+assert pmu["cycles"] is False
+assert pmu["requested_events"] is None
+assert pmu["requested_open"] is None
+assert pmu["note"] == "disabled by --no-perf; perf was not probed"
+PY
+
+"$armstat_bin" --probe -p cache-misses -f json -o "$tmp_dir/probe-requested.json"
+"$armstat_bin" --probe -I -f json -o "$tmp_dir/probe-ipc.json"
+"$armstat_bin" --probe -s ipc -f json -o "$tmp_dir/probe-ipc-selection.json"
+python3 - "$tmp_dir/probe-requested.json" "$tmp_dir/probe-ipc.json" \
+	"$tmp_dir/probe-ipc-selection.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    requested = json.load(stream)["pmu"]
+with open(sys.argv[2], encoding="utf-8") as stream:
+    ipc = json.load(stream)["pmu"]
+with open(sys.argv[3], encoding="utf-8") as stream:
+    ipc_selection = json.load(stream)["pmu"]
+
+assert requested["requested_events"] == ["cache-misses"]
+assert isinstance(requested["requested_open"], bool)
+assert requested["probe_cpu"] is None or isinstance(requested["probe_cpu"], int)
+if requested["requested_open"]:
+    assert requested["requested_errno"] is None
+else:
+    assert isinstance(requested["requested_errno"], int)
+assert ipc["requested_events"] == ["cycles", "instructions"]
+assert isinstance(ipc["requested_open"], bool)
+if ipc["requested_open"]:
+    assert ipc["requested_errno"] is None
+else:
+    assert isinstance(ipc["requested_errno"], int)
+assert ipc_selection["requested_events"] == ["cycles", "instructions"]
+assert isinstance(ipc_selection["requested_open"], bool)
+if ipc_selection["requested_open"]:
+    assert ipc_selection["requested_errno"] is None
+else:
+    assert isinstance(ipc_selection["requested_errno"], int)
+PY
+
+"$armstat_bin" --list -f json -o "$tmp_dir/list.json"
+python3 - "$tmp_dir/list.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    data = json.load(stream)
+assert data["list_schema_version"] == 1
+assert "cpu" in data["groups"] and "all" in data["groups"]
+fields = {field["id"]: field for field in data["fields"]}
+assert fields["summary_freq_mhz"]["scope"] == "summary"
+assert fields["cpu_temp_c"]["groups"] == ["temp"]
+assert "cycles" in data["pmu_events"]
+PY
+
 if [ "$require_pmu" -eq 1 ]; then
 	require_probe_yes PMU "$pmu_cycles"
 fi
@@ -526,7 +767,7 @@ if [ "$require_power" -eq 1 ]; then
 		;;
 	esac
 fi
-if [ "$require_temp" -eq 1 ] && [ "$numa_temp_sensors" -eq 0 ]; then
+if [ "$require_temp" -eq 1 ] && [ "$temp_sensors" -eq 0 ]; then
 	echo "target-test requires temperature sensors, but --probe reported none" >&2
 	exit 1
 fi
@@ -701,10 +942,13 @@ def fields(path):
     return result
 
 full, hidden = map(fields, sys.argv[1:])
-for key in ["probe_schema_version", "tracked_cpus", "idle_states",
-            "numa_temp_sensors", "mem_bw_supported", "uncore_freq_supported"]:
+for key in ["probe_schema_version", "armstat_version", "hostname", "arch",
+            "kernel_release", "euid", "perf_event_paranoid", "selected_cpus",
+            "tracked_cpus", "idle_states", "temperature_policy",
+            "temp_cpu_mapping", "temp_sensors", "mem_bw_supported",
+            "uncore_freq_supported", "cpufreq_cpu", "freq_source"]:
     assert hidden[key] == full[key], (key, full.get(key), hidden.get(key))
-for state in range(min(int(full["idle_states"]), 8)):
+for state in range(min(int(full["idle_states"]), 16)):
     key = f"idle_state_{state}_name"
     assert hidden[key] == full[key], (key, full.get(key), hidden.get(key))
 PY
@@ -858,7 +1102,41 @@ assert isinstance(samples[0].get("summary", {}).get("ctx_switches"), int)
 PY
 
 "$armstat_bin" --probe --out "$tmp_dir/probe-option-output.txt"
-grep -F 'probe_schema_version: 1' "$tmp_dir/probe-option-output.txt" >/dev/null
+grep -F 'probe_schema_version: 2' "$tmp_dir/probe-option-output.txt" >/dev/null
+
+(
+	cd "$tmp_dir"
+	"$armstat_abs" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
+		-o - >"$tmp_dir/dash-stdout.json" 2>"$tmp_dir/dash-stdout.stderr"
+	"$armstat_abs" --probe -f json -o - \
+		>"$tmp_dir/dash-probe.json" 2>"$tmp_dir/dash-probe.stderr"
+	"$armstat_abs" --list -f json -o - \
+		>"$tmp_dir/dash-list.json" 2>"$tmp_dir/dash-list.stderr"
+)
+test ! -e "$tmp_dir/-"
+test ! -s "$tmp_dir/dash-list.stderr"
+python3 - "$tmp_dir/dash-stdout.json" "$tmp_dir/dash-probe.json" \
+	"$tmp_dir/dash-list.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    sample, = json.load(stream)
+assert sample.get("schema_version") == 9
+assert isinstance(sample.get("summary", {}).get("ctx_switches"), int)
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+assert probe["probe_schema_version"] == 2
+with open(sys.argv[3], encoding="utf-8") as stream:
+    listing = json.load(stream)
+assert listing["list_schema_version"] == 1
+assert any(field["id"] == "cpu_temp_c" and field["groups"] == ["temp"]
+           for field in listing["fields"])
+PY
+"$armstat_bin" --list --out "$tmp_dir/list-option-output.txt"
+grep -F 'Exact fields (stable ID' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F 'groups):' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F 'groups=temp' "$tmp_dir/list-option-output.txt" >/dev/null
 
 if "$armstat_bin" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
 	--out "$tmp_dir" 2>"$tmp_dir/output-directory.stderr"; then
@@ -1042,6 +1320,7 @@ header = rows[0]
 assert {row[header.index("Scope")] for row in rows[1:]} == {"SUM", "CPU"}
 assert {"cpu.package", "cpu.core", "cpu.node", "cpu.freq"}.issubset(header)
 assert not {"cpu.min", "cpu.max", "cpu.governor", "cpu.boost"}.intersection(header)
+assert "cpu.temp" not in header
 assert not any("_usage" in column or column.startswith("package.") for column in header)
 assert "summary.mem_bw" not in header
 assert len({len(row) for row in rows}) == 1
@@ -1114,9 +1393,9 @@ assert all(set(package) == {"package"} and isinstance(package["package"], int)
            for package in packages)
 PY
 
-for signal_name in INT TERM; do
+for signal_name in INT TERM HUP QUIT; do
 	signal_json="$tmp_dir/signal_$signal_name.json"
-	"$armstat_bin" -S -f json -i 2 -n 0 >"$signal_json" &
+	"$armstat_bin" -S -f json -i 5 -n 0 >"$signal_json" &
 	child_pid=$!
 	wait_for_sampling_ready "$child_pid"
 	kill -"$signal_name" "$child_pid"
@@ -1133,6 +1412,154 @@ with open(sys.argv[1], encoding="utf-8") as stream:
     assert json.load(stream, parse_constant=reject_constant) == []
 PY
 	done
+
+for signal_name in INT TERM HUP QUIT; do
+	partial_json="$tmp_dir/partial_$signal_name.json"
+	partial_err="$tmp_dir/partial_$signal_name.stderr"
+	"$armstat_bin" -S -f json -i 1 -n 3 >"$partial_json" 2>"$partial_err" &
+	child_pid=$!
+	wait_for_sampling_ready "$child_pid"
+	wait_for_first_sample "$partial_json"
+	kill -"$signal_name" "$child_pid"
+	wait "$child_pid"
+	child_pid=
+	python3 - "$partial_json" "$partial_err" <<'PY'
+import json
+import sys
+
+def reject_constant(value):
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    samples = json.load(stream, parse_constant=reject_constant)
+assert 0 < len(samples) < 3, samples
+with open(sys.argv[2], encoding="utf-8") as stream:
+    diagnostics = stream.read()
+assert f"after {len(samples)} of 3 requested intervals" in diagnostics, diagnostics
+PY
+done
+
+for partial_format in ndjson csv; do
+	partial_file="$tmp_dir/partial.$partial_format"
+	partial_err="$tmp_dir/partial.$partial_format.stderr"
+	"$armstat_bin" -S -f "$partial_format" -i 1 -n 3 \
+		>"$partial_file" 2>"$partial_err" &
+	child_pid=$!
+	wait_for_sampling_ready "$child_pid"
+	wait_for_first_sample "$partial_file"
+	kill -TERM "$child_pid"
+	wait "$child_pid"
+	child_pid=
+	python3 - "$partial_file" "$partial_err" "$partial_format" <<'PY'
+import csv
+import json
+import sys
+
+path, stderr_path, output_format = sys.argv[1:]
+if output_format == "ndjson":
+    with open(path, encoding="utf-8") as stream:
+        records = [json.loads(line) for line in stream if line.strip()]
+else:
+    with open(path, newline="", encoding="utf-8") as stream:
+        records = list(csv.DictReader(stream))
+assert 0 < len(records) < 3, records
+with open(stderr_path, encoding="utf-8") as stream:
+    diagnostics = stream.read()
+assert f"after {len(records)} of 3 requested intervals" in diagnostics, diagnostics
+PY
+done
+
+python3 - "$armstat_bin" "$tmp_dir" <<'PY'
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+binary, root = sys.argv[1:]
+
+def ignore_signals(*signals):
+    def setup():
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+    return setup
+
+def wait_ready(process):
+    deadline = time.monotonic() + 10
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            fds = os.listdir(f"/proc/{process.pid}/fd")
+        except FileNotFoundError:
+            break
+        ready = False
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{process.pid}/fd/{fd}") == "/proc/stat":
+                    ready = True
+                    break
+            except OSError:
+                pass
+        if ready:
+            break
+        time.sleep(0.02)
+    assert process.poll() is None, "armstat exited before signal test readiness"
+
+def cleanup(process):
+    if process.poll() is None:
+        process.kill()
+        process.wait(timeout=5)
+
+def read_json(name):
+    with open(os.path.join(root, name), encoding="utf-8") as stream:
+        return json.load(stream)
+
+def read_text(name):
+    with open(os.path.join(root, name), encoding="utf-8") as stream:
+        return stream.read()
+
+with open(os.path.join(root, "hup-ignored.json"), "w",
+          encoding="utf-8") as out, open(os.path.join(root, "hup-ignored.stderr"),
+                                         "w", encoding="utf-8") as err:
+    process = subprocess.Popen(
+        [binary, "-S", "-f", "json", "-i", "2", "-n", "1"],
+        stdout=out, stderr=err,
+        preexec_fn=ignore_signals(signal.SIGHUP),
+    )
+    try:
+        wait_ready(process)
+        process.send_signal(signal.SIGHUP)
+        status = process.wait(timeout=15)
+    finally:
+        cleanup(process)
+assert status == 0, status
+samples = read_json("hup-ignored.json")
+assert len(samples) == 1, samples
+diagnostics = read_text("hup-ignored.stderr")
+assert "interrupted by" not in diagnostics, diagnostics
+
+for name, sig in (("INT", signal.SIGINT), ("TERM", signal.SIGTERM),
+                  ("QUIT", signal.SIGQUIT)):
+    json_name = f"ignored-{name}.json"
+    err_name = f"ignored-{name}.stderr"
+    with open(os.path.join(root, json_name), "w",
+              encoding="utf-8") as out, open(os.path.join(root, err_name),
+                                             "w", encoding="utf-8") as err:
+        process = subprocess.Popen(
+            [binary, "-S", "-f", "json", "-i", "1", "-n", "0"],
+            stdout=out, stderr=err, preexec_fn=ignore_signals(sig),
+        )
+        try:
+            wait_ready(process)
+            process.send_signal(sig)
+            status = process.wait(timeout=15)
+        finally:
+            cleanup(process)
+    assert status == 0, (name, status)
+    assert read_json(json_name) == [], name
+    diagnostics = read_text(err_name)
+    assert "interrupted by" not in diagnostics, diagnostics
+PY
 
 if [ "$soak_iterations" -gt 0 ]; then
 	set -- "$armstat_bin" -S -a -f json -i "$soak_interval" \

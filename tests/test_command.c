@@ -106,6 +106,13 @@ static int begin_interrupt(void *context)
 	return 0;
 }
 
+static int begin_send_hup(void *context)
+{
+	(void)context;
+	assert(kill(getpid(), SIGHUP) == 0);
+	return 0;
+}
+
 static int count_measurement(void *context)
 {
 	int *calls = context;
@@ -215,6 +222,22 @@ static void test_signal_status_and_gate_interrupt(void)
 	assert(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
 	assert(run_monitored_command(pipe_signal, -1, begin_ok, NULL) == 141);
 	assert(run_monitored_command(sleep_command, -1, begin_interrupt, NULL) == 130);
+}
+
+static void test_inherited_hup_ignore_preserved(void)
+{
+	struct sigaction ignore, previous;
+	char *argv[] = { (char *)self_path, "--check-hup-ignored", NULL };
+	int result;
+
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_IGN;
+	sigemptyset(&ignore.sa_mask);
+	assert(sigaction(SIGHUP, NULL, &previous) == 0);
+	assert(sigaction(SIGHUP, &ignore, NULL) == 0);
+	result = run_monitored_command(argv, -1, begin_send_hup, NULL);
+	assert(sigaction(SIGHUP, &previous, NULL) == 0);
+	assert(result == 0);
 }
 
 static void test_descriptor_ownership(void)
@@ -340,6 +363,13 @@ static void run_case(void (*test)(void))
 int main(int argc, char **argv)
 {
 	self_path = argv[0];
+	if (argc == 2 && !strcmp(argv[1], "--check-hup-ignored")) {
+		struct sigaction action;
+
+		if (sigaction(SIGHUP, NULL, &action) < 0)
+			return 2;
+		return action.sa_handler == SIG_IGN ? 0 : 1;
+	}
 	if (argc == 3 && !strcmp(argv[1], "--terminal-gate")) {
 		char byte, input[64];
 
@@ -379,8 +409,9 @@ int main(int argc, char **argv)
 	run_case(test_exec_failures);
 	run_case(test_failed_baseline_does_not_execute);
 	run_case(test_signal_status_and_gate_interrupt);
+	run_case(test_inherited_hup_ignore_preserved);
 	run_case(test_descriptor_ownership);
 	run_case(test_signal_forwarding_reaches_descendants);
-	puts("command lifecycle tests: PASS (7 cases)");
+	puts("command lifecycle tests: PASS (8 cases)");
 	return 0;
 }

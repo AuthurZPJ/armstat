@@ -200,8 +200,8 @@ DEFINE_CPU_IDLE_STATE_USAGE_GETTER(7)
 /* --- Temperature getters --- */
 
 /*
- * Get per-CPU temperature based on NUMA node
- * CPU belongs to NUMA 0 -> show vdie0, NUMA 1 -> show vdie1
+ * Get per-CPU temperature. Only populated by the legacy thermal-zone-index
+ * mapping; generic labeled sensors do not assign a temperature to each CPU.
  */
 double get_cpu_temp_c(const struct interval_record *rec, int row_idx)
 {
@@ -212,26 +212,26 @@ double get_cpu_temp_c(const struct interval_record *rec, int row_idx)
 	return row->temp_c;
 }
 
-/* NUMA temperature getters for SUM level */
-static double get_temp_vdie_by_numa(const struct interval_record *rec, int numa)
+/* Temperature slot getters for SUM level (stable field IDs retained). */
+static double get_temp_by_slot(const struct interval_record *rec, int slot)
 {
-	if (!rec || numa < 0 || numa >= rec->numa_temp_count ||
-	    !(rec->numa_temp_valid_mask & (1U << numa)))
+	if (!rec || slot < 0 || slot >= rec->temp_count ||
+	    !(rec->temp_valid_mask & (1U << slot)))
 		return NAN;
-	return rec->numa_temps[numa] / 1000.0;
+	return rec->temps[slot] / 1000.0;
 }
 
-#define DEFINE_NUMA_TEMP_GETTER(numa_idx)				\
-double get_temp_vdie##numa_idx(const struct interval_record *rec, int row_idx)	\
+#define DEFINE_TEMP_SLOT_GETTER(slot_idx)				\
+double get_temp_vdie##slot_idx(const struct interval_record *rec, int row_idx)	\
 {									\
 	(void)row_idx;							\
-	return get_temp_vdie_by_numa(rec, numa_idx);			\
+	return get_temp_by_slot(rec, slot_idx);				\
 }
 
-DEFINE_NUMA_TEMP_GETTER(0)
-DEFINE_NUMA_TEMP_GETTER(1)
-DEFINE_NUMA_TEMP_GETTER(2)
-DEFINE_NUMA_TEMP_GETTER(3)
+DEFINE_TEMP_SLOT_GETTER(0)
+DEFINE_TEMP_SLOT_GETTER(1)
+DEFINE_TEMP_SLOT_GETTER(2)
+DEFINE_TEMP_SLOT_GETTER(3)
 
 /* --- Package getters --- */
 

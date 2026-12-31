@@ -204,6 +204,14 @@ unsigned int get_requested_series_mask(enum field_scope scope,
 int field_is_scope_identity(const struct field_desc *field);
 void clear_field_overrides(void);
 void set_field_override_by_index(int field_index, int enable, int whitelist);
+/* True when an explicit hide override currently protects this field. */
+int field_is_hidden_by_override(int field_index);
+/* Row-level hides for the cpu and pkg/package groups survive repeated -s. */
+void clear_row_hide_overrides(void);
+void set_cpu_row_hide_override(int hidden);
+int cpu_row_hide_override_active(void);
+void set_package_row_hide_override(int hidden);
+int package_row_hide_override_active(void);
 /* Fill a CPU-only view without overriding explicit hide requests. */
 void select_default_cpu_fields(void);
 /* Hide automatic IPC after startup failure; runtime failures retain the layout. */

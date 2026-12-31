@@ -58,9 +58,12 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 {
 	const int signals[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGCONT, SIGCHLD };
 	struct sigaction old_actions[6], old_ttou, action;
+	struct sigaction current_hup;
 	sigset_t blocked, old_mask, wait_mask;
 	int gate[2] = { -1, -1 }, errors[2] = { -1, -1 };
 	int installed = 0, ttou_installed = 0, mask_saved = 0;
+	int installed_signals[6];
+	int preserve_hup_ignore = 0;
 	int tty_fd = -1, foreground = 0, status = 0, result = -1;
 	int exec_error = 0, saved_errno = 0;
 	pid_t pid = -1, child_group = -1;
@@ -71,6 +74,13 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 		errno = EINVAL;
 		return -1;
 	}
+	/*
+	 * Like interval mode, keep an inherited SIGHUP ignore (nohup) for the
+	 * monitor and the command. Other stop signals are still forwarded.
+	 */
+	if (sigaction(SIGHUP, NULL, &current_hup) == 0 &&
+	    current_hup.sa_handler == SIG_IGN)
+		preserve_hup_ignore = 1;
 	if (cloexec_pipe(gate) < 0 || cloexec_pipe(errors) < 0)
 		goto failure;
 	sigemptyset(&blocked);
@@ -87,9 +97,11 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 	action.sa_handler = forward_signal;
 	sigemptyset(&action.sa_mask);
 	for (unsigned int i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+		if (preserve_hup_ignore && signals[i] == SIGHUP)
+			continue;
 		if (sigaction(signals[i], &action, &old_actions[i]) < 0)
 			goto failure;
-		installed++;
+		installed_signals[installed++] = (int)i;
 	}
 	/* A child with its own process group needs foreground terminal access. */
 	action.sa_handler = SIG_IGN;
@@ -123,6 +135,8 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 			child_error(errors[1], errno);
 		action.sa_handler = SIG_DFL;
 		for (unsigned int i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+			if (preserve_hup_ignore && signals[i] == SIGHUP)
+				continue;
 			if (sigaction(signals[i], &action, NULL) < 0)
 				child_error(errors[1], errno);
 		}
@@ -163,8 +177,10 @@ int run_monitored_command(char *const argv[], int child_stdout_fd,
 	child_group = pid;
 	if (foreground && tcsetpgrp(tty_fd, pid) < 0)
 		goto failure;
+	errno = 0;
 	if (start_measurement(context) < 0) {
-		errno = EIO;
+		if (errno == 0)
+			errno = EIO;
 		goto failure;
 	}
 	do {
@@ -226,8 +242,11 @@ failure:
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
 	}
-	fprintf(stderr, "Error: command monitoring failed: %s\n",
-		strerror(saved_errno));
+	if (saved_errno == EINTR)
+		fprintf(stderr, "Error: command monitoring interrupted before launch\n");
+	else
+		fprintf(stderr, "Error: command monitoring failed: %s\n",
+			strerror(saved_errno));
 out:
 	if (mask_saved)
 		sigprocmask(SIG_BLOCK, &blocked, NULL);
@@ -241,8 +260,11 @@ out:
 	}
 	if (tty_fd >= 0)
 		close(tty_fd);
-	for (int i = 0; i < installed; i++)
-		sigaction(signals[i], &old_actions[i], NULL);
+	for (int i = 0; i < installed; i++) {
+		int index = installed_signals[i];
+
+		sigaction(signals[index], &old_actions[index], NULL);
+	}
 	if (ttou_installed)
 		sigaction(SIGTTOU, &old_ttou, NULL);
 	if (mask_saved)

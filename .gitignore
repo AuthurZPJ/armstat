@@ -7,6 +7,9 @@ armstat
 tests/test_cpu_inventory
 tests/test_column_selection
 tests/test_core_logic
+tests/test_pmu_diagnostics
+tests/test_probe_output
+tests/test_temperature
 tests/test_runtime_smoke
 tests/test_section_policy
 tests/test_command

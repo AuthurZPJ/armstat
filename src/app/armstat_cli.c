@@ -17,6 +17,7 @@
 #include <getopt.h>
 #include <limits.h>
 #include <math.h>
+#include <sys/stat.h>
 
 #include "armstat_cli.h"
 #include "collector.h"
@@ -103,62 +104,64 @@ static void print_version(void)
 	printf("License GPLv2: GNU GPL version 2\n");
 }
 
-static void print_help(void)
+static void print_help(FILE *out)
 {
-	printf("Usage: armstat [options] [-- command [args...]]\n");
-	printf("\n");
-	printf("Default: SUM. -a: SUM + CPU live metrics. -s all: full base view.\n");
-	printf("These views include IPC when PMU startup succeeds; -H ipc disables it.\n");
-	printf("Package rows require -s pkg/package, a stable package field ID, or -s all.\n");
-	printf("Text headers repeat to fit the terminal height by default.\n");
-	printf("\n");
-	printf("Options:\n");
-	printf("  -i, --interval <sec>   Measurement interval (default: 1.0)\n");
-	printf("  -n, --num_iterations <count> Samples to print (0 = unlimited)\n");
-	printf("  -N, --header_iterations <count> Override automatic headers: every N samples (0 = startup/layout changes only)\n");
-	printf("  -c, --cpu <list>       Real CPU IDs to monitor (e.g. 0,1,4-7)\n");
-	printf("  -B, --busy-source <src> Busy/Idle source hint: auto, procstat, schedstat, task-clock\n");
-	printf("  -o, --out <file>       Write statistics to file\n");
-	printf("  -q, --quiet            Suppress the startup banner\n");
-	printf("      --quiet-all        Also suppress text headers, timestamps, and markers\n");
-	printf("  -D, --Dump             Dump one raw proc/sysfs snapshot in text and exit\n");
-	printf("  -S, --Summary          Summary mode (SUM only)\n");
-	printf("  -a, --all              Expand live metrics with CPU rows (use -s all for configuration and usage)\n");
-	printf("  -f, --format <fmt>     Output format: text, json, ndjson, csv\n");
-	printf("  -s, --show <items>     Show only selected groups or exact field names\n");
-	printf("  -H, --hide <items>     Hide selected groups or exact field names\n");
-	printf("  -p, --pmu-events <evts> Show raw PMU counters (add -I for IPC)\n");
-	printf("  -I, --ipc              Enable cycles,instructions PMU + IPC columns\n");
-	printf("  -J, --Joules           Show interval energy in Joules alongside power\n");
-	printf("  -l, --list             List groups, exact fields, and PMU events\n");
-	printf("  -P, --no-perf          Disable perf-backed PMU collection\n");
-	printf("      --probe            Probe current platform capabilities and sources\n");
-	printf("  -d, --debug            Enable debug output\n");
-	printf("  -v, --version          Show version\n");
-	printf("  -h, --help             Show help\n");
-	printf("\nCommand mode measures one interval across the command's execution.\n");
-	printf("Statistics go to stderr unless -o is used; the command retains its stdout.\n");
-	printf("Use an explicit -- separator; -i, -n, -D, --probe, and -l cannot be combined with a command.\n");
-	printf("--Dump cannot be combined with -i, -n, --probe, -l, non-text formats, or explicit IPC/PMU requests.\n");
-	printf("\n");
-	printf("Column groups:\n");
-	printf("  cpu\n");
-	printf("  pkg, package\n");
-	printf("  core\n");
-	printf("  numa, node\n");
-	printf("  freq\n");
-	printf("  freq-config\n");
-	printf("  idle\n");
-	printf("  idle-usage\n");
-	printf("  power\n");
-	printf("  temp\n");
-	printf("  pmu\n");
-	printf("  sysstat, irq\n");
-	printf("  membw, mem\n");
-	printf("  ipc\n");
-	printf("  energy, joules\n");
-	printf("  all\n");
-	printf("\nGroups are case-insensitive and take precedence over stable IDs and aliases.\n");
+	fprintf(out, "Usage: armstat [options] [-- command [args...]]\n");
+	fprintf(out, "\n");
+	fprintf(out, "Default: SUM. -a: SUM + CPU live metrics. -s all: full base view.\n");
+	fprintf(out, "These views include IPC when PMU startup succeeds; -H ipc disables it.\n");
+	fprintf(out, "Package rows require -s pkg/package, a stable package field ID, or -s all.\n");
+	fprintf(out, "Text headers repeat to fit the terminal height by default.\n");
+	fprintf(out, "\nOptions:\n");
+	fprintf(out, "  -i, --interval <sec>   Measurement interval (default: 1.0)\n");
+	fprintf(out, "  -n, --num_iterations <count> Samples to print (default: 0 = unlimited)\n");
+	fprintf(out, "  -N, --header_iterations <count> Override automatic headers: every N samples (0 = startup/layout changes only)\n");
+	fprintf(out, "  -c, --cpu <list>       Real CPU IDs to monitor (e.g. 0,1,4-7)\n");
+	fprintf(out, "  -B, --busy-source <src> Busy/Idle source hint: auto, procstat, schedstat, task-clock\n");
+	fprintf(out, "  -o, --out <file>       Write statistics/metadata to file ('-' writes stdout)\n");
+	fprintf(out, "  -q, --quiet            Suppress the startup banner\n");
+	fprintf(out, "      --quiet-all        Also suppress text headers, timestamps, and markers\n");
+	fprintf(out, "  -D, --Dump             Dump one raw proc/sysfs snapshot in text and exit\n");
+	fprintf(out, "  -S, --Summary          Summary mode (SUM only)\n");
+	fprintf(out, "  -a, --all              Expand live metrics with CPU rows (use -s all for configuration and usage)\n");
+	fprintf(out, "  -f, --format <fmt>     Output format: text, json, ndjson, csv (--probe/--list: text or json)\n");
+	fprintf(out, "  -s, --show <items>     Show only selected groups or exact field names\n");
+	fprintf(out, "  -H, --hide <items>     Hide selected groups or exact field names\n");
+	fprintf(out, "  -p, --pmu-events <evts> Show raw PMU counters (add -I for IPC)\n");
+	fprintf(out, "  -I, --ipc              Enable cycles,instructions PMU + IPC columns\n");
+	fprintf(out, "  -J, --Joules           Show interval energy in Joules alongside power\n");
+	fprintf(out, "  -l, --list             List groups, exact fields, and PMU events (text or JSON)\n");
+	fprintf(out, "  -P, --no-perf          Disable perf-backed PMU collection\n");
+	fprintf(out, "      --probe            Probe platform identity/capabilities (text or JSON)\n");
+	fprintf(out, "  -d, --debug            Enable debug output\n");
+	fprintf(out, "  -v, --version          Show version\n");
+	fprintf(out, "  -h, --help             Show help\n");
+	fprintf(out, "\nCommand mode measures one interval across the command's execution.\n");
+	fprintf(out, "Statistics go to stderr unless -o is used; the command retains its stdout.\n");
+	fprintf(out, "With -f json/ndjson/csv, use -o FILE so child stderr cannot mix with statistics.\n");
+	fprintf(out, "Use an explicit -- separator; -i, -n, -D, --probe, and -l cannot be combined with a command.\n");
+	fprintf(out, "--Dump cannot be combined with -i, -n, --probe, -l, non-text formats, or explicit IPC/PMU requests.\n");
+	fprintf(out, "--probe cannot be combined with -i, -n, -N, -J, -l, or non-text/json formats; -s/-H do not restrict discovery.\n");
+	fprintf(out, "--list is static metadata: it accepts text or JSON, -o, and ignores measurement/view options.\n");
+	fprintf(out, "\nColumn groups:\n");
+	fprintf(out, "  cpu\n");
+	fprintf(out, "  pkg, package\n");
+	fprintf(out, "  core\n");
+	fprintf(out, "  numa, node\n");
+	fprintf(out, "  freq\n");
+	fprintf(out, "  freq-config\n");
+	fprintf(out, "  idle\n");
+	fprintf(out, "  idle-usage\n");
+	fprintf(out, "  power\n");
+	fprintf(out, "  temp\n");
+	fprintf(out, "  pmu\n");
+	fprintf(out, "  sysstat, irq\n");
+	fprintf(out, "  membw, mem\n");
+	fprintf(out, "  ipc\n");
+	fprintf(out, "  energy, joules\n");
+	fprintf(out, "  all\n");
+	fprintf(out, "\nGroups are case-insensitive and take precedence over stable IDs and aliases.\n");
+	fprintf(out, "Automation: -n defaults to unlimited; prefer -n N, -o FILE, and JSON/NDJSON for bounded captures.\n");
 }
 
 static const char *field_scope_name(enum field_scope scope)
@@ -193,10 +196,60 @@ static const char *field_type_name(enum field_type type)
 	}
 }
 
+static const struct list_group_desc {
+	unsigned int mask;
+	const char *name;
+} list_group_descs[] = {
+	{ FIELD_GROUP_PACKAGE, "package" },
+	{ FIELD_GROUP_CORE, "core" },
+	{ FIELD_GROUP_NUMA, "numa" },
+	{ FIELD_GROUP_FREQ, "freq" },
+	{ FIELD_GROUP_FREQ_CONFIG, "freq-config" },
+	{ FIELD_GROUP_IDLE, "idle" },
+	{ FIELD_GROUP_IDLE_USAGE, "idle-usage" },
+	{ FIELD_GROUP_POWER, "power" },
+	{ FIELD_GROUP_TEMP, "temp" },
+	{ FIELD_GROUP_SYSSTAT, "sysstat" },
+	{ FIELD_GROUP_MEMBW, "membw" },
+	{ FIELD_GROUP_IPC, "ipc" },
+	{ FIELD_GROUP_ENERGY, "energy" },
+};
+
+static void format_list_groups(unsigned int mask, char *buf, size_t len)
+{
+	int first = 1;
+
+	if (!buf || len == 0)
+		return;
+	buf[0] = '\0';
+	for (int i = 0; i < ARRAY_SIZE(list_group_descs); i++) {
+		size_t used;
+
+		if (!(mask & list_group_descs[i].mask))
+			continue;
+		used = strlen(buf);
+		snprintf(buf + used, len - used, "%s%s",
+			 first ? "" : ",", list_group_descs[i].name);
+		first = 0;
+	}
+	if (first)
+		snprintf(buf, len, "-");
+}
+
 void list_counters(void)
 {
 	struct field_desc *fields = get_all_fields();
 	int field_count = get_field_count();
+	char groups[128];
+	int json_width = 0;
+
+	for (int i = 0; i < field_count; i++) {
+		int width = fields[i].json_label ?
+			(int)strlen(fields[i].json_label) : 0;
+
+		if (width > json_width)
+			json_width = width;
+	}
 
 	printf("Built-in column groups:\n");
 	printf("  cpu\n");
@@ -218,15 +271,18 @@ void list_counters(void)
 	printf("\n");
 	printf("Group names are case-insensitive. cpu alone selects its usual live metrics.\n");
 	printf("freq/idle select summary metrics; add cpu for per-CPU rows.\n");
-	printf("\nExact fields (stable ID; scope; type; unit; text label; JSON key):\n");
+	printf("\nExact fields (stable ID; scope; type; unit; text label; JSON key; groups):\n");
 	for (int i = 0; i < field_count; i++) {
-		printf("  %-24s [%-7s] type=%-7s unit=%-18s text=%-12s json=%s\n",
+		format_list_groups(fields[i].group_mask, groups, sizeof(groups));
+		printf("  %-24s [%-7s] type=%-7s unit=%-18s text=%-12s json=%-*s groups=%s\n",
 		       fields[i].id ? fields[i].id : "",
 		       field_scope_name(fields[i].scope),
 		       field_type_name(fields[i].type),
 		       fields[i].unit && fields[i].unit[0] ? fields[i].unit : "-",
 		       fields[i].label ? fields[i].label : "",
-		       fields[i].json_label ? fields[i].json_label : "");
+		       json_width,
+		       fields[i].json_label ? fields[i].json_label : "",
+		       groups);
 	}
 	printf("Group names take precedence; other stable IDs match one field before labels/JSON aliases.\n");
 	printf("CPU-only aliases such as Min and lpi0_usage enable CPU rows; shared aliases do not.\n");
@@ -236,6 +292,106 @@ void list_counters(void)
 	printf("Built-in PMU events:\n");
 	printf("Counts are per interval; mem-read/write count retired load/store instructions, not bytes.\n");
 	list_builtin_pmu_events();
+}
+
+static void print_list_json_string(const char *value)
+{
+	const unsigned char *p = (const unsigned char *)(value ? value : "");
+
+	putchar('"');
+	for (; *p; p++) {
+		switch (*p) {
+		case '\\':
+			fputs("\\\\", stdout);
+			break;
+		case '"':
+			fputs("\\\"", stdout);
+			break;
+		case '\b':
+			fputs("\\b", stdout);
+			break;
+		case '\f':
+			fputs("\\f", stdout);
+			break;
+		case '\n':
+			fputs("\\n", stdout);
+			break;
+		case '\r':
+			fputs("\\r", stdout);
+			break;
+		case '\t':
+			fputs("\\t", stdout);
+			break;
+		default:
+			if (*p < 0x20)
+				printf("\\u%04x", *p);
+			else
+				putchar(*p);
+			break;
+		}
+	}
+	putchar('"');
+}
+
+static void print_list_json_groups(unsigned int mask)
+{
+	int first = 1;
+
+	putchar('[');
+	for (int i = 0; i < ARRAY_SIZE(list_group_descs); i++) {
+		if (!(mask & list_group_descs[i].mask))
+			continue;
+		if (!first)
+			fputs(", ", stdout);
+		print_list_json_string(list_group_descs[i].name);
+		first = 0;
+	}
+	putchar(']');
+}
+
+void list_counters_json(void)
+{
+	struct field_desc *fields = get_all_fields();
+	int field_count = get_field_count();
+
+	fputs("{\n", stdout);
+	fputs("  \"list_schema_version\": 1,\n", stdout);
+	fputs("  \"groups\": [\"cpu\", \"pkg\", \"package\", \"core\", \"numa\", "
+	      "\"node\", \"freq\", \"freq-config\", \"idle\", \"idle-usage\", "
+	      "\"power\", \"temp\", \"pmu\", \"sysstat\", \"irq\", \"membw\", "
+	      "\"mem\", \"ipc\", \"energy\", \"joules\", \"all\"],\n", stdout);
+	fputs("  \"fields\": [\n", stdout);
+	for (int i = 0; i < field_count; i++) {
+		const struct field_desc *field = &fields[i];
+		int has_unit = field->unit && field->unit[0];
+
+		fputs("    {\"id\": ", stdout);
+		print_list_json_string(field->id);
+		fputs(", \"scope\": ", stdout);
+		print_list_json_string(field_scope_name(field->scope));
+		fputs(", \"type\": ", stdout);
+		print_list_json_string(field_type_name(field->type));
+		fputs(", \"unit\": ", stdout);
+		if (has_unit)
+			print_list_json_string(field->unit);
+		else
+			fputs("null", stdout);
+		fputs(", \"label\": ", stdout);
+		print_list_json_string(field->label);
+		fputs(", \"json_key\": ", stdout);
+		print_list_json_string(field->json_label);
+		fputs(", \"groups\": ", stdout);
+		print_list_json_groups(field->group_mask);
+		fputs(i + 1 < field_count ? "},\n" : "}\n", stdout);
+	}
+	fputs("  ],\n", stdout);
+	fputs("  \"pmu_events\": [", stdout);
+	for (int i = 0; i < get_builtin_pmu_event_count(); i++) {
+		if (i)
+			fputs(", ", stdout);
+		print_list_json_string(get_builtin_pmu_event_name(i));
+	}
+	fputs("]\n}\n", stdout);
 }
 
 /*
@@ -269,6 +425,8 @@ struct column_alias_group {
 	int alias_count;
 	unsigned int field_group_mask;
 	void (*set_visible)(int enable);
+	int row_group;       /* 1 = cpu rows, 2 = package rows */
+	int enables_cpu_rows; /* explicit show restores hidden CPU rows */
 };
 
 int parse_column_option(const char *arg, int enable);
@@ -381,6 +539,9 @@ static void select_view_fields(int live_only)
 
 	/* Keep broad views explicit so later -s additions remain a union. */
 	for (int i = 0; i < field_count; i++) {
+		/* Repeated -s unions must not undo an explicit -H. */
+		if (field_is_hidden_by_override(i))
+			continue;
 		if ((fields[i].group_mask & FIELD_GROUP_IPC) && !is_ipc_enabled())
 			continue;
 		if ((fields[i].group_mask & FIELD_GROUP_MEMBW) && !is_membw_enabled())
@@ -465,7 +626,9 @@ static int apply_busy_source_option(struct armstat_options *opts, const char *ar
 	else if (strcmp(arg, "auto") == 0)
 		set_busy_source_mode(BUSY_SOURCE_AUTO);
 	else {
-		fprintf(stderr, "Error: unknown busy source '%s'\n", arg);
+		fprintf(stderr,
+			"Error: unknown busy source '%s' (expected auto, procstat, schedstat, or task-clock)\n",
+			arg);
 		return -1;
 	}
 
@@ -524,7 +687,9 @@ static int apply_format_option(struct armstat_options *opts, const char *arg)
 	else if (strcmp(arg, "text") == 0)
 		opts->format = FORMAT_TEXT;
 	else {
-		fprintf(stderr, "Error: unknown output format '%s'\n", arg);
+		fprintf(stderr,
+			"Error: unknown output format '%s' (expected text, json, ndjson, or csv)\n",
+			arg);
 		return -1;
 	}
 
@@ -571,35 +736,35 @@ int parse_column_option(const char *arg, int enable)
 	static const char *const energy_aliases[] = {"energy", "joules"};
 	static const struct column_alias_group groups[] = {
 		{cpu_aliases, ARRAY_SIZE(cpu_aliases),
-		 FIELD_GROUP_NONE, enable_cpu},
+		 FIELD_GROUP_NONE, enable_cpu, 1, 1},
 		{package_aliases, ARRAY_SIZE(package_aliases),
-		 FIELD_GROUP_PACKAGE, enable_package},
+		 FIELD_GROUP_PACKAGE, enable_package, 2, 0},
 		{core_aliases, ARRAY_SIZE(core_aliases),
-		 FIELD_GROUP_CORE, set_core_columns},
+		 FIELD_GROUP_CORE, set_core_columns, 0, 1},
 		{numa_aliases, ARRAY_SIZE(numa_aliases),
-		 FIELD_GROUP_NUMA, set_numa_columns},
+		 FIELD_GROUP_NUMA, set_numa_columns, 0, 1},
 		{freq_aliases, ARRAY_SIZE(freq_aliases),
-		 FIELD_GROUP_FREQ, enable_freq},
+		 FIELD_GROUP_FREQ, enable_freq, 0, 0},
 		{freq_config_aliases, ARRAY_SIZE(freq_config_aliases),
-		 FIELD_GROUP_FREQ_CONFIG, enable_freq_config},
+		 FIELD_GROUP_FREQ_CONFIG, enable_freq_config, 0, 1},
 		{idle_aliases, ARRAY_SIZE(idle_aliases),
-		 FIELD_GROUP_IDLE, set_idle_columns},
+		 FIELD_GROUP_IDLE, set_idle_columns, 0, 0},
 		{idle_usage_aliases, ARRAY_SIZE(idle_usage_aliases),
-		 FIELD_GROUP_IDLE_USAGE, set_idle_usage_columns},
+		 FIELD_GROUP_IDLE_USAGE, set_idle_usage_columns, 0, 1},
 		{power_aliases, ARRAY_SIZE(power_aliases),
-		 FIELD_GROUP_POWER, enable_power},
+		 FIELD_GROUP_POWER, enable_power, 0, 0},
 		{temp_aliases, ARRAY_SIZE(temp_aliases),
-		 FIELD_GROUP_TEMP, enable_temp},
+		 FIELD_GROUP_TEMP, enable_temp, 0, 0},
 		{pmu_aliases, ARRAY_SIZE(pmu_aliases),
-		 FIELD_GROUP_NONE, enable_pmu},
+		 FIELD_GROUP_NONE, enable_pmu, 0, 0},
 		{sysstat_aliases, ARRAY_SIZE(sysstat_aliases),
-		 FIELD_GROUP_SYSSTAT, enable_sysstat},
+		 FIELD_GROUP_SYSSTAT, enable_sysstat, 0, 0},
 		{membw_aliases, ARRAY_SIZE(membw_aliases),
-		 FIELD_GROUP_MEMBW, enable_membw},
+		 FIELD_GROUP_MEMBW, enable_membw, 0, 0},
 		{ipc_aliases, ARRAY_SIZE(ipc_aliases),
-		 FIELD_GROUP_IPC, enable_ipc},
+		 FIELD_GROUP_IPC, enable_ipc, 0, 0},
 		{energy_aliases, ARRAY_SIZE(energy_aliases),
-		 FIELD_GROUP_ENERGY, enable_energy},
+		 FIELD_GROUP_ENERGY, enable_energy, 0, 0},
 	};
 	char *arg_copy, *token, *saveptr = NULL;
 	struct field_desc *fields = get_all_fields();
@@ -633,10 +798,15 @@ int parse_column_option(const char *arg, int enable)
 
 		if (strcasecmp(token, "all") == 0) {
 			set_all_columns_enabled(enable);
-			if (enable)
+			if (enable) {
+				if (cpu_row_hide_override_active())
+					enable_cpu(0);
+				if (package_row_hide_override_active())
+					enable_package(0);
 				select_view_fields(0);
-			else
+			} else {
 				clear_field_overrides();
+			}
 			continue;
 		}
 
@@ -646,6 +816,17 @@ int parse_column_option(const char *arg, int enable)
 		int matched = 0;
 		for (int i = 0; i < ARRAY_SIZE(groups); i++) {
 			if (option_matches_alias_group(token, &groups[i])) {
+				if (enable) {
+					if (groups[i].enables_cpu_rows)
+						set_cpu_row_hide_override(0);
+					if (groups[i].row_group == 2)
+						set_package_row_hide_override(0);
+				} else {
+					if (groups[i].row_group == 1)
+						set_cpu_row_hide_override(1);
+					if (groups[i].row_group == 2)
+						set_package_row_hide_override(1);
+				}
 				groups[i].set_visible(enable);
 				if (enable && (groups[i].field_group_mask & FIELD_GROUP_IPC))
 					ipc_selection_explicit = 1;
@@ -691,11 +872,15 @@ int parse_column_option(const char *arg, int enable)
 				*fields[i].enabled_ptr = 1;
 			if (enable && (fields[i].group_mask & FIELD_GROUP_IPC))
 				ipc_selection_explicit = 1;
-			if (enable && exact_id && fields[i].scope == FIELD_SCOPE_PACKAGE)
+			if (enable && exact_id && fields[i].scope == FIELD_SCOPE_PACKAGE) {
+				set_package_row_hide_override(0);
 				enable_package(1);
+			}
 			if (enable && fields[i].scope == FIELD_SCOPE_CPU &&
-			    (exact_id || alias_scopes == (1U << FIELD_SCOPE_CPU)))
+			    (exact_id || alias_scopes == (1U << FIELD_SCOPE_CPU))) {
+				set_cpu_row_hide_override(0);
 				enable_cpu(1);
+			}
 			set_field_override_by_index(i, enable, enable);
 			matched = 1;
 
@@ -708,6 +893,8 @@ int parse_column_option(const char *arg, int enable)
 
 		if (!matched) {
 			fprintf(stderr, "Error: unknown column group/field '%s'\n", token);
+			fprintf(stderr,
+				"  Next: run 'armstat --list' to see valid groups and stable field IDs.\n");
 			unknown_column_count++;
 		}
 	}
@@ -723,6 +910,47 @@ int parse_column_option(const char *arg, int enable)
  * Returns 0 to continue, >0 for a successful early exit, and <0 for a
  * command-line error.
  */
+static int output_path_aliases_stdout(const char *path)
+{
+	struct stat target;
+	struct stat standard_output;
+	char resolved[PATH_MAX];
+
+	if (!path)
+		return 0;
+	if (strcmp(path, "-") == 0 ||
+	    strcmp(path, "/dev/stdout") == 0 ||
+	    strcmp(path, "/dev/fd/1") == 0 ||
+	    strcmp(path, "/proc/self/fd/1") == 0)
+		return 1;
+	/*
+	 * /dev/stdout and /dev/fd/1 can expose a different st_dev through
+	 * stat() than fstat() reports on some hosts (notably macOS pipes).
+	 * Check their resolved alias explicitly, then compare file identity.
+	 */
+	if (realpath(path, resolved) &&
+	    (strcmp(resolved, "/dev/fd/1") == 0 ||
+	     strcmp(resolved, "/proc/self/fd/1") == 0))
+		return 1;
+	if (fstat(STDOUT_FILENO, &standard_output) == 0 &&
+	    stat(path, &target) == 0 &&
+	    target.st_dev == standard_output.st_dev &&
+	    target.st_ino == standard_output.st_ino)
+		return 1;
+	/*
+	 * On hosts where a redirected /dev/stdout has a different st_dev,
+	 * match a symlink target by inode and file type as a fallback.
+	 */
+	if (lstat(path, &target) == 0 && S_ISLNK(target.st_mode) &&
+	    fstat(STDOUT_FILENO, &standard_output) == 0 &&
+	    stat(path, &target) == 0 &&
+	    target.st_ino == standard_output.st_ino &&
+	    (target.st_mode & S_IFMT) ==
+		    (standard_output.st_mode & S_IFMT))
+		return 1;
+	return 0;
+}
+
 int parse_args(int argc, char *argv[], struct armstat_options *opts)
 {
 	int opt;
@@ -730,6 +958,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 	int command_separator = 0;
 	int interval_option_seen = 0;
 	int iterations_option_seen = 0;
+	int header_option_seen = 0;
 	int explicit_perf_requested = opts->ipc_requested || opts->pmu_events;
 	int energy_requested = 0;
 	int show_option_seen = 0;
@@ -741,6 +970,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 	set_section_summary_mode(0);
 	set_section_default_summary_output(1);
 	set_text_quiet(opts->quiet_all);
+	clear_row_hide_overrides();
 
 	for (;;) {
 		option_position = optind > 0 ? optind : 1;
@@ -769,6 +999,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 						       &opts->header_interval) < 0)
 				return -1;
 			set_text_header_interval(opts->header_interval);
+			header_option_seen = 1;
 			break;
 		case 'q':
 			opts->quiet = 1;
@@ -791,6 +1022,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 			ipc_selection_explicit = 0;
 			set_live_columns_enabled();
 			clear_field_overrides();
+			clear_row_hide_overrides();
 			select_view_fields(1);
 			set_section_default_summary_output(1);
 			break;
@@ -875,15 +1107,17 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 			print_version();
 			return 1;  /* Exit without error */
 		case 'h':
-			print_help();
+			print_help(stdout);
 			return 1;  /* Exit without error */
 		case '?':
-			print_help();
-			if (optind > 0 && strcmp(argv[optind - 1], "-?") == 0)
+			if (optind > 0 && strcmp(argv[optind - 1], "-?") == 0) {
+				print_help(stdout);
 				return 1;  /* Exit without error */
+			}
+			print_help(stderr);
 			return -1;  /* Exit with error */
 		default:
-			print_help();
+			print_help(stderr);
 			return -1;  /* Exit with error */
 		}
 	}
@@ -904,6 +1138,21 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 		fprintf(stderr, "  Use -- before a command and its arguments\n");
 		return -1;
 	}
+	if (opts->command_argv && opts->output_file) {
+		if (strcmp(opts->output_file, "-") == 0) {
+			fprintf(stderr,
+				"Error: command mode cannot use '-o -'; statistics and child stdout would share a stream\n"
+				"  Next: omit -o to send statistics to stderr, or use -o FILE for machine output.\n");
+			return -1;
+		}
+		if (output_path_aliases_stdout(opts->output_file)) {
+			fprintf(stderr,
+				"Error: command mode cannot use '-o %s'; it resolves to stdout, so statistics and child stdout would share a stream\n"
+				"  Next: omit -o to send statistics to stderr, or use -o FILE for machine output.\n",
+				opts->output_file);
+			return -1;
+		}
+	}
 
 	if (opts->no_perf && explicit_perf_requested) {
 		fprintf(stderr, "Error: --no-perf cannot be combined with explicit IPC or PMU requests\n");
@@ -913,6 +1162,25 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 	    opts->probe_only || opts->list_counters || opts->format != FORMAT_TEXT ||
 	    explicit_perf_requested)) {
 		fprintf(stderr, "Error: --Dump requires text and cannot be combined with -i, -n, --probe, -l, or explicit IPC/PMU requests\n");
+		return -1;
+	}
+	if (opts->probe_only && opts->list_counters) {
+		fprintf(stderr, "Error: --probe cannot be combined with --list\n");
+		return -1;
+	}
+	if (opts->probe_only && (interval_option_seen || iterations_option_seen ||
+	    header_option_seen || energy_requested)) {
+		fprintf(stderr, "Error: --probe cannot be combined with -i, -n, -N, or -J\n");
+		return -1;
+	}
+	if (opts->probe_only && opts->format != FORMAT_TEXT &&
+	    opts->format != FORMAT_JSON) {
+		fprintf(stderr, "Error: --probe supports only text or json output\n");
+		return -1;
+	}
+	if (opts->list_counters && opts->format != FORMAT_TEXT &&
+	    opts->format != FORMAT_JSON) {
+		fprintf(stderr, "Error: --list supports only text or json output\n");
 		return -1;
 	}
 
@@ -1025,10 +1293,33 @@ int apply_default_pmu_events(struct armstat_options *opts)
 	return 0;
 }
 
+static const char *pmu_init_failure_hint(int err)
+{
+	switch (err) {
+	case EACCES:
+	case EPERM:
+		return "perf_event_paranoid may be too strict; run as root or grant CAP_PERFMON";
+	case EMFILE:
+	case ENFILE:
+		return "file descriptor limit reached; reduce --cpu/events or raise ulimit -n";
+	case ENODEV:
+	case ENOENT:
+		return "a selected CPU or event is not available";
+	case EINVAL:
+	case EOPNOTSUPP:
+		return "the event or group is not supported by this PMU";
+	case ENOSYS:
+		return "perf_event_open() is not available on this kernel";
+	default:
+		return NULL;
+	}
+}
+
 int initialize_selected_pmu(const struct armstat_options *opts,
 			    int (*init_events)(const char *events))
 {
 	int result;
+	int saved_errno = 0;
 
 	if (opts->no_perf || opts->dump_raw) {
 		close_pmu_events();
@@ -1036,23 +1327,37 @@ int initialize_selected_pmu(const struct armstat_options *opts,
 		return 0;
 	}
 
-	set_pmu_diagnostics(!opts->pmu_auto);
+	set_pmu_diagnostics(!opts->pmu_auto || opts->debug);
 	if (!opts->pmu_events || (!is_pmu_enabled() && !selected_ipc_fields()))
 		return 0;
 	if (opts->debug)
 		fprintf(stderr, "Initializing PMU: %s\n", opts->pmu_events);
+	errno = 0;
 	result = init_events(opts->pmu_events);
 	if (result < 0) {
+		saved_errno = errno;
 		if (opts->pmu_auto) {
 			/* Do not retry an unavailable automatic source during hotplug. */
 			close_pmu_events();
 			set_ipc_field_availability(0);
 			if (opts->debug)
-				fprintf(stderr, "Automatic IPC unavailable; skipping IPC columns\n");
+				fprintf(stderr,
+					"Automatic IPC unavailable; skipping IPC columns%s%s\n",
+					saved_errno ? ": " : "",
+					saved_errno ? strerror(saved_errno) : "");
 		} else {
+			const char *hint = pmu_init_failure_hint(saved_errno);
+
 			fprintf(stderr, "Warning: PMU init failed; PMU columns will be shown as unavailable\n");
 			fprintf(stderr, "  Events: %s\n", opts->pmu_events);
-			fprintf(stderr, "  Note: check perf permissions, kernel support, or event availability\n");
+			if (hint)
+				fprintf(stderr, "  Note: %s\n", hint);
+			else if (saved_errno)
+				fprintf(stderr, "  Note: %s\n",
+					strerror(saved_errno));
+			else
+				fprintf(stderr,
+					"  Note: check perf permissions, kernel support, or event availability\n");
 		}
 	} else if (opts->debug) {
 		fprintf(stderr, "PMU initialized successfully\n");

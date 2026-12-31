@@ -106,6 +106,12 @@ static uint64_t pmu_prev_time_running[MAX_PRESENT_CPUS];
 static int pmu_has_baseline[MAX_PRESENT_CPUS];
 static char *pmu_event_spec;
 static int pmu_diagnostics = 1;
+static int pmu_unscheduled_reported;
+static unsigned int pmu_unscheduled_streak;
+static int pmu_partial_unscheduled_reported;
+static unsigned int pmu_partial_unscheduled_streak;
+
+#define PMU_UNSCHEDULED_WARN_INTERVALS 2U
 
 void set_pmu_diagnostics(int enable)
 {
@@ -115,6 +121,17 @@ void set_pmu_diagnostics(int enable)
 int pmu_diagnostics_enabled(void)
 {
 	return pmu_diagnostics;
+}
+
+enum pmu_group_interval pmu_classify_group_interval(uint64_t enabled_delta,
+						    uint64_t running_delta)
+{
+	if (enabled_delta == 0)
+		return PMU_GROUP_INTERVAL_NO_TIME;
+	if (running_delta == 0)
+		return PMU_GROUP_INTERVAL_UNSCHEDULED;
+
+	return PMU_GROUP_INTERVAL_RAN;
 }
 
 static char *trim_event_name(char *event)
@@ -351,16 +368,23 @@ static int parse_pmu_event_list_internal(const char *events, int populate)
 		if (idx >= MAX_PMU_EVENTS) {
 			fprintf(stderr, "Error: too many PMU events (maximum %d)\n",
 				MAX_PMU_EVENTS);
+			fprintf(stderr,
+				"  Next: reduce the event list to at most %d events.\n",
+				MAX_PMU_EVENTS);
 			goto fail;
 		}
 		if (resolve_pmu_event(event, &type, &config) < 0) {
 			fprintf(stderr, "Error: unknown PMU event '%s'\n", event);
+			fprintf(stderr,
+				"  Next: run 'armstat --list' to see built-in PMU event names, or check the event name for typos.\n");
 			goto fail;
 		}
 		for (int i = 0; i < idx; i++) {
 			if (strcmp(seen_events[i], event) == 0) {
 				fprintf(stderr, "Error: duplicate PMU event '%s'\n",
 					event);
+				fprintf(stderr,
+					"  Next: remove the repeated event name.\n");
 				goto fail;
 			}
 		}
@@ -410,6 +434,18 @@ void list_builtin_pmu_events(void)
 		printf("  %s\n", pmu_catalog[i].name);
 }
 
+int get_builtin_pmu_event_count(void)
+{
+	return PMU_CATALOG_SIZE;
+}
+
+const char *get_builtin_pmu_event_name(int index)
+{
+	if (index < 0 || index >= PMU_CATALOG_SIZE)
+		return NULL;
+	return pmu_catalog[index].name;
+}
+
 static void clear_pmu_fds(void)
 {
 	for (int cpu = 0; cpu < pmu_cpu_count; cpu++) {
@@ -431,6 +467,10 @@ static void clear_pmu_runtime_state(void)
 	memset(pmu_prev_time_enabled, 0, sizeof(pmu_prev_time_enabled));
 	memset(pmu_prev_time_running, 0, sizeof(pmu_prev_time_running));
 	memset(pmu_has_baseline, 0, sizeof(pmu_has_baseline));
+	pmu_unscheduled_reported = 0;
+	pmu_unscheduled_streak = 0;
+	pmu_partial_unscheduled_reported = 0;
+	pmu_partial_unscheduled_streak = 0;
 }
 
 static void reset_pmu_state(void)
@@ -485,25 +525,113 @@ static int open_pmu_fd_for_cpu(const struct pmu_event *event, int cpu_id,
 	return perf_event_open_compat(&pe, cpu_id, group_fd);
 }
 
-int probe_pmu_event(const char *event_name)
+int probe_pmu_event_detailed(const char *event_name, int *cpu_id_out,
+			     int *err_out)
 {
 	struct pmu_event event;
 	int cpu_id;
 	int fd;
 
+	if (cpu_id_out)
+		*cpu_id_out = -1;
+	if (err_out)
+		*err_out = 0;
+
 	memset(&event, 0, sizeof(event));
-	if (resolve_pmu_event(event_name, &event.type, &event.config) < 0)
+	errno = 0;
+	if (resolve_pmu_event(event_name, &event.type, &event.config) < 0) {
+		if (err_out)
+			*err_out = EINVAL;
+		errno = EINVAL;
 		return -1;
+	}
 
 	cpu_id = get_cpu_id_by_tracked_idx(0);
-	if (cpu_id < 0)
+	if (cpu_id_out)
+		*cpu_id_out = cpu_id;
+	if (cpu_id < 0) {
+		if (err_out)
+			*err_out = ENODEV;
+		errno = ENODEV;
 		return -1;
+	}
 
 	fd = open_pmu_fd_for_cpu(&event, cpu_id, -1);
-	if (fd < 0)
+	if (fd < 0) {
+		int saved_errno = errno ? errno : EIO;
+
+		if (err_out)
+			*err_out = saved_errno;
+		errno = saved_errno;
 		return -1;
+	}
 	close(fd);
+	errno = 0;
 	return 0;
+}
+
+int probe_pmu_event(const char *event_name)
+{
+	return probe_pmu_event_detailed(event_name, NULL, NULL);
+}
+
+int probe_pmu_events(const char *events, int *cpu_id_out, int *err_out,
+		     int *event_count_out)
+{
+	int fds[MAX_PMU_EVENTS];
+	int opened = 0;
+	int saved_errno = 0;
+	int cpu_id = -1;
+
+	if (cpu_id_out)
+		*cpu_id_out = -1;
+	if (err_out)
+		*err_out = 0;
+	if (event_count_out)
+		*event_count_out = 0;
+
+	/* Probe-only: start from a clean PMU epoch and leave no runtime state. */
+	reset_pmu_state();
+	errno = 0;
+	if (!events || !*events) {
+		saved_errno = EINVAL;
+		goto out;
+	}
+	if (parse_pmu_event_list(events) < 0) {
+		saved_errno = errno ? errno : EINVAL;
+		goto out;
+	}
+	if (event_count_out)
+		*event_count_out = pmu_event_count;
+
+	cpu_id = get_cpu_id_by_tracked_idx(0);
+	if (cpu_id_out)
+		*cpu_id_out = cpu_id;
+	if (cpu_id < 0) {
+		saved_errno = ENODEV;
+		goto out;
+	}
+
+	for (int event = 0; event < pmu_event_count; event++) {
+		int group_fd = event == 0 ? -1 : fds[0];
+		int fd = open_pmu_fd_for_cpu(&pmu_events[event], cpu_id,
+					     group_fd);
+
+		if (fd < 0) {
+			saved_errno = errno ? errno : EIO;
+			break;
+		}
+		fds[opened++] = fd;
+	}
+
+out:
+	for (int i = 0; i < opened; i++)
+		close(fds[i]);
+	reset_pmu_state();
+	if (err_out)
+		*err_out = saved_errno;
+	errno = saved_errno;
+	return saved_errno == 0 ? 0 : -1;
 }
 
 static int scale_pmu_value(uint64_t raw, uint64_t time_enabled,
@@ -622,13 +750,16 @@ static int open_pmu_counters_for_tracked_cpus(void)
 						     group_fd);
 
 			if (fd < 0) {
+				int saved_errno = errno;
+
 				if (pmu_diagnostics)
 					fprintf(stderr,
 						"perf_event_open for '%s' on CPU %d failed: %s\n",
 						pmu_events[event].name ? pmu_events[event].name : "event",
-						cpu_id, strerror(errno));
+						cpu_id, strerror(saved_errno));
 				pmu_cpu_count++;
 				clear_pmu_fds();
+				errno = saved_errno;
 				return -1;
 			}
 
@@ -665,8 +796,12 @@ int init_pmu_events(const char *events)
 {
 	reset_pmu_state();
 
-	if (parse_pmu_event_list(events) < 0)
+	errno = 0;
+	if (parse_pmu_event_list(events) < 0) {
+		if (errno == 0)
+			errno = EINVAL;
 		return -1;
+	}
 
 	pmu_event_spec = strdup(events);
 	if (!pmu_event_spec) {
@@ -675,12 +810,15 @@ int init_pmu_events(const char *events)
 	}
 
 	if (open_pmu_counters_for_tracked_cpus() < 0) {
+		int saved_errno = errno;
+
 		/*
 		 * Preserve parsed event metadata so the formatter can still render
 		 * the requested PMU columns as unavailable instead of making them
 		 * disappear entirely. Runtime state and fds are dropped.
 		 */
 		clear_pmu_open_state();
+		errno = saved_errno;
 		return -1;
 	}
 
@@ -701,6 +839,10 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 			  unsigned char *valid, int max_cpus)
 {
 	int valid_cpus = 0;
+	int measured_cpus = 0;
+	int unscheduled_cpus = 0;
+	int all_unscheduled;
+	int partial_unscheduled;
 
 	if (!values || !valid || max_cpus < 0 ||
 	    max_cpus > MAX_PRESENT_CPUS)
@@ -717,6 +859,9 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 	for (int cpu = 0; cpu < pmu_cpu_count && cpu < max_cpus; cpu++) {
 		struct perf_group_read_data group_data;
 		uint64_t deltas[MAX_PMU_EVENTS];
+		uint64_t enabled_delta;
+		uint64_t running_delta;
+		enum pmu_group_interval interval;
 		int accumulated;
 		int counter_reset = 0;
 		ssize_t ret;
@@ -760,10 +905,19 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 		}
 		if (counter_reset)
 			continue;
-		if (group_data.time_running == pmu_prev_time_running[cpu]) {
-			pmu_prev_time_enabled[cpu] = group_data.time_enabled;
-			for (int event = 0; event < pmu_event_count; event++)
-				pmu_prev_raw[cpu][event] = group_data.values[event];
+
+		enabled_delta = group_data.time_enabled -
+			pmu_prev_time_enabled[cpu];
+		running_delta = group_data.time_running -
+			pmu_prev_time_running[cpu];
+		interval = pmu_classify_group_interval(enabled_delta,
+						       running_delta);
+		if (interval != PMU_GROUP_INTERVAL_NO_TIME)
+			measured_cpus++;
+		if (interval != PMU_GROUP_INTERVAL_RAN) {
+			if (interval == PMU_GROUP_INTERVAL_UNSCHEDULED)
+				unscheduled_cpus++;
+			set_pmu_read_baseline(cpu, &group_data);
 			continue;
 		}
 
@@ -771,8 +925,7 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 			deltas[event] = group_data.values[event] - pmu_prev_raw[cpu][event];
 		accumulated = pmu_accumulate_interval_counts(pmu_scaled_totals[cpu],
 			deltas, pmu_event_count,
-			group_data.time_enabled - pmu_prev_time_enabled[cpu],
-			group_data.time_running - pmu_prev_time_running[cpu]);
+			enabled_delta, running_delta);
 		set_pmu_read_baseline(cpu, &group_data);
 		for (int event = 0; event < pmu_event_count; event++)
 			values[cpu][event] = pmu_scaled_totals[cpu][event];
@@ -781,6 +934,63 @@ int read_all_pmu_counters(uint64_t (*values)[MAX_PMU_EVENTS],
 
 		valid[cpu] = 1;
 		valid_cpus++;
+	}
+
+	/*
+	 * A group can open successfully yet never be scheduled when it requests
+	 * more events than the PMU implements. Require two consecutive unscheduled
+	 * intervals before reporting so a transient contention blip does not
+	 * produce a misleading warning. A fully scheduled interval re-arms the
+	 * diagnostic for a later episode. Automatic IPC stays quiet unless -d
+	 * enables diagnostics.
+	 *
+	 * When only some CPUs are unscheduled, summary PMU/IPC is still invalid
+	 * because every selected CPU must be valid. Report that lighter failure
+	 * mode once per episode as well.
+	 */
+	all_unscheduled = measured_cpus > 0 && valid_cpus == 0 &&
+		unscheduled_cpus == measured_cpus;
+	partial_unscheduled = measured_cpus > 0 && unscheduled_cpus > 0 &&
+		!all_unscheduled;
+
+	if (all_unscheduled) {
+		pmu_unscheduled_streak++;
+	} else {
+		pmu_unscheduled_streak = 0;
+		pmu_unscheduled_reported = 0;
+	}
+	if (partial_unscheduled) {
+		pmu_partial_unscheduled_streak++;
+	} else {
+		pmu_partial_unscheduled_streak = 0;
+		pmu_partial_unscheduled_reported = 0;
+	}
+
+	if (pmu_diagnostics && !pmu_unscheduled_reported &&
+	    pmu_unscheduled_streak >= PMU_UNSCHEDULED_WARN_INTERVALS) {
+		fprintf(stderr,
+			"Warning: PMU group with %d event(s) was not scheduled on "
+			"all %d measured CPU(s) for %u consecutive intervals "
+			"(time_running did not advance); the group may exceed the "
+			"PMU's programmable counters or be blocked by another perf "
+			"user. PMU counters are unavailable for these intervals; "
+			"reduce the event list.\n",
+			pmu_event_count, measured_cpus, pmu_unscheduled_streak);
+		pmu_unscheduled_reported = 1;
+	}
+	if (pmu_diagnostics && !pmu_partial_unscheduled_reported &&
+	    pmu_partial_unscheduled_streak >= PMU_UNSCHEDULED_WARN_INTERVALS) {
+		fprintf(stderr,
+			"Warning: PMU group with %d event(s) was not scheduled on "
+			"%d of %d measured CPU(s) for %u consecutive intervals "
+			"(time_running did not advance on those CPUs); per-CPU "
+			"counters are unavailable there, and summary PMU/IPC "
+			"requires all selected CPUs. The group may exceed the PMU's "
+			"programmable counters or be blocked by another perf user; "
+			"reduce the event list.\n",
+			pmu_event_count, unscheduled_cpus, measured_cpus,
+			pmu_partial_unscheduled_streak);
+		pmu_partial_unscheduled_reported = 1;
 	}
 
 	return valid_cpus > 0 ? 0 : -1;

@@ -164,6 +164,42 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(resources.ResourceError):
                     resources.cpu_ids(invalid)
 
+    def test_temperature_inventory_tracks_sensor_discovery_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            cpu_root = base / "sys/devices/system/cpu"
+            cpu_root.mkdir(parents=True)
+            (cpu_root / "present").write_text("0\n")
+            proc = base / "proc"
+            proc.mkdir()
+            (proc / "stat").touch()
+            (proc / "schedstat").touch()
+            for zone in (0, 2):
+                zone_dir = base / f"sys/class/thermal/thermal_zone{zone}"
+                zone_dir.mkdir(parents=True)
+                (zone_dir / "temp").touch()
+            for hwmon, channels in ((0, (1, 3)), (1, (1,))):
+                chip = base / f"sys/class/hwmon/hwmon{hwmon}"
+                chip.mkdir(parents=True)
+                for channel in channels:
+                    (chip / f"temp{channel}_input").touch()
+            for node in (0, 2):
+                (base / f"sys/devices/system/node/node{node}").mkdir(parents=True)
+
+            discovered = resources.discover_inventory(
+                base / "sys", proc, temp_policy="sensors")
+            self.assertEqual(discovered["counts"]["temp"], 5)
+            auto = resources.discover_inventory(
+                base / "sys", proc, temp_policy="auto")
+            self.assertEqual(auto["counts"]["temp"], 5)
+            legacy = resources.discover_inventory(
+                base / "sys", proc, temp_policy="thermal-zone-index")
+            self.assertEqual(legacy["counts"]["temp"], 2)
+            disabled = resources.discover_inventory(
+                base / "sys", proc, temp_policy="disabled")
+            self.assertEqual(disabled["counts"].get("temp", 0), 0)
+            self.assertNotIn("temp", disabled["counts"])
+
 
 class GrowthTests(unittest.TestCase):
     def test_normal_capture_and_short_observation(self):

@@ -481,6 +481,9 @@ static int fixture_policy_stat(const char *path, struct stat *st)
 #define read_uncore_freq fixture_backend_read_uncore_freq
 #define has_uncore_freq_support fixture_backend_has_uncore_freq_support
 #define get_uncore_freq_device_name fixture_backend_get_uncore_freq_device_name
+#define get_uncore_freq_candidate_count fixture_backend_get_uncore_freq_candidate_count
+#define get_uncore_freq_candidate_device fixture_backend_get_uncore_freq_candidate_device
+#define get_cpufreq_probe_info fixture_backend_get_cpufreq_probe_info
 #define init_cpufreq fixture_backend_init_cpufreq
 #define get_cpufreq_tracked_count fixture_backend_get_cpufreq_tracked_count
 #define close_cpufreq fixture_backend_close_cpufreq
@@ -521,6 +524,11 @@ int has_uncore_freq_support(void);
 
 /* Return the discovered devfreq device name, or NULL if unavailable */
 const char *get_uncore_freq_device_name(void);
+int get_uncore_freq_candidate_count(void);
+const char *get_uncore_freq_candidate_device(int index);
+
+struct cpufreq_probe_info;
+int get_cpufreq_probe_info(struct cpufreq_probe_info *info);
 
 /* Initialize cpufreq subsystem */
 int init_cpufreq(void);
@@ -549,6 +557,9 @@ void close_cpufreq(void);
 #undef read_uncore_freq
 #undef has_uncore_freq_support
 #undef get_uncore_freq_device_name
+#undef get_uncore_freq_candidate_count
+#undef get_uncore_freq_candidate_device
+#undef get_cpufreq_probe_info
 #undef init_cpufreq
 #undef get_cpufreq_tracked_count
 #undef close_cpufreq

@@ -66,9 +66,12 @@ static int policy_index_ready;
  */
 #define CPUFREQ_SYSFS_PATH_LEN 512
 #define CPUFREQ_NAME_LEN 256
+#define CPUFREQ_MAX_CANDIDATES 16
 
 static char uncore_freq_path[CPUFREQ_SYSFS_PATH_LEN];
 static char uncore_freq_device[CPUFREQ_NAME_LEN];
+static char uncore_freq_candidate_devices[CPUFREQ_MAX_CANDIDATES][CPUFREQ_NAME_LEN];
+static int uncore_freq_candidate_count;
 static struct sysfs_counter_cache uncore_freq_cache = { .fd = -1 };
 static struct sysfs_counter_cache global_boost_cache = { .fd = -1 };
 static int uncore_freq_fd_count;
@@ -261,7 +264,10 @@ static int discover_uncore_freq_source(void)
 	struct dirent *entry;
 	char matched_device[CPUFREQ_NAME_LEN] = "";
 	char path[CPUFREQ_SYSFS_PATH_LEN];
-	int matched_count = 0;
+
+	uncore_freq_candidate_count = 0;
+	memset(uncore_freq_candidate_devices, 0,
+	       sizeof(uncore_freq_candidate_devices));
 
 	dir = opendir("/sys/class/devfreq");
 	if (!dir)
@@ -280,20 +286,71 @@ static int discover_uncore_freq_source(void)
 		if (!devfreq_name_looks_like_uncore(entry->d_name))
 			continue;
 
-		matched_count++;
-		if (matched_count == 1)
+		if (uncore_freq_candidate_count < CPUFREQ_MAX_CANDIDATES)
+			copy_cstring(uncore_freq_candidate_devices[
+				     uncore_freq_candidate_count],
+				     CPUFREQ_NAME_LEN, entry->d_name);
+		uncore_freq_candidate_count++;
+		if (uncore_freq_candidate_count == 1)
 			snprintf(matched_device, sizeof(matched_device), "%s",
 				 entry->d_name);
 	}
 
 	closedir(dir);
-	if (matched_count != 1 || matched_device[0] == '\0')
+	if (uncore_freq_candidate_count != 1 || matched_device[0] == '\0')
 		return -1;
 
 	copy_cstring(uncore_freq_device, sizeof(uncore_freq_device), matched_device);
 	snprintf(uncore_freq_path, sizeof(uncore_freq_path),
 		 "/sys/class/devfreq/%s/cur_freq", matched_device);
 	uncore_freq_available = 1;
+	return 0;
+}
+
+int get_uncore_freq_candidate_count(void)
+{
+	return uncore_freq_candidate_count;
+}
+
+const char *get_uncore_freq_candidate_device(int index)
+{
+	if (index < 0 || index >= uncore_freq_candidate_count ||
+	    index >= CPUFREQ_MAX_CANDIDATES)
+		return NULL;
+	return uncore_freq_candidate_devices[index];
+}
+
+int get_cpufreq_probe_info(struct cpufreq_probe_info *info)
+{
+	char path[CPUFREQ_SYSFS_PATH_LEN];
+	char buf[64];
+	int cpu_id;
+
+	if (!info)
+		return -1;
+
+	memset(info, 0, sizeof(*info));
+	info->cpu_id = -1;
+	cpu_id = get_cpu_id_by_tracked_idx(0);
+	if (cpu_id < 0)
+		return -1;
+
+	info->cpu_id = cpu_id;
+	info->cpu_available = 1;
+	if (cpu_sysfs_path(cpu_id, "cpufreq/scaling_driver", path,
+			   sizeof(path)) == 0) {
+		char *driver = sysfs_read_str(path, buf, sizeof(buf));
+
+		if (driver && *driver)
+			copy_cstring(info->driver, sizeof(info->driver), driver);
+	}
+	if (cpu_sysfs_path(cpu_id, "cpufreq/cpuinfo_cur_freq", path,
+			   sizeof(path)) == 0)
+		info->cpuinfo_cur_freq_available = sysfs_path_exists(path);
+	if (cpu_sysfs_path(cpu_id, "cpufreq/scaling_cur_freq", path,
+			   sizeof(path)) == 0)
+		info->scaling_cur_freq_available = sysfs_path_exists(path);
+
 	return 0;
 }
 
@@ -505,6 +562,9 @@ int init_cpufreq(void)
 
 	uncore_freq_path[0] = '\0';
 	uncore_freq_device[0] = '\0';
+	uncore_freq_candidate_count = 0;
+	memset(uncore_freq_candidate_devices, 0,
+	       sizeof(uncore_freq_candidate_devices));
 	uncore_freq_available = 0;
 	sysfs_counter_init(&uncore_freq_cache);
 	sysfs_counter_init(&global_boost_cache);
@@ -549,5 +609,8 @@ void close_cpufreq(void)
 	uncore_freq_available = 0;
 	uncore_freq_path[0] = '\0';
 	uncore_freq_device[0] = '\0';
+	uncore_freq_candidate_count = 0;
+	memset(uncore_freq_candidate_devices, 0,
+	       sizeof(uncore_freq_candidate_devices));
 	cpu_count = 0;
 }

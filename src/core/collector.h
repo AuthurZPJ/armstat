@@ -88,10 +88,11 @@ struct sys_snapshot {
 	unsigned long long uncore_freq_hz;     /* Uncore/devfreq current frequency in Hz */
 	int uncore_freq_valid;
 
-	/* ===== NUMA-LEVEL TEMPERATURES (for vdie0, vdie1) ===== */
-	int numa_temps[16];                   /* Temperature per NUMA node (milli-C) */
-	int numa_temp_count;                  /* Number of NUMA nodes with temp sensors */
-	unsigned int numa_temp_valid_mask;    /* Bit N: numa_temps[N] is current */
+	/* ===== LABELED TEMPERATURE SENSOR SLOTS (milli-C) ===== */
+	int temps[16];                        /* Temperature per sensor slot */
+	int temp_count;                       /* Number of sensor slots (span) */
+	unsigned int temp_valid_mask;         /* Bit N: temps[N] is current */
+	int temp_cpu_mapped;                  /* Legacy NUMA -> CPU Temp mapping active */
 
 	/* ===== RAW SYSTEM COUNTERS ===== */
 	struct raw_counters counters;

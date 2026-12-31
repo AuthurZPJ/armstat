@@ -58,13 +58,24 @@ Command mode (`armstat [options] -- command [args...]`) completes initialization
 before launch, then establishes a fresh baseline immediately before releasing
 the child to exec. After wait/reap, one completion snapshot yields one interval.
 The window includes small collection, launch, and wait overheads.
-The child has its own process group; INT/TERM/HUP/QUIT are forwarded, and
-foreground terminal access and shell stop/continue behavior are preserved.
+The child has its own process group; INT/TERM/QUIT are forwarded, and an
+inherited SIGHUP ignore is preserved for both armstat and the command
+(nohup-style runs); otherwise HUP is forwarded too. Foreground terminal access
+and shell stop/continue behavior are preserved. A stop request received during
+initialization prevents command launch and reports the interruption instead of
+forking the command.
 Initialization failure prevents execution. CPU hotplug that resets the window,
 collection failure, or output failure returns 1 without claiming a valid sample.
 Successful measurement/output preserves the child status, including nonzero
 exits: not found 127, other exec failures 126, signal termination 128+signal.
 Statistics still describe selected CPU/platform activity, not per-process work.
+
+Interval mode handles INT, TERM, HUP, and QUIT itself. Handlers are installed
+before collector setup so a stop request during baseline preparation still
+finalizes output. INT, TERM, and QUIT are installed even when inherited as
+SIG_IGN, such as non-interactive background jobs; an inherited HUP ignore is
+preserved for nohup-style runs. Partial-capture behavior is described under
+output lifecycle.
 
 ### CPU identity
 
@@ -144,7 +155,7 @@ keys. Below, `Δ` means the difference between valid consecutive samples,
 | `LPI-N`, `LPI-N_usage` | CPU `cpuidle/stateN/time`, `usage` | `Δtime_us / T_us * 100`; `Δusage / T_s` |
 | `Power` | Unique `power_meter/power1_average` sensor | Mean of endpoint power samples in mW; summary scope |
 | `Energy` | Derived from power | `Power_mW * T_s / 1000` → interval J |
-| `Temp0` ... `Temp3`, CPU `Temp` | Temperature policy below | Milli-Celsius / 1000 → °C |
+| `temp_vdie0` ... `temp_vdie3`, CPU `Temp` | Temperature policy below | Slots 0–3; m°C / 1000 → °C; CPU `Temp` only in legacy mode |
 | `MemBW` | Unique `/sys/class/memory/mem*/mem_bytes_read` | `Δbytes / T_s / 1024²` → MiB/s |
 | `CtxSw`, `IRQs`, `SoftIRQs` | `/proc/stat` ctxt, intr, softirq | `Δ` → count/interval |
 | PMU, `IPC` | Per-CPU perf groups | Scaled interval counts; `instructions / cycles` |
@@ -154,6 +165,11 @@ interval-average or busy frequency. Energy estimates a sampled signal using
 endpoint averaging; it is neither a hardware energy counter nor a cumulative
 value. System and PMU counts are not per-second rates. Display precision is
 not a sensor-accuracy guarantee.
+
+Summary temperature fields use stable IDs `temp_vdie0`–`temp_vdie3` and JSON/CSV
+keys `temp0`–`temp3`; runtime text headers use the discovered sensor labels
+described below. The stable IDs and machine keys do not change with sensor
+labels.
 
 ### Busy/Idle and LPI
 
@@ -173,8 +189,10 @@ unavailable. The kernel accounting path is in
 
 LPI states are independent sysfs statistics, with no residual redistribution,
 100% cap, or default `IdleGap` field. Their sum need not equal Idle. Only states
-0–7 are exposed; deeper states are not folded into another state. `--probe`
-reports each `idle_state_N_name` mapping.
+0–7 are exposed as columns; deeper states are not folded into another state.
+`--probe` reports `idle_state_N_name` for every discovered state (up to 16), so
+names beyond the visible columns are available; JSON lists them in
+`idle.names`.
 
 Time settles on state exit: a long idle period may report zero before exit and
 more than 100% afterward. Software residency does not prove hardware depth.
@@ -190,7 +208,7 @@ without adding raw counter columns or CPU rows. This needs 2N perf descriptors
 for N selected CPUs. If any CPU group fails startup, all automatic counters
 are closed and IPC is hidden; only `-d` reports the failure. `-H ipc` suppresses
 automatic collection. Other whitelists collect IPC only when selected.
-`-P`/`--no-perf` prevents PMU initialization and skips the perf test in
+`-P`/`--no-perf` prevents PMU initialization and skips perf probing in
 `--probe`. Explicit PMU/IPC requests conflict with it regardless of option order;
 Busy/Idle source rules remain unchanged.
 
@@ -203,9 +221,31 @@ as unavailable, so PMU validity changes alone do not alter CSV columns.
 
 Perf groups are opened per selected CPU. Each interval count is
 `round(Δcount * Δtime_enabled / Δtime_running)` using exact integer arithmetic.
-First, failed, short, reset, or unscheduled reads are unavailable. Invalid time
-deltas, scaling overflow, or per-CPU cumulative-total overflow invalidate the
-whole CPU group and start a new epoch; subsequent valid intervals can recover.
+Each measured interval is classified from its time deltas: no enabled time is
+not measured, enabled time advancing without running time is unscheduled, and
+advancing running time is scheduled. The baseline read is not classified;
+evaluation starts with the next read. Failed, short, reset, or unscheduled
+reads are unavailable. Invalid time deltas, scaling overflow, or per-CPU
+cumulative-total overflow invalidate the whole CPU group and start a new
+epoch; subsequent valid intervals can recover.
+
+A group can open successfully yet never be scheduled when it requests more
+events than the PMU implements or another perf user blocks it. The all-CPU and
+partial unscheduled diagnostics are independent: each requires two consecutive
+intervals of its kind, warns once per episode, and is reset and re-armed by any
+interval that is not of its kind; a fully scheduled interval re-arms both. The
+strong warning covers every measured CPU (one with a nonzero enabled-time
+delta). The lighter warning reports unscheduled and measured CPU counts, marks
+per-CPU counters unavailable on those CPUs, and notes that summary PMU/IPC
+requires all selected CPUs. Affected PMU columns are unavailable for those
+intervals; reduce the event list. Explicit `-p`, `-I`, or explicit PMU/IPC
+selection warns without `-d`; automatic IPC warns only with `-d`.
+
+Explicit startup failures classify the last errno: `EACCES`/`EPERM` (perf
+permissions), `EMFILE`/`ENFILE` (descriptor limit), `ENODEV`/`ENOENT`
+(unavailable CPU or event), `EINVAL`/`EOPNOTSUPP` (unsupported event or group),
+and `ENOSYS` (`perf_event_open()` unavailable). Automatic IPC reports failures
+only with `-d`.
 
 Summary counts sum per-CPU interval deltas, requiring every selected CPU to be
 valid and rejecting 64-bit sum overflow. IPC requires valid named `cycles` and
@@ -227,10 +267,36 @@ multiple candidates leave the metric unavailable; `--probe` reports paths,
 candidate counts, and ambiguity. Uncore devfreq discovery likewise requires a
 unique matching source.
 
-`ARMSTAT_TEMP_POLICY=thermal-zone-index` maps `thermal_zoneN/temp` to `TempN`
-and NUMA/die N. CPU `Temp` uses its NUMA node's reading. Sparse IDs and negative
-temperatures are preserved. `none` and `disabled` suppress summary temperature
-discovery; other values fail startup. Verify this mapping on the server.
+Temperature discovery is controlled by `ARMSTAT_TEMP_POLICY`. The default is
+`sensors` (`auto` is an alias); it is independent of NUMA topology. It scans
+`/sys/class/thermal/thermal_zoneN/temp` in numeric zone order, using the
+trimmed `type` file as the label and falling back to `thermal_zoneN`. It then
+scans `/sys/class/hwmon/hwmonN/tempM_input` in numeric hwmon and channel order;
+the label is `<chip>/<sensor>`, where `<chip>` comes from the hwmon `name` file
+(fallback `hwmonN`) and `<sensor>` comes from `tempM_label` (fallback `tempM`).
+Up to 16 present sensors fill slots 0 through 15 in that order. Duplicate labels receive
+`#2`, `#3`, and so on. Negative temperatures are preserved. Default discovery
+does not assign sensors to CPUs, so `temp_cpu_mapping` is false and CPU-row
+`Temp` is hidden.
+
+`ARMSTAT_TEMP_POLICY=thermal-zone-index` is a legacy compatibility mode. It
+considers only `thermal_zoneN/temp` where `/sys/devices/system/node/nodeN`
+exists, assigns slot and `numa_node` N, and ignores hwmon sensors. Labels come
+from `type`, falling back to `TempN`. Slots remain sparse when NUMA nodes are
+sparse. `temp_cpu_mapping` is true when at least one sensor is discovered, and
+CPU `Temp` uses the selected CPU's NUMA node reading.
+
+`none` and `disabled` disable temperature discovery; `disabled` reports policy
+`none`. Unknown values fail startup with an error listing `sensors`, `auto`,
+`thermal-zone-index`, `none`, and `disabled`. The summary fields
+`temp_vdie0`–`temp_vdie3` (JSON/CSV `temp0`–`temp3`) map to slots 0–3, so at
+most the first four discovered sensors appear in default dense mode; legacy
+sparse mode exposes only present slots in that range. Text headers use the
+sensor label for the slot, with ASCII control characters, spaces, and tabs
+replaced by `_`, the label truncated to 31 bytes, and `TempN` as the fallback;
+headers that still collide after sanitization/truncation receive `#2`, `#3`
+suffixes. Machine keys remain stable. Summary availability follows the slot mask, so an
+absent slot is hidden and a failed reading is unavailable independently.
 Per-core power/temperature and dedicated core aggregate rows are not provided.
 
 Unavailable interval inputs stay unavailable throughout aggregation and
@@ -243,8 +309,11 @@ A valid zero remains data.
 JSON/NDJSON/CSV and bundled plot loaders use **schema version 9**. Version 8's LPI
 fields were residual-adjusted; do not interpret them as independent state
 statistics or mix those captures with version 9. `--list` is generated from
-the serializer's field registry. The separate key-value probe contract is
-`probe_schema_version: 1`; its PMU check covers cycles on the first CPU only.
+the serializer's field registry; `--list -f json` emits
+`list_schema_version: 1`. The separate probe contract is
+`probe_schema_version: 2`; `--probe` emits text by default and a JSON object
+with `-f json`. Probe PMU checks are open-only; see the probe and list
+contracts below.
 
 ### Column selection
 
@@ -258,6 +327,11 @@ and `-s all` do not enable it.
 `freq` selects current frequency/UncoreFreq, `freq-config` selects
 Min/Max/Governor/Boost, `idle` selects residency and Busy/Idle/IOWait, and
 `idle-usage` selects per-CPU state-entry rates.
+`temp` selects summary temperature slots; stable IDs `temp_vdie0`–`temp_vdie3`
+(JSON aliases `temp0`–`temp3`) are the reliable selectors. Runtime text headers
+use the discovered sensor labels, while JSON/CSV keys stay `temp0`–`temp3`.
+`--list` is static metadata and reports the default `TempN` labels. Default
+`sensors` mode hides CPU `Temp`; legacy `thermal-zone-index` keeps it.
 
 Groups match without case and take precedence over exact stable IDs, which
 take precedence over text/JSON aliases. Shared aliases select fields without
@@ -275,10 +349,12 @@ The first `-s` replaces earlier views: `-a -s cpu` selects
 the CPU shortcut; `-s cpu -a` selects the expanded live view.
 Repeated `-s` extends the whitelist, including the full `-s all` selection,
 without restoring unrelated groups hidden by `-H`, including explicitly
-requested PMU, IPC, or energy fields.
-If discovery leaves the selected view with only CPU row IDs and no data
-columns, startup fails. Visible columns with unavailable sample values remain
-valid selections.
+requested PMU, IPC, or energy fields; explicitly selecting a hidden group or
+field restores it. Unknown tokens fail at startup and point to
+`armstat --list`. If discovery leaves the selected view with only CPU row IDs
+and no data columns, startup fails and prints Next hints for `--list`,
+`--probe`, and `-S`/summary fields. Visible columns with unavailable sample
+values remain valid selections.
 
 ### Stable interval metadata
 
@@ -326,6 +402,10 @@ selection; `-c` still limits CPUs. It includes cumulative procstat/schedstat
 and cpuidle counters, CPU configuration, memory-read bytes, and current
 sensors with labelled units. Dump reads schedstat without a source override
 and includes up to 16 cpuidle states, beyond the regular eight LPI columns.
+Its sensor section prints `temperature_policy` and `temp_cpu_mapping`, then
+one `Slot`/`Label`/`Temperature[mC]`/`Source` row per slot from 0 through the
+slot span minus one; `Source` is the sensor path, and absent or unreadable
+values print `-`. With no temperature sensors it prints `temperature[mC]: -`.
 It calculates no interval delta, rate, percentage,
 or energy, and opens no perf events. Its explanatory body remains visible with
 quiet options; `-N` has no effect. Dump conflicts with explicit `-i`/`-n`,
@@ -341,6 +421,8 @@ adds CPU output, and `-s all` also adds packages. Explicit selection controls
 the scopes: `-s pkg` (or `package`) and exact fields such as `pkg_freq_mhz`
 request package rows.
 CPU package topology remains available for identification and plotting.
+Summary temperature fields use keys `temp0`–`temp3` regardless of runtime
+text labels; CPU `temp` appears only in legacy mapping mode.
 
 Missing numbers/strings and non-finite values are `null`; available Boost is
 boolean. Strings are JSON-escaped. The array is finalized on orderly exit;
@@ -376,7 +458,8 @@ One header defines the layout. Default output uses the summary-only layout:
 Compact data columns use JSON keys; mixed columns add `summary.`, `package.`,
 or `cpu.`. PMU columns are `pmu.<event>` or, in mixed output,
 `summary.pmu.<event>` / `cpu.pmu.<event>`. Missing and out-of-scope cells are
-empty; Boost uses 0/1. Commas, quotes, CR, and LF follow CSV quoting rules.
+empty; Boost uses 0/1. Temperature columns use the same `temp0`–`temp3` and
+`temp` keys. Commas, quotes, CR, and LF follow CSV quoting rules.
 Use a conforming parser and select rows by identity.
 
 Scopes and ordered columns must match the first header. A capability-induced
@@ -389,8 +472,13 @@ fields can change.
 `-o`/`--out` chooses the statistics file. Periodic statistics use stdout by
 default; command statistics use stderr while the child retains its original
 stdout/stderr. Child stderr and statistics therefore share a stream by default;
-use a file for command machine output. Command mode requires an explicit `--` and
-rejects explicit `-i`/`-n`, `-D`, `--probe`, and `-l`.
+with `-f json`, `ndjson`, or `csv`, use `-o FILE` so the child's stderr cannot
+mix with statistics. Command mode requires an explicit `--` and rejects
+explicit `-i`/`-n`, `-D`, `--probe`, and `-l`.
+`-o -` writes statistics or discovery metadata to stdout instead of creating a
+file named `-`; command mode rejects it and stdout aliases such as `/dev/stdout`,
+`/dev/fd/1`, or `/proc/self/fd/1` because child stdout and statistics would
+share one stream. Use `-o FILE` or omit `-o` there.
 
 Existing targets are opened only after initialization and baseline collection
 succeed, with formatter allocation also required for interval output.
@@ -400,19 +488,214 @@ overwrites its selected file; appending sessions is not supported. All successfu
 operations, including help/list/probe, require a checked stdout flush. SIGPIPE
 is handled as EPIPE, allowing resource cleanup before exit.
 
+### Signals and partial captures
+
+Interval mode stops gracefully on INT, TERM, HUP, and QUIT. A stop request
+interrupts an interval sleep; if collection or output is already in progress,
+that interval completes first. armstat then closes a JSON array and flushes
+completed output. NDJSON and CSV retain only complete flushed records; CSV can
+be empty if no interval completed. JSON is `[]` when zero intervals completed.
+The bounded and unbounded exit code is 0.
+
+For `-n N` with N greater than zero, an interruption before N intervals also
+prints a diagnostic on stderr naming the signal and completed count:
+
+```text
+armstat: interrupted by SIGTERM after 2 of 5 requested intervals
+```
+
+The completed count can be 0. Automation that requires a complete bounded
+capture must check this diagnostic or the number of emitted samples; `-n 0`
+never prints it because no finite count was requested. HUP honors an inherited
+SIG_IGN, so nohup-style runs do not stop on terminal hangup; INT, TERM, and
+QUIT override an inherited ignore so explicit stop requests from background
+jobs still work. Command mode follows the same inherited-HUP rule, forwards
+INT, TERM, and QUIT to the child process group, and preserves command status as
+described above.
+
+### Probe and list contracts
+
+`--probe` and `--list` are discovery commands. Both write text by default,
+accept `-f json` for a single JSON document, and honor `-o`/`--out`. `--list`
+is static metadata; `--probe` reads the current platform. Neither changes the
+interval export schema.
+Both honor `-o -` to write to stdout. Text `--list` field rows end with a
+`groups=` column containing comma-separated group names (or `-`); JSON fields
+carry the same names in a `groups` array.
+
+`--probe` starts with `armstat probe` and `probe_schema_version: 2` in text;
+JSON uses the same version at the top level. Text is line-oriented
+`key: value`; missing optional identity and topology values print `unavailable`
+and become `null` in JSON, while absent source/device keys are omitted in text
+and null in JSON. Platform identity fields are `armstat_version`, `hostname`,
+`arch`, `kernel_release`, `cpu_model`, `cpu_implementer`, `cpu_part`, `midr`,
+`euid`, and `perf_event_paranoid`. `cpu_model` prefers `/proc/cpuinfo`
+`Model name`/`Hardware` and falls back to the device-tree model; `midr` comes
+from CPU0's identification sysfs node. `euid` is numeric.
+
+Topology is reported as `online_cpus`, `tracked_cpus`, compressed
+`selected_cpus` ranges, `sockets`, `cores_per_socket`, `cpus_per_core`, and
+`numa_nodes` in text. JSON groups these under `cpu` as `online`, `tracked`,
+`selected` (array of real CPU IDs), `sockets`, `cores_per_socket`,
+`cpus_per_core`, and `numa_nodes`. `online_cpus` counts online CPUs;
+`tracked_cpus` counts the selected set after `-c`, and `selected_cpus` lists
+it.
+
+Idle and Busy/Idle discovery reports `idle_backend`,
+`busy_source_requested`, `busy_source_effective`, `nohz_full_cpus`,
+`idle_states`, and `idle_state_N_name` entries. JSON uses `idle` (`backend`,
+`states`, `names`), `busy_source` (`requested`, `effective`), and top-level
+`nohz_full_cpus`. Names cover all discovered states up to 16, using `LPI-N`
+when the kernel provides no name; visible LPI columns remain states 0–7.
+
+cpufreq discovery reports `cpufreq_cpu`, `cpufreq_driver`,
+`cpufreq_cpuinfo_cur_freq` (`yes`/`no`), `cpufreq_scaling_cur_freq`
+(`yes`/`no`), and `freq_source`. JSON uses `cpufreq` with `available`, `cpu`,
+`driver`, `cpuinfo_cur_freq`, `scaling_cur_freq`, and `source`. When no selected
+CPU is available, text prints `unavailable` and JSON uses
+`available: false` with null fields. Otherwise `available` is true and `cpu`
+is the first selected CPU even if cpufreq files are absent; `driver` may then
+be null (text prints `unavailable`). `source` is `cpuinfo_cur_freq` only when
+that file exists, else `none`. Current `Freq` still reads only
+`cpuinfo_cur_freq`; `scaling_cur_freq` reports file availability and is not a
+fallback.
+
+Candidate discovery reports counts and paths or device names:
+
+- `uncore_freq_supported`, optional `uncore_freq_device`,
+  `uncore_freq_mhz`, `uncore_freq_candidates`, and
+  `uncore_freq_candidate_N`; JSON `uncore_frequency` has `supported`, `device`,
+  `mhz`, `candidate_count`, and `candidates`.
+- `package_power_mw` (`unavailable` when absent; JSON `available: false` with
+  `mw: null`), optional `package_power_source`, `package_power_candidates`,
+  `package_power_candidate_N`, and `package_power_note` when more than one
+  candidate exists; JSON `package_power` has `available`, `mw`, `source`,
+  `candidate_count`, and `candidates`.
+- `mem_bw_supported`, optional `mem_bw_source`, `mem_bw_candidates`,
+  `mem_bw_candidate_N`, and `mem_bw_note` when more than one candidate exists;
+  JSON `memory_bandwidth` has `supported`, `source`, `candidate_count`, and
+  `candidates`.
+
+Temperature discovery reports `temperature_policy`, `temp_cpu_mapping`
+(`yes`/`no`), `temp_sensors` (present sensor count), `per_core_power`
+(`yes`/`no`), and one group per present sensor in ascending slot order:
+`temp_sensor_<i>_slot`, `_label`, `_source`, `_path`, `_value_mc` (integer or
+`unavailable`), plus `_numa_node` only in legacy mode. `_label` is the
+discovered label before summary-header sanitization. Index `i` is the
+enumeration index; in legacy mode `_slot` may be sparse. JSON `temperature`
+has `policy`, `cpu_temp_mapping` (boolean), `sensor_count`, `per_core_power`
+(boolean), and `sensors`, an array of
+`{slot, label, source, path, value_mc, numa_node}`;
+`value_mc` and `numa_node` are null when unavailable or not applicable.
+`source` is `thermal_zone` or `hwmon`; `policy` is `sensors`,
+`thermal-zone-index`, or `none` (`auto` reports `sensors`, `disabled` reports
+`none`). `temp_sensors`/`sensor_count` count present sensors, not the slot
+span; default slots are dense, legacy slots follow NUMA IDs.
+
+Candidate arrays hold at most 16 entries; counts report the total discovered.
+The temperature sensor list also holds at most 16 entries. Text ambiguity
+notes appear for package power and memory bandwidth when more than one
+candidate exists; JSON exposes the counts and candidates.
+
+PMU discovery is open-only. Text reports `pmu_cycles` (`yes`/`no`),
+`pmu_probe_cpu`, `pmu_cycles_errno`, `pmu_requested_events`,
+`pmu_requested_open`, `pmu_requested_errno`, and `pmu_note`; JSON uses `pmu`
+with `no_perf`, `cycles`, `probe_cpu`, `cycles_errno`, `cycles_error`,
+`requested_events`, `requested_open`, `requested_errno`, `requested_error`, and
+`note`. Text error fields print `none` or `errno (strerror)`; JSON uses a
+numeric errno plus message string, or null. With no explicit request, text
+prints `pmu_requested_events: none` and `pmu_requested_open: unavailable`,
+while JSON uses null; a requested event list is comma-separated in text and an
+array in JSON. `pmu_probe_cpu` prints `unavailable` (null in JSON) when no CPU
+could be probed. The `cycles` check opens one event on the first selected CPU
+and closes it. Explicit `-p`, `-I`, or explicit PMU/IPC selection opens the
+requested event list as one group on the first selected CPU and reports
+`pmu_requested_*`; explicit IPC merges the cycles/instructions pair into a
+custom list, and `probe_cpu` is updated to that probe CPU when available. No
+scheduling or per-CPU verification is performed; confirm those in a capture.
+`pmu_note` reflects both the cycles and requested-group open outcomes and
+stays disabled under `-P`/`--no-perf`.
+`-P`/`--no-perf` skips perf probing and sets `no_perf: true` with
+`cycles: false`, null probe fields, and a disabled note. `-c` limits the
+selected CPUs, `-B` sets the Busy/Idle hint, `-d` is accepted, and `-o` writes
+the report. `-s`/`-H` do not restrict discovery (explicit PMU/IPC requests may
+still add requested-event probing). `--probe` cannot be combined with `-i`,
+`-n`, `-N`, `-J`, `-l`/`--list`, `-D`, command mode, or non-text/json formats;
+`-P` conflicts with explicit PMU/IPC requests. Output is written only after
+platform discovery succeeds.
+
+`--list` text prints built-in groups, exact fields (stable ID, scope, type,
+unit, text label, JSON key), and PMU events. JSON emits
+`list_schema_version: 1`, `groups` (names and aliases), `fields` (each with
+`id`, `scope`, `type`, `unit` or null, `label`, `json_key`, and `groups`), and
+`pmu_events`. It reads the field registry and does not initialize collection or
+probe the platform. Measurement/view options are accepted without changing the
+listing; malformed values and invalid combinations are still rejected. `--list`
+accepts only text/json formats and honors `-o`; it conflicts with `--probe`,
+`-D`, command mode, and non-text/json formats.
+Because `--list` is static, its temperature labels are the default `TempN`
+labels; runtime text headers use discovered sensor labels.
+
+### Evidence bundles and automation
+
+A portable evidence bundle keeps discovery metadata beside the capture:
+
+```bash
+armstat --probe -f json -o probe.json
+armstat --list -f json -o fields.json
+armstat -v > armstat-version.txt
+armstat -a -f ndjson -o capture.ndjson -i 1 -n 300
+```
+
+Run discovery and capture with the same permissions. `probe.json`
+(`probe_schema_version: 2`) records identity, topology, candidate sources,
+cpufreq availability, temperature policy and sensor list, and open-only PMU
+results; `fields.json`
+(`list_schema_version: 1`) records the static field registry. They are
+sidecars: the interval capture remains `schema_version=9`, and the bundled plot
+loaders read only the capture. Probe does not prove scheduling or per-CPU PMU
+availability; the capture does. When the capture requests events, use the same
+explicit PMU/IPC selection (`-p`, `-I`, or `-s ipc`) with `--probe` so the
+sidecar records the requested-group open result. For automation, use bounded
+`-n N`, `-o FILE`, and JSON/NDJSON; `-n 0` is unlimited. In command mode, use
+`-o` with machine formats so child stderr cannot mix with statistics.
+Probe and list files describe one moment; captures do not embed them, so keep
+them with the capture and record the command line or selection used. A bounded
+capture interrupted by a signal exits 0 but reports the completed count on
+stderr; check that diagnostic or the sample count when completeness matters.
+
 ### CLI migration
 
 Canonical aliases are `-n`/`--num_iterations`, `-N`/`--header_iterations`,
 `-S`/`--Summary`, `-J`/`--Joules`, `-o`/`--out`, and `-D`/`--Dump`.
 Long names are case-sensitive; previous spellings and `-O` are not accepted.
 Probe is only `--probe`, and `-P` now disables perf. `-q` keeps the text table;
-use `--quiet-all` for the former undecorated text output.
+use `--quiet-all` for the former undecorated text output. `--probe` and
+`--list` support text and JSON.
 
 The CLI adopts selected turbostat conventions while retaining native views,
 formats, and the one-second interval. `Freq` is a sysfs point sample, not
 Avg_MHz/Bzy_MHz; default Busy is software procstat accounting, not hardware C0.
 LPI columns remain independent of Idle%. Power is mW and `-J` adds estimated
 interval joules alongside it. The README contains the compact migration table.
+
+## Scope and boundaries
+
+armstat is an interval sampler for ARM64 Linux servers. It reports Linux
+sysfs/procfs/hwmon/perf sources and does not replace cpupower (frequency and
+governor policy management), lm-sensors (full sensor discovery and
+configuration), or perf (arbitrary event tracing and call stacks). It is not a
+daemon, remote collector, time-series database, or web dashboard, and it does
+not provide per-core power or temperature. Plotting helpers operate offline on
+saved captures; they do not collect remotely or add interactive monitoring.
+
+Evidence bundles are ordinary files kept beside a capture. `--probe` and
+`--list` are point-in-time discovery sidecars, not embedded capture metadata;
+the interval export schema stays 9. Probe PMU results are open-only, list output
+is static metadata, and neither proves scheduling, per-CPU availability, or
+hardware behavior. Confirm those in the capture and on the target server.
+VM/container runs and host structural checks validate contracts and portability
+only.
 
 ## Plotting exports
 
@@ -427,21 +710,79 @@ armstat -S -a -f ndjson -o summary.ndjson -i 1
 armstat -a -f csv -o cpus.csv -i 1 -n 60
 armstat-plot-summary summary.json --y power --y2 temp0
 armstat-plot-cpu cpus.csv --preset busy --top 8
+armstat-plot-summary before.json after.json --preset freq \
+  --label before --label after
+armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
+  --start-time 2026-03-28T10:40:00+08:00 \
+  --end-time 2026-03-28T10:45:00+08:00
 ```
 
 Source-tree entry points are `python3 scripts/plot_sum.py` and
-`python3 scripts/plot_cpu.py`. Both also accept JSON/NDJSON/CSV mixed exports that
-contain their required scope. Use their `--help` and input `--list-fields`.
+`python3 scripts/plot_cpu.py`. Both accept one or more inputs and JSON/NDJSON/CSV
+mixed exports that contain their required scope. Use their `--help` and input
+`--list-fields`.
 
 | Options | Use |
 |---|---|
+| positional `INPUT...` | One capture for a normal plot; multiple captures to overlay and compare |
+| `--label LABEL` | Repeat once per input; defaults to the file stem, with duplicates numbered |
 | `--preset`, or `--y` / `--y2` | Choose a metric preset or fields; do not combine them |
 | `--sample-range START:END` | One-based sample window; retain only that window |
+| `--start-time TIME`, `--end-time TIME` | Closed wall-clock window; ISO 8601 (offset or naive local time) or Unix seconds |
 | `--recover-tail` | NDJSON only: discard and report one incomplete final record |
 | `--smooth N` | Rolling mean over N samples, preserving current missing samples |
 | `--cpu-filter`, `--top`, `--group-by node/core` | Limit CPU lines or group them |
 | `--aggregate avg/max/min`, `--rank-by avg/max/last` | CPU group aggregation and top-N ranking |
 | `--output`, `--output-dir`, `--format png/svg/pdf` | Output location and image format |
+
+### Multiple captures and wall-clock windows
+
+Multiple positional inputs compare captures. `--label` may be repeated once per
+input; without it, labels default to file stems. Duplicate names (including
+explicit duplicates) are numbered, empty labels and a label count that differs
+from the input count are errors.
+
+Summary comparisons resolve the requested preset or `--y`/`--y2` on every input
+and require the resulting fields to match. A preset such as `freq` or `sysstat`
+can resolve differently when optional `uncore_freq` or `mem_bw` is present in
+only one capture; the error asks for matching exports or explicit fields.
+CPU comparisons apply `--cpu-filter` to every input, then overlay the
+intersection of the selected CPU IDs. An empty intersection is an error. Common
+CPUs with no primary-field data in any input are reported and skipped; missing
+per-input primary or secondary lines are reported and skipped, and at least one
+line for each requested field must remain. `--group-by` and `--top` are rejected
+for multiple inputs because grouping and ranking are per capture; compare
+captures separately for those modes, or use `--cpu-filter` to narrow a
+comparison. `--list-fields` and `--list-cpus` accept only a single input.
+
+Comparison legend labels use `label:field` for summaries and
+`label:cpuN:field` for CPUs. A single input keeps its existing legend
+(`field`, `cpuN:field`, or grouped labels) unless `--label` is supplied, and
+always keeps its existing automatic output name (`stem__...`). Comparison
+output names start with `compare__` and include the labels, a CPU selection for
+CPU plots, and the metric; they are written beside the first input or under
+`--output-dir`. An explicit `-o`/`--output` overrides automatic naming.
+
+`--start-time` and `--end-time` filter retained samples by their real sample
+timestamps for JSON, NDJSON, and CSV in the loader. Either bound may be omitted;
+both form a closed interval. Accepted values are ISO 8601 with an offset, naive
+ISO 8601 interpreted in the local timezone of the plotting process, or Unix
+seconds. Offsets are recommended for comparable captures across hosts. Bounds
+are compared at nanosecond precision in this order: `timestamp_ns`, `timestamp`,
+then `timestamp_iso`. They are exact instants, so a whole-second end bound does
+not include a sample later within that second; provide fractional seconds when
+that is intended. `--sample-range` is applied first using each input's own
+one-based sample numbering, then the time window. Missing or unparseable
+timestamps on selected samples, an empty result, and a start later than end are
+errors; samples lacking timestamps are not silently reconstructed from sample
+indices. Time-window filtering preserves missing-value gaps and recomputes
+available numeric fields from the retained samples.
+
+For comparisons, time axes are aligned by absolute timestamp and normalized to
+the first input's timezone; a mix of real-time and sample-number axes is an
+error. If every input falls back to sample numbers, series are overlaid by
+sample number. A single input retains the existing fallback and timezone
+behavior.
 
 Core grouping uses `(package, core)` identity. Average ranking is the arithmetic
 mean of visible samples, not duration weighted. Entities with no primary data
@@ -523,9 +864,26 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 | `ARMSTAT_REQUIRE_POWER`, `ARMSTAT_REQUIRE_TEMP` | Power / temperature |
 | `ARMSTAT_REQUIRE_MEMBW`, `ARMSTAT_REQUIRE_UNCORE` | Memory bandwidth / uncore frequency |
 
-The target test also checks options, output failures, probe structure, text,
-JSON/CSV, timestamps, missing values, and resources. A soak checks Busy/Idle and
-every required capability's valid-sample ratio, defaulting to at least 95%.
+The target test also checks options, output failures, probe text schema 2,
+JSON probe structure (identity, topology, idle names, cpufreq, candidates, and
+PMU), temperature policy and sensor list (`temperature_policy: sensors`,
+`temp_sensors`; JSON `temperature.policy: sensors` and `temperature.sensors`
+with unique slots, `cpu_temp_mapping: false`, and null `numa_node` in default
+mode), raw dump temperature section (`Slot Label` table only when sensors
+exist), legacy `thermal-zone-index` probe policy/slot/numa_node consistency
+(target test pins the default `sensors` mode for its runtime checks),
+default `-a` CSV omits `cpu.temp`, requested-event probes for `-p`, `-I`, and
+`-s ipc`, no-perf JSON
+probe (`-P`), list JSON
+(`list_schema_version: 1`, groups, fields, and PMU events), text list `groups=`
+rows, `-o -` for interval/list/probe without creating a `-` file, probe discovery
+under `-H all`, text, JSON/CSV, timestamps, missing values, and resources. It
+also checks INT/TERM/HUP/QUIT shutdown with `-n 0` and bounded `-n N` partial
+captures for JSON, NDJSON, and CSV (valid output, fewer than N samples, stderr
+count matching the emitted samples), plus preserved inherited SIGHUP ignore and
+overridden inherited INT/TERM/QUIT ignore. A
+soak checks Busy/Idle and every required capability's valid-sample ratio,
+defaulting to at least 95%.
 Tune `ARMSTAT_MIN_VALID_PERCENT`, `ARMSTAT_MAX_RSS_KIB`, `ARMSTAT_MAX_OPEN_FDS`,
 and `ARMSTAT_MAX_DIAGNOSTIC_LINES` as needed. The summary soak computes its FD
 ceiling independently of observed usage:
@@ -539,7 +897,13 @@ max(256, inherited FDs + 64 + 2 * representable present CPUs
 The event pair reserves two perf descriptors per CPU even if perf is currently
 unavailable. Shared cpufreq policies still need one current-frequency descriptor
 per CPU; summary LPI reads retain `time` descriptors, without `usage`. The 64
-extra slots cover procfs, sensors, uncore, bandwidth, and temporary reads.
+extra slots cover procfs, temperature sensors (up to 16), power, uncore,
+bandwidth, and temporary reads. The resource inventory counts temperature
+sensors according to `ARMSTAT_TEMP_POLICY`: default `sensors` counts
+`thermal_zoneN/temp` then `hwmon tempM_input` up to 16, legacy
+`thermal-zone-index` counts only zones with a matching `nodeN`, and
+`none`/`disabled` counts none. These descriptors are covered by the 64-slot
+reserve rather than added to the automatic ceiling formula.
 Source discovery refreshes during the soak and before rejecting an exceeded
 automatic budget to allow hotplug and recovery; an explicit
 `ARMSTAT_MAX_OPEN_FDS` always takes precedence. The ceiling is not

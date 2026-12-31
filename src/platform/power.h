@@ -3,6 +3,7 @@
 #define ARMSTAT_POWER_H
 
 #define POWER_SYSFS_PATH_LEN 512
+#define POWER_MAX_CANDIDATES 16
 
 /* ============================================================================
  * POWER FACADE
@@ -20,26 +21,32 @@ void close_power(void);
 int read_total_power_mw(long long *power_mw);
 
 /* Checked bulk read; valid_mask bit N marks temps[N] as current. */
-int read_all_numa_temps_checked(int *temps, unsigned int *valid_mask,
-				int max_numas);
+int read_all_temps_checked(int *temps, unsigned int *valid_mask,
+			   int max_slots);
 
 /* Capability / inventory queries */
 
-/* Indexed NUMA span represented by temperature data (highest node + 1). */
-int get_temp_numa_count(void);
-
-/* Discovered sensor count and node-index mask. */
-int get_temp_numa_sensor_count(void);
-unsigned int get_temp_numa_mask(void);
+/*
+ * Temperature sensors are exposed in slots. Default sensor discovery fills
+ * dense slots in display order; legacy thermal-zone-index mode keeps sparse
+ * NUMA slots for CPU-row Temp compatibility. Slot count is the highest used
+ * slot plus one; sensor count is the number of present sensors.
+ */
+int get_temp_slot_count(void);
+int get_temp_sensor_count(void);
+unsigned int get_temp_slot_mask(void);
+int get_temp_cpu_mapping_active(void);
+const char *get_temp_policy_name(void);
+const char *get_temp_sensor_label(int slot);
+const char *get_temp_sensor_path(int slot);
+const char *get_temp_sensor_source(int slot);
+int get_temp_sensor_numa_node(int slot);
 const char *get_package_power_source_path(void);
 int get_package_power_candidate_count(void);
+const char *get_package_power_candidate_path(int index);
 
 /* Whether per-core power telemetry is available on this platform. */
 int get_per_core_power_support(void);
-
-/* Human-readable name of the active summary temperature policy
- * (e.g. "thermal-zone-index" or "none"). */
-const char *get_summary_temp_policy_name(void);
 
 /* ============================================================================
  * POWER INTERVAL MODULE (power_interval.c)
@@ -74,6 +81,7 @@ double get_interval_mem_bw(void);
 int get_mem_bw_support(void);
 const char *get_mem_bw_source_path(void);
 int get_mem_bw_candidate_count(void);
+const char *get_mem_bw_candidate_path(int index);
 
 /* Checked raw counter read. Returns 0 on success, -1 if unavailable. */
 int read_mem_bw_raw_checked(unsigned long long *counter);

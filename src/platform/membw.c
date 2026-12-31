@@ -27,6 +27,7 @@
 /* Memory bandwidth state */
 static int mem_bw_support;
 static int mem_bw_candidate_count;
+static char mem_bw_candidate_paths[POWER_MAX_CANDIDATES][POWER_SYSFS_PATH_LEN];
 static int mem_bw_read_fd = -1;
 static char mem_bw_read_path[POWER_SYSFS_PATH_LEN];
 static unsigned long long prev_mem_read;
@@ -48,6 +49,7 @@ static int scan_mem_bw_counters(void)
 
 	mem_bw_read_path[0] = '\0';
 	mem_bw_candidate_count = 0;
+	memset(mem_bw_candidate_paths, 0, sizeof(mem_bw_candidate_paths));
 
 	/* Look in /sys/class/memory/ */
 	dir = opendir("/sys/class/memory");
@@ -62,6 +64,11 @@ static int scan_mem_bw_counters(void)
 					 "/sys/class/memory/%s/mem_bytes_read",
 					 entry->d_name);
 				if (sysfs_path_exists(path)) {
+					if (mem_bw_candidate_count < POWER_MAX_CANDIDATES)
+						snprintf(mem_bw_candidate_paths[
+							 mem_bw_candidate_count],
+							 POWER_SYSFS_PATH_LEN,
+							 "%s", path);
 					mem_bw_candidate_count++;
 					if (mem_bw_candidate_count == 1)
 						snprintf(matched_path,
@@ -231,6 +238,14 @@ const char *get_mem_bw_source_path(void)
 int get_mem_bw_candidate_count(void)
 {
 	return mem_bw_candidate_count;
+}
+
+const char *get_mem_bw_candidate_path(int index)
+{
+	if (index < 0 || index >= mem_bw_candidate_count ||
+	    index >= POWER_MAX_CANDIDATES)
+		return NULL;
+	return mem_bw_candidate_paths[index];
 }
 
 void reset_mem_bw(void)

@@ -257,6 +257,97 @@ def main() -> int:
         filtered_svg = filtered_output.read_text(encoding="utf-8")
         assert "cpu64:freq" in filtered_svg and "cpu0:freq" not in filtered_svg
 
+        # Multi-capture comparison overlays, labels and wall-clock windows.
+        base_timestamp = 1_774_665_600
+        later_summary = output_dir / "summary-other.json"
+        later_summary.write_text(json.dumps([
+            {
+                "schema_version": 9,
+                "interval": interval,
+                "duration_us": 1_000_000,
+                "timestamp": base_timestamp + 10 + interval,
+                "timestamp_ns": (base_timestamp + 10 + interval) * 1_000_000_000,
+                "summary": {
+                    "power": 121_000 + interval * 100,
+                    "temp0": 46.0 + interval,
+                },
+            }
+            for interval in range(1, 4)
+        ]), encoding="utf-8")
+        later_cpu = output_dir / "cpus-other.json"
+        later_cpu.write_text(json.dumps([
+            {
+                "schema_version": 9,
+                "interval": interval,
+                "duration_us": 1_000_000,
+                "timestamp": base_timestamp + 10 + interval,
+                "timestamp_ns": (base_timestamp + 10 + interval) * 1_000_000_000,
+                "cpus": [
+                    {"cpu": 64, "package": 1, "core": 0,
+                     "freq": 2_150 + interval * 10},
+                    {"cpu": 2, "package": 0, "core": 2,
+                     "freq": 2_050 + interval * 10},
+                ],
+            }
+            for interval in range(1, 4)
+        ]), encoding="utf-8")
+
+        comparison_summary = output_dir / "plots" / "compare-summary.svg"
+        run_plot([
+            "scripts/plot_sum.py",
+            str(summary_path), str(later_summary),
+            "--preset", "power-temp",
+            "--label", "before", "--label", "after",
+            "--start-time", str(base_timestamp + 2),
+            "--end-time", str(base_timestamp + 13),
+            "-o", str(comparison_summary),
+        ])
+        comparison_svg = comparison_summary.read_text(encoding="utf-8")
+        for label in ("before:power", "after:power",
+                      "before:temp0", "after:temp0"):
+            assert label in comparison_svg, label
+
+        comparison_cpu = output_dir / "plots" / "compare-cpu.svg"
+        cpu_result = run_plot([
+            "scripts/plot_cpu.py",
+            str(cpu_path), str(later_cpu),
+            "--y", "freq", "--cpu-filter", "64",
+            "--label", "before", "--label", "after",
+            "--start-time", str(base_timestamp + 2),
+            "--end-time", str(base_timestamp + 13),
+            "-o", str(comparison_cpu),
+        ])
+        comparison_cpu_svg = comparison_cpu.read_text(encoding="utf-8")
+        for label in ("before:cpu64:freq", "after:cpu64:freq"):
+            assert label in comparison_cpu_svg, label
+        assert "cpu0:" not in comparison_cpu_svg
+        assert "cpu2:" not in comparison_cpu_svg
+        assert "skipping" not in cpu_result.stderr
+
+        auto_summary = run_plot([
+            "scripts/plot_sum.py",
+            str(summary_path), str(later_summary),
+            "--preset", "power",
+            "--label", "baseline", "--label", "candidate",
+        ])
+        auto_summary_path = output_dir / (
+            "compare__baseline__vs__candidate__preset_power.png"
+        )
+        assert auto_summary_path.exists()
+        assert str(auto_summary_path) in auto_summary.stdout
+
+        auto_cpu = run_plot([
+            "scripts/plot_cpu.py",
+            str(cpu_path), str(later_cpu),
+            "--preset", "freq", "--cpu-filter", "64",
+            "--label", "baseline", "--label", "candidate",
+        ])
+        auto_cpu_path = output_dir / (
+            "compare__baseline__vs__candidate__cpu64__preset_freq.png"
+        )
+        assert auto_cpu_path.exists()
+        assert str(auto_cpu_path) in auto_cpu.stdout
+
     print("plot render tests: PASS")
     return 0
 

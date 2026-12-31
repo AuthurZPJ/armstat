@@ -36,19 +36,71 @@
 #include "command.h"
 #include "formatter_raw.h"
 #include "sample_cache.h"
-
-#define PROBE_SCHEMA_VERSION 1
+#include "probe.h"
 
 /* ============================================================================
  * MODULE INITIALIZATION
  * ============================================================================ */
 
 static volatile sig_atomic_t done = 0;
+static volatile sig_atomic_t received_signal = 0;
 
 static void signal_handler(int sig)
 {
-	(void)sig;
+	received_signal = sig;
 	done = 1;
+}
+
+static const char *signal_name(int signum)
+{
+	switch (signum) {
+	case SIGINT:
+		return "SIGINT";
+	case SIGTERM:
+		return "SIGTERM";
+	case SIGHUP:
+		return "SIGHUP";
+	case SIGQUIT:
+		return "SIGQUIT";
+	default:
+		return "signal";
+	}
+}
+
+static int install_signal_handler(int signum, int respect_ignore)
+{
+	struct sigaction old_action;
+	struct sigaction action;
+
+	if (respect_ignore && sigaction(signum, NULL, &old_action) == 0 &&
+	    old_action.sa_handler == SIG_IGN)
+		return 0;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = signal_handler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	if (sigaction(signum, &action, NULL) < 0) {
+		fprintf(stderr, "Error: failed to install signal handlers: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static int install_interval_signal_handlers(void)
+{
+	/*
+	 * INT/TERM/QUIT always stop a capture, even when a non-interactive shell
+	 * inherited them as SIG_IGN for background jobs. HUP keeps an inherited
+	 * SIG_IGN so nohup-style callers are not terminated by terminal hangup.
+	 */
+	if (install_signal_handler(SIGINT, 0) < 0 ||
+	    install_signal_handler(SIGTERM, 0) < 0 ||
+	    install_signal_handler(SIGHUP, 1) < 0 ||
+	    install_signal_handler(SIGQUIT, 0) < 0)
+		return -1;
+	return 0;
 }
 
 static int ignore_sigpipe(void)
@@ -73,6 +125,8 @@ static int open_output_stream(const char *output_file)
 
 	if (!output_file)
 		return 0;
+	if (strcmp(output_file, "-") == 0)
+		return 0;
 
 	if (!freopen(output_file, "w", stdout)) {
 		saved_errno = errno;
@@ -92,11 +146,6 @@ static int finalize_stdout_output(void)
 		return -1;
 	}
 	return 0;
-}
-
-static const char *probe_yes_no(int value)
-{
-	return value ? "yes" : "no";
 }
 
 /*
@@ -131,117 +180,51 @@ static int boost_sampling_priority(int target_nice)
 	return original_priority;
 }
 
-static const char *probe_idle_backend_name(void)
+static void report_collector_init_failure(const char *context, int error)
 {
-	if (is_cpuidle_enabled() && get_global_idle_state_count() > 0)
-		return "busy:procstat/schedstat + cpuidle(LPI)";
-
-	return "busy:procstat/schedstat";
-}
-
-static void print_probe_idle_state_names(void)
-{
-	int state_count = get_global_idle_state_count();
-
-	if (state_count > MAX_VISIBLE_IDLE_STATES)
-		state_count = MAX_VISIBLE_IDLE_STATES;
-	for (int state = 0; state < state_count; state++) {
-		const char *name = get_idle_state_name(state);
-
-		if (name && *name)
-			printf("  idle_state_%d_name: %s\n", state, name);
-		else
-			printf("  idle_state_%d_name: LPI-%d\n", state, state);
-	}
+	fprintf(stderr, "Error: Failed to init collector%s%s\n",
+		context ? " for " : "", context ? context : "");
+	if (error)
+		fprintf(stderr, "  Last system error: %s\n", strerror(error));
+	fprintf(stderr, "  armstat requires ARM64 Linux with sysfs/procfs access.\n");
+	if (context)
+		fprintf(stderr, "  Next: check /sys and /proc mounts/permissions and fix any configuration error above; run 'armstat --list' for field metadata.\n");
+	else
+		fprintf(stderr, "  Next: check /sys and /proc mounts/permissions, fix any configuration error above, or run 'armstat --probe'.\n");
 }
 
 static int run_probe(struct armstat_options *opts)
 {
-	int pmu_available = 0;
+	struct probe_report report;
 	int status = -1;
-	long long package_power_mw;
-	const char *idle_backend_name;
+	const char *requested_events;
 
 	/* Probe discovers capabilities independently of display selections. */
 	reset_columns();
 	enable_cpuidle(1);
+	errno = 0;
 	if (init_collector() < 0) {
-		fprintf(stderr, "Error: Failed to init collector for probe\n");
-		fprintf(stderr, "  armstat requires ARM64 Linux with sysfs/procfs access.\n");
+		int saved_errno = errno;
+
+		report_collector_init_failure("probe", saved_errno);
 		return -1;
 	}
 
 	if (init_topology() < 0)
 		fprintf(stderr, "Warning: Failed to init topology for probe\n");
 
-	idle_backend_name = probe_idle_backend_name();
-
-	if (!opts->no_perf && probe_pmu_event("cycles") == 0) {
-		pmu_available = 1;
-	}
+	requested_events = opts->pmu_events && !opts->pmu_auto ?
+		opts->pmu_events : NULL;
+	probe_report_collect(&report, opts->no_perf, requested_events);
 
 	/* Do not truncate an existing output until platform probing can run. */
 	if (open_output_stream(opts->output_file) < 0)
 		goto out;
 
-	printf("armstat probe\n");
-	printf("  probe_schema_version: %d\n", PROBE_SCHEMA_VERSION);
-	printf("  online_cpus: %d\n", cpu_catalog_online_count());
-	printf("  tracked_cpus: %d\n", cpu_catalog_tracked_count());
-	printf("  sockets: %d\n", get_socket_count());
-	printf("  cores_per_socket: %d\n", get_cores_per_socket());
-	printf("  cpus_per_core: %d\n", get_cpus_per_core());
-	printf("  numa_nodes: %d\n", get_numa_node_count());
-	printf("  idle_backend: %s\n", idle_backend_name);
-	printf("  busy_source_requested: %s\n", get_busy_source_mode_name());
-	printf("  busy_source_effective: %s\n", get_busy_source_effective_name());
-	printf("  nohz_full_cpus: %d\n", get_nohz_full_cpu_count());
-	printf("  idle_states: %d\n", get_global_idle_state_count());
-	print_probe_idle_state_names();
-	printf("  uncore_freq_supported: %s\n",
-	       probe_yes_no(has_uncore_freq_support()));
-	if (has_uncore_freq_support()) {
-		unsigned long long uncore_freq_hz = 0;
-		const char *uncore_device = get_uncore_freq_device_name();
-
-		if (read_uncore_freq(&uncore_freq_hz) == 0) {
-			printf("  uncore_freq_device: %s\n",
-			       uncore_device ? uncore_device : "unknown");
-			printf("  uncore_freq_mhz: %.2f\n",
-			       uncore_freq_hz / 1000000.0);
-		}
-	}
-	if (read_total_power_mw(&package_power_mw) == 0)
-		printf("  package_power_mw: %lld\n", package_power_mw);
+	if (opts->format == FORMAT_JSON)
+		probe_report_print_json(&report);
 	else
-		printf("  package_power_mw: unavailable\n");
-	if (get_package_power_source_path())
-		printf("  package_power_source: %s\n",
-		       get_package_power_source_path());
-	printf("  package_power_candidates: %d\n",
-	       get_package_power_candidate_count());
-	if (get_package_power_candidate_count() > 1)
-		printf("  package_power_note: ambiguous; expected exactly one "
-		       "power_meter/power1_average source\n");
-	printf("  numa_temp_sensors: %d\n", get_temp_numa_sensor_count());
-	printf("  numa_temp_mask: 0x%08x\n", get_temp_numa_mask());
-	printf("  summary_temp_policy: %s\n", get_summary_temp_policy_name());
-	printf("  per_core_power: %s\n",
-	       probe_yes_no(get_per_core_power_support()));
-	printf("  mem_bw_supported: %s\n",
-	       probe_yes_no(get_mem_bw_support()));
-	if (get_mem_bw_source_path())
-		printf("  mem_bw_source: %s\n", get_mem_bw_source_path());
-	printf("  mem_bw_candidates: %d\n", get_mem_bw_candidate_count());
-	if (get_mem_bw_candidate_count() > 1)
-		printf("  mem_bw_note: ambiguous; expected exactly one "
-		       "mem_bytes_read source\n");
-	printf("  pmu_cycles: %s\n", probe_yes_no(pmu_available));
-	if (opts->no_perf)
-		printf("  pmu_note: disabled by --no-perf; perf was not probed\n");
-	else if (!pmu_available)
-		printf("  pmu_note: unavailable; check perf permissions, kernel PMU "
-		       "support, and perf_event_open(2)\n");
+		probe_report_print_text(&report);
 	if (finalize_stdout_output() < 0)
 		goto out;
 	status = 0;
@@ -260,6 +243,13 @@ out:
 static int init_modules(struct armstat_options *opts, struct sys_snapshot *snapshot)
 {
 	int original_priority;
+
+	/*
+	 * Install handlers before collector setup so a stop request arriving
+	 * while the baseline is being prepared still finalizes output cleanly.
+	 */
+	if (install_interval_signal_handlers() < 0)
+		return -1;
 
 	set_diagnostic_counter_collection(opts->dump_raw);
 
@@ -283,9 +273,11 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 
 	/* Initialize subsystems */
 	if (opts->debug) fprintf(stderr, "Initializing collector...\n");
+	errno = 0;
 	if (init_collector() < 0) {
-		fprintf(stderr, "Error: Failed to init collector\n");
-		fprintf(stderr, "  armstat requires ARM64 Linux with sysfs/procfs access.\n");
+		int saved_errno = errno;
+
+		report_collector_init_failure(NULL, saved_errno);
 		return -1;
 	}
 
@@ -326,22 +318,9 @@ static int init_modules(struct armstat_options *opts, struct sys_snapshot *snaps
 	if (!opts->dump_raw && !section_has_output()) {
 		fprintf(stderr,
 			"Error: selected columns cannot produce data in this mode/platform\n"
-			"  Use --list for field scopes and --probe for platform capabilities.\n");
+			"  Next: run 'armstat --list' for field scopes and 'armstat --probe' for platform capabilities.\n"
+			"  If you used -S with CPU-only fields, drop -S or add summary fields; check -s/-H selections.\n");
 		return -1;
-	}
-
-	/* Setup signal handlers with sigaction for consistent SA_RESTART */
-	{
-		struct sigaction sa;
-		sa.sa_handler = signal_handler;
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = SA_RESTART;
-		if (sigaction(SIGINT, &sa, NULL) < 0 ||
-		    sigaction(SIGTERM, &sa, NULL) < 0) {
-			fprintf(stderr, "Error: failed to install signal handlers: %s\n",
-				strerror(errno));
-			return -1;
-		}
 	}
 
 	/*
@@ -496,6 +475,7 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 	struct interval_record *rec;
 	unsigned long long interval_ns;
 	unsigned long long next_deadline_ns;
+	unsigned long long emitted = 0;
 	unsigned long long iteration = 1;
 	int sleep_result;
 	int status = 0;
@@ -598,6 +578,7 @@ static int run_loop(struct armstat_options *opts, struct sys_snapshot *snapshot)
 			status = -1;
 			break;
 		}
+		emitted++;
 
 		if (opts->debug)
 			monotonic_now_ns(&output_ns);
@@ -657,6 +638,12 @@ out:
 
 	if (finalize_stdout_output() < 0)
 		status = -1;
+	if (status == 0 && received_signal && opts->iterations > 0 &&
+	    emitted < (unsigned long long)opts->iterations)
+		fprintf(stderr,
+			"armstat: interrupted by %s after %llu of %d requested intervals\n",
+			signal_name(received_signal), emitted,
+			opts->iterations);
 
 	return status;
 }
@@ -666,7 +653,11 @@ static int command_baseline(void *context)
 	struct sys_snapshot *snapshot = context;
 	struct interval_stats stats;
 
-	if (done || collect_snapshot(snapshot) < 0) {
+	if (done) {
+		errno = EINTR;
+		return -1;
+	}
+	if (collect_snapshot(snapshot) < 0) {
 		fprintf(stderr, "Error: failed to collect command baseline\n");
 		return -1;
 	}
@@ -766,7 +757,12 @@ int main(int argc, char *argv[])
 
 	/* Listing static metadata does not probe the host platform. */
 	if (opts.list_counters) {
-		list_counters();
+		if (open_output_stream(opts.output_file) < 0)
+			return 1;
+		if (opts.format == FORMAT_JSON)
+			list_counters_json();
+		else
+			list_counters();
 		return finalize_stdout_output() < 0 ? 1 : 0;
 	}
 
@@ -808,7 +804,13 @@ int main(int argc, char *argv[])
 		if (finalize_stdout_output() < 0)
 			run_result = -1;
 	} else if (opts.command_argv) {
-		run_result = run_command(&opts, &snapshot, child_stdout_fd);
+		if (done) {
+			fprintf(stderr, "Error: interrupted by %s before command launch\n",
+				signal_name(received_signal));
+			run_result = -1;
+		} else {
+			run_result = run_command(&opts, &snapshot, child_stdout_fd);
+		}
 	} else {
 		run_result = run_loop(&opts, &snapshot);
 	}

@@ -77,6 +77,10 @@ static char idle_state_usage_labels[8][24] = {
 	"LPI-0_usage", "LPI-1_usage", "LPI-2_usage", "LPI-3_usage",
 	"LPI-4_usage", "LPI-5_usage", "LPI-6_usage", "LPI-7_usage"
 };
+/* Summary temperature text labels follow discovered sensor labels. */
+static char summary_temp_labels[4][32] = {
+	"Temp0", "Temp1", "Temp2", "Temp3"
+};
 
 static void set_default_idle_state_labels(void)
 {
@@ -142,7 +146,7 @@ void set_idle_state_override(int state_idx, int enable, int whitelist)
 	 .getter.get_double = get_summary_idle_state##idx}
 
 #define TEMP_VDIE_FIELD(idx)							\
-	{"temp_vdie" #idx, "Temp" #idx, "temp" #idx, "degC",		\
+	{"temp_vdie" #idx, summary_temp_labels[idx], "temp" #idx, "degC",	\
 	 FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, 2, FIELD_GROUP_TEMP,		\
 	 FIELD_SERIES_SUMMARY_TEMP, idx,					\
 	 &show_temp,							\
@@ -323,6 +327,8 @@ _Static_assert(NUM_FIELDS <= 64,
  */
 static uint64_t field_show_mask;
 static uint64_t field_hide_mask;
+static int cpu_row_hide_override;
+static int package_row_hide_override;
 
 #undef SUMMARY_IDLE_FIELD
 #undef TEMP_VDIE_FIELD
@@ -365,17 +371,17 @@ static int field_is_effectively_enabled(int field_index)
 	/*
 	 * Summary temperature availability is orthogonal to selection. The group
 	 * flag (or an exact-field override) decides whether the user selected the
-	 * field; the discovered sparse sensor mask decides whether it can exist on
+	 * field; the discovered sensor-slot mask decides whether it can exist on
 	 * this platform. Keeping those decisions separate prevents a runtime
 	 * visibility refresh from erasing an explicit `-s TempN` request.
 	 */
 	if (field->series == FIELD_SERIES_SUMMARY_TEMP &&
 	    (field->series_index < 0 || field->series_index >= 4 ||
-	     !(get_temp_numa_mask() & (1U << field->series_index))))
+	     !(get_temp_slot_mask() & (1U << field->series_index))))
 		return 0;
 
 	if (field->id && strcmp(field->id, "cpu_temp_c") == 0 &&
-	    get_temp_numa_count() <= 0)
+	    !get_temp_cpu_mapping_active())
 		return 0;
 
 	if (field_hide_mask & (1ULL << field_index))
@@ -413,6 +419,40 @@ void set_field_override_by_index(int field_index, int enable, int whitelist)
 		field_hide_mask |= bit;
 		field_show_mask &= ~bit;
 	}
+}
+
+int field_is_hidden_by_override(int field_index)
+{
+	if (field_index < 0 || field_index >= NUM_FIELDS)
+		return 0;
+
+	return (field_hide_mask & (1ULL << field_index)) != 0;
+}
+
+void clear_row_hide_overrides(void)
+{
+	cpu_row_hide_override = 0;
+	package_row_hide_override = 0;
+}
+
+void set_cpu_row_hide_override(int hidden)
+{
+	cpu_row_hide_override = !!hidden;
+}
+
+int cpu_row_hide_override_active(void)
+{
+	return cpu_row_hide_override;
+}
+
+void set_package_row_hide_override(int hidden)
+{
+	package_row_hide_override = !!hidden;
+}
+
+int package_row_hide_override_active(void)
+{
+	return package_row_hide_override;
 }
 
 void set_ipc_field_availability(int available)
@@ -612,8 +652,53 @@ void enable_core(int e)   { show_core   = e; }
 void enable_ipc(int e)    { show_ipc    = e; }
 void enable_energy(int e) { show_energy = e; }
 
+static int summary_temp_label_in_use(int index, const char *label)
+{
+	for (int i = 0; i < index; i++) {
+		if (strcmp(summary_temp_labels[i], label) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static void update_summary_temp_label(int index)
+{
+	char candidate[32];
+	char unique[32];
+	const char *label = get_temp_sensor_label(index);
+	size_t out = 0;
+	int suffix = 1;
+
+	if (!label || !*label) {
+		snprintf(candidate, sizeof(candidate), "Temp%d", index);
+	} else {
+		for (const unsigned char *p = (const unsigned char *)label;
+		     *p && out + 1 < sizeof(candidate); p++) {
+			unsigned char c = *p;
+
+			if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t')
+				c = '_';
+			candidate[out++] = (char)c;
+		}
+		candidate[out] = '\0';
+		if (!out)
+			snprintf(candidate, sizeof(candidate), "Temp%d", index);
+	}
+
+	snprintf(unique, sizeof(unique), "%s", candidate);
+	while (summary_temp_label_in_use(index, unique)) {
+		suffix++;
+		snprintf(unique, sizeof(unique), "%.*s#%d",
+			 (int)sizeof(unique) - 4, candidate, suffix);
+	}
+	snprintf(summary_temp_labels[index],
+		 sizeof(summary_temp_labels[index]), "%s", unique);
+}
+
 void update_temp_field_visibility(void)
 {
+	for (int i = 0; i < ARRAY_SIZE(summary_temp_labels); i++)
+		update_summary_temp_label(i);
 	/* Availability is evaluated lazily by field_is_effectively_enabled(). */
 }
 
@@ -647,6 +732,7 @@ void reset_columns(void)
 	set_section_package_output(0);
 	update_temp_field_visibility();
 	clear_field_overrides();
+	clear_row_hide_overrides();
 	reset_idle_state_overrides_internal();
 	set_idle_state_columns_visible(2); /* default: first 2 states */
 }
@@ -657,6 +743,7 @@ void clear_columns(void)
 	set_section_package_output(0);
 	update_temp_field_visibility();
 	clear_field_overrides();
+	clear_row_hide_overrides();
 	reset_idle_state_overrides_internal();
 	clear_idle_state_columns();
 }

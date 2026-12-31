@@ -769,6 +769,8 @@ int init_cpu_inventory(void)
 	inventory_build();
 	if (cpu_filter_enabled && cpu_inv.tracked_count <= 0) {
 		fprintf(stderr, "Error: --cpu filter does not match any online CPU\n");
+		fprintf(stderr,
+			"  Next: check online CPUs in /sys/devices/system/cpu/online or adjust --cpu.\n");
 		return -1;
 	}
 	inventory_initialized = 1;

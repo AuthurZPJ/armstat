@@ -16,6 +16,17 @@ struct cpu_freq_info {
 	char governor[32];
 };
 
+struct cpufreq_probe_info {
+	int cpu_id;			/* first tracked CPU, or -1 */
+	int cpu_available;
+	char driver[32];
+	int cpuinfo_cur_freq_available;
+	int scaling_cur_freq_available;
+};
+
+/* Report cpufreq driver and current-frequency source availability for probe. */
+int get_cpufreq_probe_info(struct cpufreq_probe_info *info);
+
 /* Read current CPU frequency in kHz (tracked_idx) */
 int read_cpu_freq(int tracked_idx, unsigned int *freq);
 
@@ -53,6 +64,8 @@ int has_uncore_freq_support(void);
 
 /* Return the discovered devfreq device name, or NULL if unavailable */
 const char *get_uncore_freq_device_name(void);
+int get_uncore_freq_candidate_count(void);
+const char *get_uncore_freq_candidate_device(int index);
 
 /* Initialize cpufreq subsystem */
 int init_cpufreq(void);

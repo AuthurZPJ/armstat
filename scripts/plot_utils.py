@@ -12,9 +12,10 @@ import os
 import re
 import stat
 import tempfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 
 SUPPORTED_SCHEMA_VERSION = 9
@@ -196,6 +197,136 @@ def parse_sample_range(expr: Optional[str], total: int) -> Optional[Tuple[int, i
 
     end = min(end, total)
     return start, end
+
+
+class XSeries(Protocol):
+    """Series shape shared by summary and per-CPU loader containers."""
+
+    x_values: List[object]
+    x_label: str
+
+
+def sanitize_filename_component(value: str, fallback: str = "input") -> str:
+    """Keep generated plot names readable and safe on all supported hosts."""
+    cleaned = re.sub(r"[^A-Za-z0-9._+\-]+", "_", value.strip())
+    cleaned = re.sub(r"_+", "_", cleaned).strip("._")
+    return cleaned or fallback
+
+
+def comparison_label_component(labels: Sequence[str]) -> str:
+    """Join input labels for a comparison filename without collisions."""
+    components: List[str] = []
+    used: Set[str] = set()
+    for index, label in enumerate(labels, start=1):
+        base = sanitize_filename_component(label, f"input{index}")
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        components.append(candidate)
+    return "__vs__".join(components)
+
+
+def disambiguate_labels(labels: Sequence[str]) -> List[str]:
+    """Number duplicate labels while leaving already-unique labels alone."""
+    counts = Counter(labels)
+    used: Set[str] = {
+        label for label, count in counts.items() if count == 1
+    }
+    result: List[str] = []
+    for label in labels:
+        if counts[label] == 1:
+            result.append(label)
+            continue
+        suffix = 1
+        candidate = f"{label} ({suffix})"
+        while candidate in used:
+            suffix += 1
+            candidate = f"{label} ({suffix})"
+        used.add(candidate)
+        result.append(candidate)
+    return result
+
+
+def resolve_input_labels(input_paths: Sequence[Path],
+                         requested: Optional[Sequence[str]]) -> List[str]:
+    """Resolve one display label per input, defaulting to the file stem."""
+    if not input_paths:
+        raise ValueError("At least one input path is required.")
+    if requested is not None:
+        if len(requested) != len(input_paths):
+            raise SystemExit(
+                f"Got {len(requested)} --label value(s) for "
+                f"{len(input_paths)} input(s). Provide exactly one --label per "
+                "input, or omit --label to use input file names."
+            )
+        raw_labels: List[str] = []
+        for value in requested:
+            if not isinstance(value, str) or not value.strip():
+                raise SystemExit("--label must not be empty.")
+            raw_labels.append(value.strip())
+    else:
+        raw_labels = [
+            path.stem or path.name or "input" for path in input_paths
+        ]
+    return disambiguate_labels(raw_labels)
+
+
+def x_axis_kind(series: XSeries) -> str:
+    if series.x_values and all(
+        isinstance(value, datetime) for value in series.x_values
+    ):
+        return "time"
+    return "sample"
+
+
+def _comparison_source_names(sources: Optional[Sequence[Path]],
+                             count: int) -> List[str]:
+    if sources is None:
+        return [f"input {index}" for index in range(1, count + 1)]
+    if len(sources) != count:
+        raise ValueError("sources must match series_list.")
+    return [str(source) for source in sources]
+
+
+def require_comparable_x_axes(series_list: Sequence[XSeries],
+                              sources: Optional[Sequence[Path]] = None) -> str:
+    """Reject overlays that mix real timestamps with sample indices."""
+    if not series_list:
+        raise ValueError("At least one series is required.")
+    names = _comparison_source_names(sources, len(series_list))
+    kinds = [x_axis_kind(series) for series in series_list]
+    if len(set(kinds)) > 1:
+        details = ", ".join(
+            f"{name} ({kind})" for name, kind in zip(names, kinds)
+        )
+        raise SystemExit(
+            "Cannot overlay inputs with different x-axis types: "
+            f"{details}. Use inputs that all carry timestamps, or inputs that "
+            "all fall back to sample indices."
+        )
+    return kinds[0]
+
+
+def align_comparison_x_axes(
+    series_list: Sequence[XSeries],
+    sources: Optional[Sequence[Path]] = None,
+) -> Tuple[List[List[object]], str]:
+    """Return plot-ready x values sharing the first input's timezone."""
+    kind = require_comparable_x_axes(series_list, sources)
+    if kind == "time":
+        target_timezone = series_list[0].x_values[0].tzinfo
+        aligned = [
+            [
+                value.astimezone(target_timezone)
+                for value in series.x_values
+            ]
+            for series in series_list
+        ]
+        return aligned, series_list[0].x_label
+    return [list(series.x_values) for series in series_list], series_list[0].x_label
 
 
 def smooth_series(values: Sequence[float], window: int) -> List[float]:

@@ -114,9 +114,9 @@ struct interval_record {
 
 	/* Owned summary-scope values not part of summary_data */
 	double summary_idle_state_pct[MAX_VISIBLE_IDLE_STATES];
-	int numa_temps[16];           /* milli-C per NUMA/vdie */
-	int numa_temp_count;
-	unsigned int numa_temp_valid_mask;
+	int temps[16];                /* milli-C per temperature sensor slot */
+	int temp_count;
+	unsigned int temp_valid_mask;
 
 	/* Owned per-package aggregation rows */
 	int package_count;

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,6 +40,7 @@ def load_module(name: str, path: Path):
 plot_sum = load_module("plot_sum", SCRIPTS / "plot_sum.py")
 plot_cpu = load_module("plot_cpu", SCRIPTS / "plot_cpu.py")
 armstat_loader = sys.modules["armstat_loader"]
+plot_utils = sys.modules["plot_utils"]
 
 
 class PlotLoaderTests(unittest.TestCase):
@@ -1247,6 +1249,942 @@ class PlotLoaderTests(unittest.TestCase):
         self.assertEqual(skipped, [0])
         self.assertEqual(groups, {(0, 1): [1]})
         self.assertEqual(skipped_groups, [(0, 0)])
+
+
+class PlotComparisonAndTimeWindowTests(unittest.TestCase):
+    BASE = 1774665600
+
+    def summary_samples(self):
+        return [
+            {
+                "schema_version": 9,
+                "interval": index,
+                "timestamp": self.BASE + index,
+                "timestamp_ns": (self.BASE + index) * 1_000_000_000,
+                "timestamp_iso": f"2026-03-28T10:40:0{index}+08:00",
+                "summary": {
+                    "freq": 2000.0 + index,
+                    "power": 100000.0 + index,
+                    "temp0": None if index == 3 else 40.0 + index,
+                },
+            }
+            for index in range(1, 5)
+        ]
+
+    def cpu_samples(self, cpu_sets):
+        samples = []
+        for index, cpu_ids in enumerate(cpu_sets, start=1):
+            samples.append({
+                "schema_version": 9,
+                "interval": index,
+                "timestamp": self.BASE + index,
+                "timestamp_ns": (self.BASE + index) * 1_000_000_000,
+                "timestamp_iso": f"2026-03-28T10:40:0{index}+08:00",
+                "cpus": [
+                    {
+                        "cpu": cpu,
+                        "package": cpu // 2,
+                        "core": cpu,
+                        "freq": 2000.0 + index + cpu,
+                        "temp": 40.0 + index,
+                        "busy_percent": 10.0 + index,
+                    }
+                    for cpu in cpu_ids
+                ],
+            })
+        return samples
+
+    def write_summary_csv(self, path, samples):
+        lines = [
+            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,"
+            "Scope,freq,power,temp0\n"
+        ]
+        for sample in samples:
+            summary = sample["summary"]
+            temp = "" if summary["temp0"] is None else f"{summary['temp0']:.1f}"
+            lines.append(
+                f"9,{sample['interval']},{sample['timestamp']},"
+                f"{sample['timestamp_ns']},{sample['timestamp_iso']},SUM,"
+                f"{summary['freq']:.1f},{summary['power']:.1f},{temp}\n"
+            )
+        path.write_text("".join(lines), encoding="utf-8")
+
+    def write_cpu_csv(self, path, samples):
+        lines = [
+            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,"
+            "CPU,package,core,freq,temp,busy_percent\n"
+        ]
+        for sample in samples:
+            for row in sample["cpus"]:
+                lines.append(
+                    f"9,{sample['interval']},{sample['timestamp']},"
+                    f"{sample['timestamp_ns']},{sample['timestamp_iso']},"
+                    f"{row['cpu']},{row['package']},{row['core']},"
+                    f"{row['freq']:.1f},{row['temp']:.1f},"
+                    f"{row['busy_percent']:.1f}\n"
+                )
+        path.write_text("".join(lines), encoding="utf-8")
+
+    def test_time_bounds_parse_iso_unix_and_local_values(self):
+        expected = self.BASE * 1_000_000_000
+        self.assertEqual(
+            armstat_loader.parse_time_bound("2026-03-28T10:40:00+08:00"),
+            expected,
+        )
+        self.assertEqual(
+            armstat_loader.parse_time_bound("2026-03-28T02:40:00Z"),
+            expected,
+        )
+        self.assertEqual(
+            armstat_loader.parse_time_bound("2026-03-28T10:40:00+0800"),
+            expected,
+        )
+        self.assertEqual(
+            armstat_loader.parse_time_bound(
+                "2026-03-28T10:40:00.123456789+08:00"
+            ),
+            expected + 123_456_789,
+        )
+        self.assertEqual(armstat_loader.parse_time_bound(self.BASE), expected)
+        self.assertEqual(
+            armstat_loader.parse_time_bound(str(self.BASE)), expected
+        )
+        self.assertEqual(
+            armstat_loader.parse_time_bound(f"{self.BASE}.123456789"),
+            expected + 123_456_789,
+        )
+        naive = datetime(2026, 3, 28, 10, 40, 0).astimezone().timestamp()
+        self.assertEqual(
+            armstat_loader.parse_time_bound("2026-03-28T10:40:00"),
+            int(naive) * 1_000_000_000,
+        )
+        self.assertIsNone(armstat_loader.parse_time_window(None, None))
+        self.assertEqual(
+            armstat_loader.parse_time_window(self.BASE, None),
+            (expected, None),
+        )
+        self.assertEqual(
+            armstat_loader.parse_time_window(None, self.BASE),
+            (None, expected),
+        )
+        for invalid in ("", "not-a-time", "2026-13-01T00:00:00", "NaN"):
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                armstat_loader.parse_time_bound(invalid)
+        with self.assertRaisesRegex(SystemExit, "must not be later"):
+            armstat_loader.parse_time_window(self.BASE + 2, self.BASE + 1)
+
+    def test_summary_time_window_filters_formats_and_recomputes_fields(self):
+        samples = self.summary_samples()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            json_path = root / "summary.json"
+            json_path.write_text(json.dumps(samples), encoding="utf-8")
+            ndjson_path = root / "summary.ndjson"
+            ndjson_path.write_text(
+                "".join(json.dumps(sample) + "\n" for sample in samples),
+                encoding="utf-8",
+            )
+            csv_path = root / "summary.csv"
+            self.write_summary_csv(csv_path, samples)
+
+            for path in (json_path, ndjson_path, csv_path):
+                with self.subTest(path=path.name):
+                    series = plot_sum.load_summary_series(
+                        path,
+                        start_time=self.BASE + 2,
+                        end_time=self.BASE + 4,
+                    )
+                    self.assertEqual(len(series.rows), 3)
+                    self.assertEqual(
+                        [float(row["freq"]) for row in series.rows],
+                        [2002.0, 2003.0, 2004.0],
+                    )
+                    self.assertIn("temp0", series.numeric_fields)
+                    self.assertEqual(series.x_label, "time (UTC+08:00)")
+                    self.assertEqual(len(series.x_values), 3)
+                    self.assertTrue(all(
+                        isinstance(value, datetime)
+                        for value in series.x_values
+                    ))
+
+                    exact = plot_sum.load_summary_series(
+                        path,
+                        start_time=self.BASE + 3,
+                        end_time=self.BASE + 3,
+                    )
+                    self.assertEqual(len(exact.rows), 1)
+                    self.assertNotIn("temp0", exact.numeric_fields)
+
+                    ranged = plot_sum.load_summary_series(
+                        path,
+                        "2:3",
+                        start_time=self.BASE + 3,
+                        end_time=self.BASE + 4,
+                    )
+                    self.assertEqual(len(ranged.rows), 1)
+                    self.assertEqual(float(ranged.rows[0]["freq"]), 2003.0)
+
+                    with self.assertRaisesRegex(
+                        SystemExit, "no summary samples in the requested time window"
+                    ):
+                        plot_sum.load_summary_series(
+                            path,
+                            "4:4",
+                            start_time=self.BASE + 2,
+                            end_time=self.BASE + 3,
+                        )
+                    with self.assertRaisesRegex(
+                        SystemExit, "no summary samples in the requested time window"
+                    ):
+                        plot_sum.load_summary_series(
+                            path, start_time=self.BASE + 10
+                        )
+
+    def test_summary_time_window_rejects_missing_timestamps_and_iso_only(self):
+        samples = self.summary_samples()
+        iso_only = [
+            {
+                key: value for key, value in sample.items()
+                if key not in ("timestamp", "timestamp_ns")
+            }
+            for sample in samples
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            iso_path = root / "iso.json"
+            iso_path.write_text(json.dumps(iso_only), encoding="utf-8")
+            series = plot_sum.load_summary_series(
+                iso_path,
+                start_time=self.BASE + 2,
+                end_time=self.BASE + 3,
+            )
+            self.assertEqual(len(series.rows), 2)
+            self.assertEqual(series.x_label, "time (UTC+08:00)")
+
+            csv_path = root / "iso.csv"
+            csv_path.write_text(
+                "schema_version,interval,timestamp_iso,Scope,freq\n"
+                "9,1,2026-03-28T10:40:01+08:00,SUM,2001.0\n"
+                "9,2,2026-03-28T10:40:02+08:00,SUM,2002.0\n",
+                encoding="utf-8",
+            )
+            csv_series = plot_sum.load_summary_series(
+                csv_path,
+                start_time=self.BASE + 2,
+                end_time=self.BASE + 2,
+            )
+            self.assertEqual(len(csv_series.rows), 1)
+            self.assertEqual(float(csv_series.rows[0]["freq"]), 2002.0)
+            self.assertEqual(csv_series.x_label, "time (UTC+08:00)")
+
+            missing = samples[:]
+            missing[1] = {
+                key: value for key, value in missing[1].items()
+                if key not in ("timestamp", "timestamp_ns", "timestamp_iso")
+            }
+            missing_path = root / "missing.json"
+            missing_path.write_text(json.dumps(missing), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "sample 2 has no comparable timestamp"):
+                plot_sum.load_summary_series(
+                    missing_path, start_time=self.BASE + 1
+                )
+
+            no_time_csv = root / "no-time.csv"
+            no_time_csv.write_text(
+                "schema_version,interval,Scope,freq\n9,1,SUM,2001.0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(SystemExit, "sample 1 has no comparable timestamp"):
+                plot_sum.load_summary_series(no_time_csv, start_time=self.BASE)
+
+    def test_cpu_time_window_filters_formats_and_cpu_ids(self):
+        samples = self.cpu_samples([(0, 1), (0, 2), (1, 2), (0, 1)])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            json_path = root / "cpus.json"
+            json_path.write_text(json.dumps(samples), encoding="utf-8")
+            ndjson_path = root / "cpus.ndjson"
+            ndjson_path.write_text(
+                "".join(json.dumps(sample) + "\n" for sample in samples),
+                encoding="utf-8",
+            )
+            csv_path = root / "cpus.csv"
+            self.write_cpu_csv(csv_path, samples)
+
+            for path in (json_path, ndjson_path, csv_path):
+                with self.subTest(path=path.name):
+                    series = plot_cpu.load_cpu_series(
+                        path,
+                        start_time=self.BASE + 2,
+                        end_time=self.BASE + 3,
+                    )
+                    self.assertEqual(len(series.samples), 2)
+                    self.assertEqual(series.cpu_ids, [0, 1, 2])
+                    self.assertIn("freq", series.numeric_fields)
+                    self.assertIn("temp", series.numeric_fields)
+                    self.assertEqual(series.x_label, "time (UTC+08:00)")
+
+                    filtered = plot_cpu.load_cpu_series(
+                        path,
+                        cpu_filter=[1],
+                        start_time=self.BASE + 2,
+                        end_time=self.BASE + 3,
+                    )
+                    self.assertEqual(len(filtered.samples), 2)
+                    self.assertEqual(filtered.cpu_ids, [1])
+                    self.assertEqual(filtered.samples[0], {})
+                    self.assertIn(1, filtered.samples[1])
+
+                    ranged = plot_cpu.load_cpu_series(
+                        path,
+                        "1:2",
+                        start_time=self.BASE + 2,
+                        end_time=self.BASE + 2,
+                    )
+                    self.assertEqual(len(ranged.samples), 1)
+                    self.assertEqual(ranged.cpu_ids, [0, 2])
+
+                    with self.assertRaisesRegex(
+                        SystemExit, "no per-CPU samples in the requested time window"
+                    ):
+                        plot_cpu.load_cpu_series(
+                            path, start_time=self.BASE + 10
+                        )
+
+    def test_cpu_time_window_rejects_missing_timestamps(self):
+        samples = self.cpu_samples([(0, 1), (0, 1)])
+        samples[1] = {
+            key: value for key, value in samples[1].items()
+            if key not in ("timestamp", "timestamp_ns", "timestamp_iso")
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            json_path = root / "missing.json"
+            json_path.write_text(json.dumps(samples), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "sample 2 has no comparable timestamp"):
+                plot_cpu.load_cpu_series(json_path, start_time=self.BASE + 1)
+
+            csv_path = root / "missing.csv"
+            csv_path.write_text(
+                "schema_version,interval,CPU,freq\n9,1,0,2100.0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(SystemExit, "sample 1 has no comparable timestamp"):
+                plot_cpu.load_cpu_series(csv_path, start_time=self.BASE)
+
+    def test_input_labels_default_explicit_and_disambiguated(self):
+        paths = [
+            Path("/tmp/a/run.json"),
+            Path("/tmp/b/run.json"),
+            Path("/tmp/c/other.ndjson"),
+        ]
+        self.assertEqual(
+            plot_utils.resolve_input_labels(paths, None),
+            ["run (1)", "run (2)", "other"],
+        )
+        self.assertEqual(
+            plot_utils.resolve_input_labels(paths[:2], [" baseline ", "candidate"]),
+            ["baseline", "candidate"],
+        )
+        collision = plot_utils.resolve_input_labels(
+            paths, ["a", "a", "a (1)"]
+        )
+        self.assertEqual(len(collision), len(set(collision)))
+        self.assertEqual(collision, ["a (2)", "a (3)", "a (1)"])
+        with self.assertRaisesRegex(SystemExit, "exactly one --label per input"):
+            plot_utils.resolve_input_labels(paths[:2], ["only"])
+        with self.assertRaisesRegex(SystemExit, "must not be empty"):
+            plot_utils.resolve_input_labels(paths[:1], ["  "])
+        self.assertEqual(
+            plot_utils.comparison_label_component(["run (1)", "run/2", "run 1"]),
+            "run_1__vs__run_2__vs__run_1_2",
+        )
+
+    def test_comparable_fields_and_presets(self):
+        def summary(fields):
+            return plot_sum.SeriesData(
+                x_values=[1], x_label="sample",
+                rows=[{field: 1.0 for field in fields}],
+                numeric_fields=list(fields),
+            )
+
+        def cpus(fields):
+            return plot_cpu.CpuSeriesData(
+                x_values=[1], x_label="sample",
+                samples=[{0: {field: 1.0 for field in fields}}],
+                cpu_ids=[0], numeric_fields=list(fields),
+            )
+
+        sources = [Path("a.json"), Path("b.json")]
+        same = [summary(["freq", "power"]), summary(["freq", "power"])]
+        self.assertEqual(
+            armstat_loader.resolve_common_field("Freq", same, sources), "freq"
+        )
+        with self.assertRaisesRegex(SystemExit, "Unknown field 'power'.*b.json"):
+            armstat_loader.resolve_common_field(
+                "power", [summary(["power"]), summary(["freq"])], sources
+            )
+        with self.assertRaisesRegex(SystemExit, "resolves differently"):
+            armstat_loader.resolve_common_field(
+                "freq",
+                [summary(["freq"]), summary(["cpu.freq"])],
+                sources,
+            )
+
+        left, right, title = plot_sum.resolve_common_preset(
+            same, sources, "power"
+        )
+        self.assertEqual(left, ["power"])
+        self.assertEqual(right, [])
+        self.assertIn("power", title)
+        with self.assertRaisesRegex(SystemExit, "different fields"):
+            plot_sum.resolve_common_preset(
+                [summary(["freq", "uncore_freq"]), summary(["freq"])],
+                sources,
+                "freq",
+            )
+        with self.assertRaisesRegex(SystemExit, "requires fields missing"):
+            plot_sum.resolve_common_preset(
+                [summary(["power"]), summary(["freq"])], sources, "power"
+            )
+
+        cpu_same = [cpus(["freq", "temp"]), cpus(["freq", "temp"])]
+        left, right, title = plot_cpu.resolve_common_preset(
+            cpu_same, sources, "freq"
+        )
+        self.assertEqual(left, "freq")
+        self.assertIsNone(right)
+        self.assertIn("frequency", title)
+        with self.assertRaisesRegex(SystemExit, "Unknown field 'freq'.*b.json"):
+            plot_cpu.resolve_common_preset(
+                [cpus(["freq"]), cpus(["temp"])], sources, "freq"
+            )
+
+    def test_comparison_cpu_intersection_and_cpu_filter(self):
+        def series(cpu_ids):
+            return plot_cpu.CpuSeriesData(
+                x_values=[1], x_label="sample",
+                samples=[{
+                    cpu: {"freq": 2000.0 + cpu} for cpu in cpu_ids
+                }],
+                cpu_ids=list(cpu_ids),
+                numeric_fields=["freq"],
+            )
+
+        first = series([0, 1])
+        second = series([1, 2])
+        sources = [Path("first.json"), Path("second.json")]
+        self.assertEqual(
+            plot_cpu.select_comparison_cpu_ids([first, second], sources, None),
+            [1],
+        )
+        self.assertEqual(
+            plot_cpu.select_comparison_cpu_ids([first, second], sources, "0,1"),
+            [1],
+        )
+        with self.assertRaisesRegex(SystemExit, "no CPU IDs in common"):
+            plot_cpu.select_comparison_cpu_ids([first, second], sources, "0,2")
+        with self.assertRaisesRegex(SystemExit, "does not match any CPU in second.json"):
+            plot_cpu.select_comparison_cpu_ids([first, second], sources, "0")
+        with self.assertRaisesRegex(SystemExit, "does not match any CPU in first.json"):
+            plot_cpu.select_comparison_cpu_ids([first, second], sources, "9")
+        with self.assertRaisesRegex(SystemExit, "no CPU IDs in common"):
+            plot_cpu.select_comparison_cpu_ids(
+                [series([0]), series([1])], sources, None
+            )
+
+    def test_comparable_axes_alignment_and_mixed_axis_error(self):
+        plus_eight = timezone(timedelta(hours=8))
+        first = plot_sum.SeriesData(
+            x_values=[
+                datetime(2026, 3, 28, 10, 40, 0, tzinfo=plus_eight),
+                datetime(2026, 3, 28, 10, 40, 1, tzinfo=plus_eight),
+            ],
+            x_label="time (UTC+08:00)",
+            rows=[{"freq": 1.0}, {"freq": 2.0}],
+            numeric_fields=["freq"],
+        )
+        second = plot_sum.SeriesData(
+            x_values=[
+                datetime(2026, 3, 28, 2, 40, 0, tzinfo=timezone.utc),
+                datetime(2026, 3, 28, 2, 40, 1, tzinfo=timezone.utc),
+            ],
+            x_label="time (UTC)",
+            rows=[{"freq": 3.0}, {"freq": 4.0}],
+            numeric_fields=["freq"],
+        )
+        sources = [Path("first.json"), Path("second.json")]
+        self.assertEqual(
+            plot_utils.require_comparable_x_axes([first, second], sources),
+            "time",
+        )
+        aligned, x_label = plot_utils.align_comparison_x_axes(
+            [first, second], sources
+        )
+        self.assertEqual(x_label, "time (UTC+08:00)")
+        self.assertEqual(aligned[0], first.x_values)
+        self.assertEqual(
+            aligned[1][0].astimezone(timezone.utc),
+            second.x_values[0],
+        )
+        self.assertEqual(aligned[1][0].utcoffset(), timedelta(hours=8))
+
+        sample_first = plot_sum.SeriesData(
+            x_values=[1, 2], x_label="sample",
+            rows=[{"freq": 1.0}, {"freq": 2.0}],
+            numeric_fields=["freq"],
+        )
+        self.assertEqual(
+            plot_utils.require_comparable_x_axes(
+                [sample_first, sample_first], sources
+            ),
+            "sample",
+        )
+        with self.assertRaisesRegex(SystemExit, "different x-axis types"):
+            plot_utils.require_comparable_x_axes(
+                [first, sample_first], sources
+            )
+
+    def test_comparison_output_paths_and_single_compatibility(self):
+        first = Path("/tmp/a/run.json")
+        second = Path("/tmp/b/run.json")
+        out_dir = Path("/tmp/out")
+        self.assertEqual(
+            plot_sum.build_output_path(
+                first, ["power"], [], preset="power"
+            ),
+            Path("/tmp/a/run__preset_power.png"),
+        )
+        comparison = plot_sum.build_comparison_output_path(
+            [first, second],
+            ["run (1)", "run (2)"],
+            ["power"],
+            [],
+            preset="power",
+        )
+        self.assertEqual(
+            comparison,
+            Path("/tmp/a/compare__run_1__vs__run_2__preset_power.png"),
+        )
+        self.assertEqual(
+            plot_sum.build_comparison_output_path(
+                [first, second], ["baseline", "candidate"],
+                ["freq"], ["temp0"], output_dir=out_dir, extension="svg",
+            ),
+            out_dir / "compare__baseline__vs__candidate__freq__vs__temp0.svg",
+        )
+
+        cpu_input = Path("/tmp/cpus.csv")
+        self.assertEqual(
+            plot_cpu.build_output_path(
+                cpu_input, [1, 2], "freq", None, None, None, None, None, "png"
+            ),
+            Path("/tmp/cpus__cpu1-2_2cpus__freq.png"),
+        )
+        cpu_comparison = plot_cpu.build_comparison_output_path(
+            [first, second],
+            ["a", "b"],
+            [1, 2, 4],
+            "freq",
+            "temp",
+            "busy",
+            out_dir,
+            "svg",
+        )
+        self.assertEqual(
+            cpu_comparison,
+            out_dir / "compare__a__vs__b__cpu1-4_3cpus__preset_busy__vs__temp.svg",
+        )
+
+    def test_summary_cli_multi_input_window_labels_and_output(self):
+        samples = self.summary_samples()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            first = root / "a" / "run.json"
+            second = root / "b" / "run.json"
+            first.write_text(json.dumps(samples), encoding="utf-8")
+            second.write_text(json.dumps(samples), encoding="utf-8")
+            output_dir = root / "plots"
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(second),
+                    "--preset", "power",
+                    "--start-time", str(self.BASE + 2),
+                    "--end-time", str(self.BASE + 3),
+                    "--output-dir", str(output_dir),
+                ],
+            ), patch.object(plot_sum, "plot_summary_comparison") as render:
+                self.assertEqual(plot_sum.main(), 0)
+            args = render.call_args.args
+            self.assertEqual([len(series.rows) for series in args[0]], [2, 2])
+            self.assertEqual(args[1], ["run (1)", "run (2)"])
+            self.assertEqual(args[2], ["power"])
+            self.assertEqual(args[3], [])
+            self.assertEqual(
+                args[4],
+                output_dir / "compare__run_1__vs__run_2__preset_power.png",
+            )
+            self.assertEqual(args[5], "armstat summary: power (comparison)")
+            self.assertEqual(render.call_args.kwargs["sources"], [first, second])
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(second),
+                    "--y", "freq", "--y2", "temp0",
+                    "--label", "before", "--label", "after",
+                    "--sample-range", "2:4",
+                    "--output", str(root / "custom"),
+                ],
+            ), patch.object(plot_sum, "plot_summary_comparison") as render:
+                self.assertEqual(plot_sum.main(), 0)
+            args = render.call_args.args
+            self.assertEqual([len(series.rows) for series in args[0]], [3, 3])
+            self.assertEqual(args[1], ["before", "after"])
+            self.assertEqual(args[2], ["freq"])
+            self.assertEqual(args[3], ["temp0"])
+            self.assertEqual(args[4], root / "custom.png")
+
+            with patch.object(
+                sys, "argv",
+                ["plot_sum.py", str(first), str(second), "--list-fields"],
+            ):
+                with self.assertRaisesRegex(SystemExit, "single input"):
+                    plot_sum.main()
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(second),
+                    "--preset", "power",
+                    "--label", "only-one",
+                ],
+            ):
+                with self.assertRaisesRegex(SystemExit, "exactly one --label"):
+                    plot_sum.main()
+
+    def test_summary_cli_rejects_inconsistent_presets_and_single_label(self):
+        samples = self.summary_samples()
+        without_uncore = samples
+        with_uncore = json.loads(json.dumps(samples))
+        for sample in with_uncore:
+            sample["summary"]["uncore_freq"] = 1600.0
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            first = root / "plain.json"
+            second = root / "uncore.json"
+            first.write_text(json.dumps(without_uncore), encoding="utf-8")
+            second.write_text(json.dumps(with_uncore), encoding="utf-8")
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(second),
+                    "--preset", "freq",
+                ],
+            ):
+                with self.assertRaisesRegex(SystemExit, "different fields"):
+                    plot_sum.main()
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), "--preset", "power",
+                    "--label", "baseline",
+                ],
+            ), patch.object(plot_sum, "plot_summary") as render:
+                self.assertEqual(plot_sum.main(), 0)
+            self.assertEqual(render.call_args.kwargs["input_label"], "baseline")
+            self.assertEqual(
+                render.call_args.args[3],
+                first.with_name("plain__preset_power.png"),
+            )
+
+    def test_cpu_cli_multi_input_intersection_window_and_output(self):
+        first_samples = self.cpu_samples([(0, 1)] * 4)
+        second_samples = self.cpu_samples([(1, 2)] * 4)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            first = root / "first.json"
+            second = root / "second.json"
+            first.write_text(json.dumps(first_samples), encoding="utf-8")
+            second.write_text(json.dumps(second_samples), encoding="utf-8")
+            output_dir = root / "plots"
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_cpu.py", str(first), str(second),
+                    "--y", "freq",
+                    "--start-time", str(self.BASE + 2),
+                    "--end-time", str(self.BASE + 3),
+                    "--output-dir", str(output_dir),
+                ],
+            ), patch.object(plot_cpu, "plot_cpu_comparison") as render:
+                self.assertEqual(plot_cpu.main(), 0)
+            args = render.call_args.args
+            self.assertEqual([len(series.samples) for series in args[0]], [2, 2])
+            self.assertEqual(args[1], ["first", "second"])
+            self.assertEqual(args[2], [1])
+            self.assertEqual(args[3], "freq")
+            self.assertIsNone(args[4])
+            self.assertEqual(
+                args[5],
+                output_dir / "compare__first__vs__second__cpu1__freq.png",
+            )
+            self.assertIsNone(args[6])
+            self.assertEqual(render.call_args.kwargs["sources"], [first, second])
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_cpu.py", str(first), str(second),
+                    "--preset", "busy", "--cpu-filter", "1",
+                    "--label", "before", "--label", "after",
+                    "--output", str(root / "custom"),
+                ],
+            ), patch.object(plot_cpu, "plot_cpu_comparison") as render:
+                self.assertEqual(plot_cpu.main(), 0)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["before", "after"])
+            self.assertEqual(args[2], [1])
+            self.assertEqual(args[3], "busy_percent")
+            self.assertEqual(args[4], None)
+            self.assertEqual(args[5], root / "custom.png")
+            self.assertEqual(
+                args[6], "armstat CPUs: busy (comparison)"
+            )
+
+    def test_cpu_cli_multi_input_rejections(self):
+        first_samples = self.cpu_samples([(0, 1)] * 2)
+        second_samples = self.cpu_samples([(1, 2)] * 2)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            first = root / "first.json"
+            second = root / "second.json"
+            first.write_text(json.dumps(first_samples), encoding="utf-8")
+            second.write_text(json.dumps(second_samples), encoding="utf-8")
+
+            cases = [
+                (["--list-fields"], "single input"),
+                (["--list-cpus"], "single input"),
+                (["--y", "freq", "--group-by", "core"], "--group-by is not supported"),
+                (["--y", "freq", "--top", "1"], "--top is not supported"),
+                (["--y", "freq", "--label", "only"], "exactly one --label"),
+                (["--y", "freq", "--cpu-filter", "0,2"], "no CPU IDs in common"),
+                (["--y", "freq", "--cpu-filter", "9"], "does not match any CPU"),
+                (["--preset", "ipc"], "Unknown field 'ipc'"),
+            ]
+            for arguments, message in cases:
+                with self.subTest(arguments=arguments):
+                    with patch.object(
+                        sys, "argv",
+                        ["plot_cpu.py", str(first), str(second), *arguments],
+                    ):
+                        with self.assertRaisesRegex(SystemExit, message):
+                            plot_cpu.main()
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_cpu.py", str(first), "--y", "freq",
+                    "--label", "baseline",
+                ],
+            ), patch.object(plot_cpu, "plot_cpu_series") as render:
+                self.assertEqual(plot_cpu.main(), 0)
+            self.assertEqual(render.call_args.kwargs["input_label"], "baseline")
+            self.assertEqual(
+                render.call_args.args[4],
+                first.with_name("first__cpu0-1_2cpus__freq.png"),
+            )
+
+    def test_cpu_cli_multi_right_axis_and_many_common_cpus(self):
+        cpu_ids = tuple(range(10))
+        samples = self.cpu_samples([cpu_ids, cpu_ids])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            first = root / "first.json"
+            second = root / "second.json"
+            first.write_text(json.dumps(samples), encoding="utf-8")
+            second.write_text(json.dumps(samples), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_cpu.py", str(first), str(second),
+                    "--y", "freq", "--y2", "temp",
+                ],
+            ), patch.object(plot_cpu, "plot_cpu_comparison") as render, \
+                    patch("sys.stderr", stderr):
+                self.assertEqual(plot_cpu.main(), 0)
+            args = render.call_args.args
+            self.assertEqual(args[2], list(cpu_ids))
+            self.assertEqual(args[3], "freq")
+            self.assertEqual(args[4], "temp")
+            self.assertEqual(
+                args[5],
+                root / (
+                    "compare__first__vs__second__cpu0-9_10cpus__"
+                    "freq__vs__temp.png"
+                ),
+            )
+            self.assertIn("10 common CPUs", stderr.getvalue())
+
+    def test_time_window_nanosecond_boundaries_and_field_priority(self):
+        base = self.BASE
+        half_ns = base * 1_000_000_000 + 500_000_000
+        samples = [
+            {
+                "schema_version": 9, "interval": 1,
+                "timestamp": base + 100,
+                "timestamp_ns": half_ns,
+                "timestamp_iso": "2026-03-28T10:40:00+08:00",
+                "summary": {"freq": 2100.0},
+            },
+            {
+                "schema_version": 9, "interval": 2,
+                "timestamp": base + 10,
+                "timestamp_iso": "2026-03-28T10:40:00+08:00",
+                "summary": {"freq": 2200.0},
+            },
+            {
+                "schema_version": 9, "interval": 3,
+                "timestamp_iso": "2026-03-28T10:40:02+08:00",
+                "summary": {"freq": 2300.0},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "priority.json"
+            path.write_text(json.dumps(samples), encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "no summary samples"):
+                plot_sum.load_summary_series(
+                    path, "1:1", start_time=base, end_time=base
+                )
+            exact = plot_sum.load_summary_series(
+                path, "1:1",
+                start_time=base + 0.5,
+                end_time=base + 0.5,
+            )
+            self.assertEqual(len(exact.rows), 1)
+            self.assertEqual(float(exact.rows[0]["freq"]), 2100.0)
+
+            with self.assertRaisesRegex(SystemExit, "no summary samples"):
+                plot_sum.load_summary_series(
+                    path, "2:2", start_time=base, end_time=base + 1
+                )
+            numeric = plot_sum.load_summary_series(
+                path, "2:2", start_time=base + 10, end_time=base + 10
+            )
+            self.assertEqual(float(numeric.rows[0]["freq"]), 2200.0)
+
+            iso = plot_sum.load_summary_series(path, "3:3", end_time=base + 2)
+            self.assertEqual(len(iso.rows), 1)
+            self.assertEqual(float(iso.rows[0]["freq"]), 2300.0)
+            self.assertEqual(iso.x_label, "time (UTC+08:00)")
+
+    def test_time_window_naive_local_and_one_sided_bounds(self):
+        base = self.BASE
+        samples = [
+            {
+                "schema_version": 9, "interval": index,
+                "timestamp": base + index,
+                "summary": {"freq": 2000.0 + index},
+            }
+            for index in range(1, 4)
+        ]
+        naive_local = datetime.fromtimestamp(base + 2).isoformat(
+            timespec="seconds"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "local.json"
+            path.write_text(json.dumps(samples), encoding="utf-8")
+            series = plot_sum.load_summary_series(
+                path, start_time=naive_local, end_time=naive_local
+            )
+            self.assertEqual(len(series.rows), 1)
+            self.assertEqual(float(series.rows[0]["freq"]), 2002.0)
+
+            end_only = plot_sum.load_summary_series(
+                path, end_time=base + 1
+            )
+            self.assertEqual(
+                [float(row["freq"]) for row in end_only.rows], [2001.0]
+            )
+            start_only = plot_sum.load_summary_series(
+                path, start_time=base + 3
+            )
+            self.assertEqual(
+                [float(row["freq"]) for row in start_only.rows], [2003.0]
+            )
+
+    def test_multi_input_sample_axis_fallback_cli(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary_samples = self.summary_samples()
+            for sample in summary_samples:
+                sample.pop("timestamp")
+                sample.pop("timestamp_ns")
+                sample.pop("timestamp_iso")
+            first = root / "first.json"
+            second = root / "second.json"
+            first.write_text(json.dumps(summary_samples), encoding="utf-8")
+            second.write_text(json.dumps(summary_samples), encoding="utf-8")
+            with patch.object(
+                sys, "argv",
+                ["plot_sum.py", str(first), str(second), "--preset", "power"],
+            ), patch.object(plot_sum, "plot_summary_comparison") as render:
+                self.assertEqual(plot_sum.main(), 0)
+            args = render.call_args.args
+            self.assertTrue(all(
+                series.x_label == "sample" for series in args[0]
+            ))
+            self.assertEqual(args[0][0].x_values, [1, 2, 3, 4])
+            self.assertEqual(
+                args[4], root / "compare__first__vs__second__preset_power.png"
+            )
+
+            cpu_samples = self.cpu_samples([(0, 1)] * 4)
+            for sample in cpu_samples:
+                sample.pop("timestamp")
+                sample.pop("timestamp_ns")
+                sample.pop("timestamp_iso")
+            cpu_first = root / "cpu-first.json"
+            cpu_second = root / "cpu-second.json"
+            cpu_first.write_text(json.dumps(cpu_samples), encoding="utf-8")
+            cpu_second.write_text(json.dumps(cpu_samples), encoding="utf-8")
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_cpu.py", str(cpu_first), str(cpu_second),
+                    "--y", "freq",
+                ],
+            ), patch.object(plot_cpu, "plot_cpu_comparison") as render:
+                self.assertEqual(plot_cpu.main(), 0)
+            args = render.call_args.args
+            self.assertTrue(all(
+                series.x_label == "sample" for series in args[0]
+            ))
+            self.assertEqual(args[0][0].x_values, [1, 2, 3, 4])
+            self.assertEqual(args[2], [0, 1])
+            self.assertEqual(
+                args[5],
+                root / (
+                    "compare__cpu-first__vs__cpu-second__cpu0-1_2cpus__freq.png"
+                ),
+            )
+
+            timed = root / "timed.json"
+            timed.write_text(
+                json.dumps(self.summary_samples()), encoding="utf-8"
+            )
+            with patch.object(
+                sys, "argv",
+                ["plot_sum.py", str(first), str(timed), "--preset", "power"],
+            ):
+                with self.assertRaisesRegex(SystemExit, "different x-axis types"):
+                    plot_sum.main()
 
 
 if __name__ == "__main__":

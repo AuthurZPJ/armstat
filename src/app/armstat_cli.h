@@ -61,5 +61,7 @@ void print_interval_header(const struct armstat_options *opts, double interval);
 
 /* List available column groups and PMU events. Implemented in armstat_cli.c. */
 void list_counters(void);
+/* List the field registry as JSON for automation. Implemented in armstat_cli.c. */
+void list_counters_json(void);
 
 #endif /* ARMSTAT_CLI_H */

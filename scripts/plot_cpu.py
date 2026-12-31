@@ -32,9 +32,12 @@ for _module_dir in reversed(_MODULE_DIRS):
 from armstat_loader import (  # noqa: E402
     CpuSeriesData,
     load_cpu_series,
+    resolve_common_field,
     resolve_field_name,
 )
 from plot_utils import (  # noqa: E402
+    align_comparison_x_axes,
+    comparison_label_component,
     configure_time_axis,
     downsample_series,
     field_axis_label,
@@ -43,6 +46,8 @@ from plot_utils import (  # noqa: E402
     is_number,
     finalize_figure_layout,
     load_plotting_modules,
+    require_comparable_x_axes,
+    resolve_input_labels,
     save_figure,
     smooth_series,
     to_float,
@@ -54,7 +59,8 @@ GROUP_BY_CHOICES = ("node", "core")
 AGGREGATE_CHOICES = ("avg", "max", "min")
 
 
-def resolve_preset(series: CpuSeriesData, preset: str) -> Tuple[str, Optional[str], str]:
+def resolve_preset(series: CpuSeriesData, preset: str,
+                   *, source: Optional[Path] = None) -> Tuple[str, Optional[str], str]:
     mapping = {
         "freq": ("freq", None, "armstat CPUs: frequency"),
         "temp": ("temp", None, "armstat CPUs: temperature"),
@@ -64,9 +70,34 @@ def resolve_preset(series: CpuSeriesData, preset: str) -> Tuple[str, Optional[st
         "ipc": ("ipc", None, "armstat CPUs: IPC"),
     }
     field1, field2, title = mapping[preset]
-    left = resolve_field_name(field1, series.numeric_fields)
-    right = resolve_field_name(field2, series.numeric_fields) if field2 else None
+    left = resolve_field_name(field1, series.numeric_fields, source=source)
+    right = (resolve_field_name(field2, series.numeric_fields, source=source)
+             if field2 else None)
     return left, right, title
+
+
+def resolve_common_preset(
+    series_list: Sequence[CpuSeriesData],
+    sources: Sequence[Path],
+    preset: str,
+) -> Tuple[str, Optional[str], str]:
+    """Require a CPU preset to resolve to identical fields on every input."""
+    if len(series_list) != len(sources):
+        raise ValueError("sources must match series_list.")
+    resolved = [
+        resolve_preset(series, preset, source=source)
+        for series, source in zip(series_list, sources)
+    ]
+    first_left, first_right, title = resolved[0]
+    for source, (left, right, _title) in zip(sources[1:], resolved[1:]):
+        if (left, right) != (first_left, first_right):
+            raise SystemExit(
+                f"The '{preset}' preset resolves to different fields across "
+                f"inputs: {sources[0]} -> left {first_left}, right {first_right}; "
+                f"{source} -> left {left}, right {right}. Use matching exports or "
+                "explicit --y/--y2 fields."
+            )
+    return first_left, first_right, title
 
 
 def parse_cpu_list(expr: Optional[str]) -> Optional[List[int]]:
@@ -118,6 +149,48 @@ def select_cpu_ids(series: CpuSeriesData, cpu_filter: Optional[str]) -> List[int
             "Use --list-cpus to inspect available CPU IDs."
         )
     return selected
+
+
+def select_comparison_cpu_ids(
+    series_list: Sequence[CpuSeriesData],
+    sources: Sequence[Path],
+    cpu_filter: Optional[str],
+) -> List[int]:
+    """Return CPU IDs selected in every input after applying --cpu-filter."""
+    if len(series_list) != len(sources):
+        raise ValueError("sources must match series_list.")
+    requested = parse_cpu_list(cpu_filter)
+    selected_sets: List[Set[int]] = []
+    for series, source in zip(series_list, sources):
+        available = set(series.cpu_ids)
+        if requested is None:
+            selected = set(available)
+        else:
+            selected = {cpu for cpu in requested if cpu in available}
+            if not selected:
+                raise SystemExit(
+                    f"The requested --cpu-filter does not match any CPU in "
+                    f"{source}. Use --list-cpus on each input to inspect "
+                    "available CPU IDs."
+                )
+        if not selected:
+            raise SystemExit(
+                f"{source} has no CPU IDs available for comparison."
+            )
+        selected_sets.append(selected)
+
+    common = set.intersection(*selected_sets)
+    if not common:
+        details = ", ".join(
+            f"{source}: {format_bounded_list(sorted(selected))}"
+            for source, selected in zip(sources, selected_sets)
+        )
+        raise SystemExit(
+            "The selected inputs have no CPU IDs in common "
+            f"({details}). Use --cpu-filter to choose a common CPU set, or "
+            "compare captures from the same CPU inventory."
+        )
+    return sorted(common)
 
 
 def entity_sort_key(value: object) -> Tuple[Tuple[int, object], ...]:
@@ -389,6 +462,35 @@ def require_cpu_field_data(series: CpuSeriesData,
             )
 
 
+def cpu_series_label(input_label: Optional[str],
+                     cpu_id: int,
+                     field: str) -> str:
+    if input_label:
+        return f"{input_label}:cpu{cpu_id}:{field}"
+    return f"cpu{cpu_id}:{field}"
+
+
+def cpu_metric_label(left_field: str,
+                     right_field: Optional[str],
+                     preset: Optional[str]) -> str:
+    metric_label = (
+        f"preset_{preset}" if preset else left_field.replace(".", "_")
+    )
+    if right_field:
+        metric_label = (
+            f"{metric_label}__vs__{right_field.replace('.', '_')}"
+        )
+    return metric_label
+
+
+def cpu_selection_label(cpu_ids: Sequence[int]) -> str:
+    return (
+        f"cpu{cpu_ids[0]}"
+        if len(cpu_ids) == 1
+        else f"cpu{cpu_ids[0]}-{cpu_ids[-1]}_{len(cpu_ids)}cpus"
+    )
+
+
 def build_output_path(input_path: Path,
                       cpu_ids: Sequence[int],
                       left_field: str,
@@ -401,20 +503,39 @@ def build_output_path(input_path: Path,
     if group_by is not None:
         cpu_label = f"{group_by}_{len(cpu_ids)}groups"
     else:
-        cpu_label = (
-            f"cpu{cpu_ids[0]}"
-            if len(cpu_ids) == 1
-            else f"cpu{cpu_ids[0]}-{cpu_ids[-1]}_{len(cpu_ids)}cpus"
-        )
+        cpu_label = cpu_selection_label(cpu_ids)
     if top_n is not None:
         cpu_label = f"top{len(cpu_ids)}_{cpu_label}"
-    metric_label = f"preset_{preset}" if preset else left_field.replace(".", "_")
-    if right_field:
-        metric_label = f"{metric_label}__vs__{right_field.replace('.', '_')}"
+    metric_label = cpu_metric_label(left_field, right_field, preset)
     filename = f"{input_path.stem}__{cpu_label}__{metric_label}.{extension}"
     if output_dir is not None:
         return output_dir / filename
     return input_path.with_name(filename)
+
+
+def build_comparison_output_path(
+    input_paths: Sequence[Path],
+    labels: Sequence[str],
+    cpu_ids: Sequence[int],
+    left_field: str,
+    right_field: Optional[str],
+    preset: Optional[str],
+    output_dir: Optional[Path],
+    extension: str,
+) -> Path:
+    if not input_paths:
+        raise ValueError("At least one input path is required.")
+    if not cpu_ids:
+        raise ValueError("At least one CPU ID is required.")
+    cpu_label = cpu_selection_label(cpu_ids)
+    metric_label = cpu_metric_label(left_field, right_field, preset)
+    filename = (
+        f"compare__{comparison_label_component(labels)}__"
+        f"{cpu_label}__{metric_label}.{extension}"
+    )
+    if output_dir is not None:
+        return output_dir / filename
+    return input_paths[0].with_name(filename)
 
 
 def list_fields(series: CpuSeriesData) -> None:
@@ -435,13 +556,23 @@ def format_group_name(group_label: str, group_value: object) -> str:
     return f"{group_label}{group_value}"
 
 
+def group_series_label(input_label: Optional[str],
+                       group_label: str,
+                       group_value: object,
+                       field: str) -> str:
+    label = f"{format_group_name(group_label, group_value)}:{field}"
+    return f"{input_label}:{label}" if input_label else label
+
+
 def plot_cpu_series(series: CpuSeriesData,
                     cpu_ids: Sequence[int],
                     left_field: str,
                     right_field: Optional[str],
                     output_path: Path,
                     title: Optional[str],
-                    smooth_window: int) -> None:
+                    smooth_window: int,
+                    *,
+                    input_label: Optional[str] = None) -> None:
     plt, mdates = load_plotting_modules()
 
     fig, ax1 = plt.subplots(figsize=(12, 6))
@@ -457,15 +588,16 @@ def plot_cpu_series(series: CpuSeriesData,
         values = smooth_series(extract_series(series.samples, cpu_id, left_field),
                                smooth_window)
         plot_x, plot_y = downsample_series(series.x_values, values)
+        label = cpu_series_label(input_label, cpu_id, left_field)
         line = ax1.plot(
             plot_x,
             plot_y,
             linewidth=1.8,
             color=color,
-            label=f"cpu{cpu_id}:{left_field}",
+            label=label,
         )[0]
         handles.append(line)
-        labels.append(f"cpu{cpu_id}:{left_field}")
+        labels.append(label)
 
     ax1.set_ylabel(field_axis_label([left_field]))
 
@@ -478,21 +610,120 @@ def plot_cpu_series(series: CpuSeriesData,
             values = smooth_series(extract_series(series.samples, cpu_id, right_field),
                                    smooth_window)
             plot_x, plot_y = downsample_series(series.x_values, values)
+            label = cpu_series_label(input_label, cpu_id, right_field)
             line = ax2.plot(
                 plot_x,
                 plot_y,
                 linewidth=1.6,
                 linestyle="--",
                 color=color,
-                label=f"cpu{cpu_id}:{right_field}",
+                label=label,
             )[0]
             handles.append(line)
-            labels.append(f"cpu{cpu_id}:{right_field}")
+            labels.append(label)
         ax2.set_ylabel(field_axis_label([right_field]))
 
     configure_time_axis(ax1, series.x_values, mdates)
 
     finalize_figure_layout(fig, handles, labels, title or "armstat CPUs")
+    try:
+        save_figure(fig, output_path)
+    finally:
+        plt.close(fig)
+
+
+def plot_cpu_comparison(
+    series_list: Sequence[CpuSeriesData],
+    labels: Sequence[str],
+    cpu_ids: Sequence[int],
+    left_field: str,
+    right_field: Optional[str],
+    output_path: Path,
+    title: Optional[str],
+    smooth_window: int,
+    sources: Optional[Sequence[Path]] = None,
+) -> None:
+    """Overlay the same CPU set from multiple captures."""
+    if len(series_list) != len(labels):
+        raise ValueError("labels must match series_list.")
+    plt, mdates = load_plotting_modules()
+    aligned_x, x_label = align_comparison_x_axes(series_list, sources)
+
+    fig, ax1 = plt.subplots(figsize=(12, 6))
+    ax1.set_xlabel(x_label)
+    ax1.grid(True, linestyle="--", alpha=0.35)
+    color_map = plt.get_cmap("tab20")
+    handles = []
+    legend_labels = []
+    input_count = len(series_list)
+
+    for cpu_index, cpu_id in enumerate(cpu_ids):
+        for input_index, (series, input_label) in enumerate(
+            zip(series_list, labels)
+        ):
+            if not entity_has_field_data(series, [cpu_id], left_field):
+                continue
+            color = color_map(
+                (cpu_index * input_count + input_index) % 20
+            )
+            values = smooth_series(
+                extract_series(series.samples, cpu_id, left_field),
+                smooth_window,
+            )
+            plot_x, plot_y = downsample_series(
+                aligned_x[input_index], values
+            )
+            label = cpu_series_label(input_label, cpu_id, left_field)
+            line = ax1.plot(
+                plot_x,
+                plot_y,
+                linewidth=1.8,
+                color=color,
+                label=label,
+            )[0]
+            handles.append(line)
+            legend_labels.append(label)
+
+    ax1.set_ylabel(field_axis_label([left_field]))
+
+    if right_field:
+        ax2 = ax1.twinx()
+        for cpu_index, cpu_id in enumerate(cpu_ids):
+            for input_index, (series, input_label) in enumerate(
+                zip(series_list, labels)
+            ):
+                if not entity_has_field_data(series, [cpu_id], right_field):
+                    continue
+                color = color_map(
+                    (cpu_index * input_count + input_index) % 20
+                )
+                values = smooth_series(
+                    extract_series(series.samples, cpu_id, right_field),
+                    smooth_window,
+                )
+                plot_x, plot_y = downsample_series(
+                    aligned_x[input_index], values
+                )
+                label = cpu_series_label(input_label, cpu_id, right_field)
+                line = ax2.plot(
+                    plot_x,
+                    plot_y,
+                    linewidth=1.6,
+                    linestyle="--",
+                    color=color,
+                    label=label,
+                )[0]
+                handles.append(line)
+                legend_labels.append(label)
+        ax2.set_ylabel(field_axis_label([right_field]))
+
+    configure_time_axis(ax1, aligned_x[0], mdates)
+    finalize_figure_layout(
+        fig,
+        handles,
+        legend_labels,
+        title or "armstat CPUs (comparison)",
+    )
     try:
         save_figure(fig, output_path)
     finally:
@@ -507,7 +738,9 @@ def plot_group_series(series: CpuSeriesData,
                       output_path: Path,
                       title: Optional[str],
                       smooth_window: int,
-                      aggregate_mode: str) -> None:
+                      aggregate_mode: str,
+                      *,
+                      input_label: Optional[str] = None) -> None:
     plt, mdates = load_plotting_modules()
 
     fig, ax1 = plt.subplots(figsize=(12, 6))
@@ -526,7 +759,9 @@ def plot_group_series(series: CpuSeriesData,
                 series.samples, groups[group_value], left_field, aggregate_mode),
             smooth_window,
         )
-        label = f"{format_group_name(group_label, group_value)}:{left_field}"
+        label = group_series_label(
+            input_label, group_label, group_value, left_field
+        )
         plot_x, plot_y = downsample_series(series.x_values, values)
         line = ax1.plot(
             plot_x,
@@ -553,7 +788,9 @@ def plot_group_series(series: CpuSeriesData,
                     series.samples, groups[group_value], right_field, aggregate_mode),
                 smooth_window,
             )
-            label = f"{format_group_name(group_label, group_value)}:{right_field}"
+            label = group_series_label(
+                input_label, group_label, group_value, right_field
+            )
             plot_x, plot_y = downsample_series(series.x_values, values)
             line = ax2.plot(
                 plot_x,
@@ -589,7 +826,22 @@ def parse_args() -> argparse.Namespace:
             "On large exports, use --cpu-filter to keep plots readable."
         )
     )
-    parser.add_argument("input", help="CPU JSON, NDJSON, or CSV exported by armstat")
+    parser.add_argument(
+        "inputs", nargs="+", metavar="INPUT",
+        help=(
+            "CPU JSON, NDJSON, or CSV exported by armstat. Pass multiple "
+            "inputs to overlay and compare the same CPUs."
+        ),
+    )
+    parser.add_argument(
+        "--label",
+        action="append",
+        metavar="LABEL",
+        help=(
+            "Legend label for an input; repeat once per input. Defaults to the "
+            "input file stem; duplicate labels are numbered automatically."
+        ),
+    )
     parser.add_argument(
         "--recover-tail", action="store_true",
         help="Discard one truncated final NDJSON record without a newline; report it on stderr",
@@ -614,7 +866,8 @@ def parse_args() -> argparse.Namespace:
         choices=GROUP_BY_CHOICES,
         help=(
             "Aggregate CPUs into lines grouped by node or core. Grouped plots "
-            "use the selected --aggregate mode within each group."
+            "use the selected --aggregate mode within each group. Single input "
+            "only; rejected with multiple inputs."
         ),
     )
     parser.add_argument(
@@ -632,7 +885,8 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Select the top N CPUs or groups according to --rank-by on the primary "
             "field over the plotted time range. Applied after --cpu-filter, and "
-            "after grouping when --group-by is used."
+            "after grouping when --group-by is used. Single input only; rejected "
+            "with multiple inputs."
         ),
     )
     parser.add_argument(
@@ -661,6 +915,22 @@ def parse_args() -> argparse.Namespace:
         help="One-based sample range START:END to plot, for example 10:100",
     )
     parser.add_argument(
+        "--start-time",
+        metavar="TIME",
+        help=(
+            "Closed window start as ISO 8601 (with offset or naive local time) "
+            "or Unix seconds, for example 2026-03-28T10:40:00+08:00"
+        ),
+    )
+    parser.add_argument(
+        "--end-time",
+        metavar="TIME",
+        help=(
+            "Closed window end as ISO 8601 (with offset or naive local time) "
+            "or Unix seconds"
+        ),
+    )
+    parser.add_argument(
         "--smooth",
         type=int,
         default=1,
@@ -669,19 +939,40 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--list-fields",
         action="store_true",
-        help="List numeric CPU fields available in the input and exit",
+        help="List numeric CPU fields available in the single input and exit",
     )
     parser.add_argument(
         "--list-cpus",
         action="store_true",
-        help="List CPU IDs available in the input and exit",
+        help="List CPU IDs available in the single input and exit",
     )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    input_path = Path(args.input)
+    input_paths = [Path(value) for value in args.inputs]
+    multiple_inputs = len(input_paths) > 1
+
+    if multiple_inputs and (args.list_fields or args.list_cpus):
+        raise SystemExit(
+            "--list-fields and --list-cpus only support a single input. "
+            "Inspect each capture separately."
+        )
+    if multiple_inputs and args.group_by is not None:
+        raise SystemExit(
+            "--group-by is not supported with multiple inputs; comparisons "
+            "overlay the same CPU set. Compare captures separately for "
+            "grouped plots, or omit --group-by to overlay CPU series."
+        )
+    if multiple_inputs and args.top is not None:
+        raise SystemExit(
+            "--top is not supported with multiple inputs because ranking is "
+            "per capture. Use --cpu-filter to choose the CPUs to compare, or "
+            "plot captures separately."
+        )
+
+    labels = resolve_input_labels(input_paths, args.label)
 
     fields = None
     cpu_filter = None
@@ -695,9 +986,19 @@ def main() -> int:
             fields = [args.y, *([args.y2] if args.y2 else [])]
         if fields is not None and args.group_by:
             fields.extend(["package", "core"] if args.group_by == "core" else ["node"])
-    series = load_cpu_series(input_path, args.sample_range,
-                             cpu_filter=cpu_filter, fields=fields,
-                             recover_tail=args.recover_tail)
+    series_list = [
+        load_cpu_series(
+            path,
+            args.sample_range,
+            cpu_filter=cpu_filter,
+            fields=fields,
+            start_time=args.start_time,
+            end_time=args.end_time,
+            recover_tail=args.recover_tail,
+        )
+        for path in input_paths
+    ]
+    series = series_list[0]
 
     if args.list_fields:
         list_fields(series)
@@ -716,6 +1017,126 @@ def main() -> int:
     if args.group_by is None and args.aggregate != "avg":
         raise SystemExit("--aggregate is only meaningful together with --group-by.")
 
+    if multiple_inputs:
+        require_comparable_x_axes(series_list, input_paths)
+        cpu_ids = select_comparison_cpu_ids(
+            series_list, input_paths, args.cpu_filter
+        )
+        if args.preset:
+            left_field, right_field, default_title = resolve_common_preset(
+                series_list, input_paths, args.preset
+            )
+            default_title = f"{default_title} (comparison)"
+        else:
+            if not args.y:
+                raise SystemExit(
+                    "Specify at least one field with --y, use --preset, "
+                    "or use --list-fields first."
+                )
+            left_field = resolve_common_field(
+                args.y, series_list, input_paths
+            )
+            right_field = (
+                resolve_common_field(args.y2, series_list, input_paths)
+                if args.y2 else None
+            )
+            default_title = None
+
+        skipped_cpu_ids = [
+            cpu_id for cpu_id in cpu_ids
+            if not any(
+                entity_has_field_data(item, [cpu_id], left_field)
+                for item in series_list
+            )
+        ]
+        if skipped_cpu_ids:
+            print(
+                f"Warning: skipping CPUs with no numeric '{left_field}' data "
+                f"in any input: {format_bounded_list(skipped_cpu_ids)}",
+                file=sys.stderr,
+            )
+        cpu_ids = [
+            cpu_id for cpu_id in cpu_ids
+            if cpu_id not in set(skipped_cpu_ids)
+        ]
+        if not cpu_ids:
+            raise SystemExit(
+                f"Field '{left_field}' has no numeric values for the common "
+                "CPUs and selected sample/time window."
+            )
+
+        missing_primary = []
+        missing_secondary = []
+        for series_item, input_label in zip(series_list, labels):
+            for cpu_id in cpu_ids:
+                if not entity_has_field_data(series_item, [cpu_id], left_field):
+                    missing_primary.append(f"{input_label}:cpu{cpu_id}")
+                if right_field and not entity_has_field_data(
+                    series_item, [cpu_id], right_field
+                ):
+                    missing_secondary.append(f"{input_label}:cpu{cpu_id}")
+        if missing_primary:
+            print(
+                f"Warning: skipping primary '{left_field}' lines with no "
+                f"numeric data: {format_bounded_list(missing_primary)}",
+                file=sys.stderr,
+            )
+        if right_field:
+            if missing_secondary:
+                print(
+                    f"Warning: skipping secondary '{right_field}' lines with "
+                    f"no numeric data: {format_bounded_list(missing_secondary)}",
+                    file=sys.stderr,
+                )
+            if not any(
+                entity_has_field_data(item, cpu_ids, right_field)
+                for item in series_list
+            ):
+                raise SystemExit(
+                    f"Field '{right_field}' has no numeric values for the "
+                    "selected CPUs and sample range."
+                )
+
+        if len(cpu_ids) > DEFAULT_CPU_PLOT_LIMIT:
+            print(
+                f"Warning: the comparison contains {len(cpu_ids)} common CPUs; "
+                "consider narrowing it with --cpu-filter for a readable plot.",
+                file=sys.stderr,
+            )
+
+        if args.output:
+            output_path = Path(args.output)
+            if output_path.suffix == "":
+                output_path = output_path.with_suffix(f".{args.format}")
+        else:
+            output_dir = Path(args.output_dir) if args.output_dir else None
+            output_path = build_comparison_output_path(
+                input_paths,
+                labels,
+                cpu_ids,
+                left_field,
+                right_field,
+                args.preset,
+                output_dir,
+                args.format,
+            )
+
+        plot_cpu_comparison(
+            series_list,
+            labels,
+            cpu_ids,
+            left_field,
+            right_field,
+            output_path,
+            args.title or default_title,
+            args.smooth,
+            sources=input_paths,
+        )
+        print(f"wrote {output_path}")
+        return 0
+
+    input_path = input_paths[0]
+    input_label = labels[0] if args.label is not None else None
     cpu_ids = select_cpu_ids(series, args.cpu_filter)
     if args.preset:
         left_field, right_field, default_title = resolve_preset(series, args.preset)
@@ -846,6 +1267,7 @@ def main() -> int:
             output_path,
             args.title or default_title,
             args.smooth,
+            input_label=input_label,
         )
     else:
         plot_group_series(
@@ -858,6 +1280,7 @@ def main() -> int:
             args.title or default_title,
             args.smooth,
             args.aggregate,
+            input_label=input_label,
         )
     print(f"wrote {output_path}")
     return 0

@@ -96,10 +96,10 @@ static void init_raw_fixture(struct raw_fixture *fixture)
 	snapshot->package_power_valid = 1;
 	snapshot->uncore_freq_hz = 1600000000;
 	snapshot->uncore_freq_valid = 1;
-	snapshot->numa_temp_count = 3;
-	snapshot->numa_temps[0] = 777;
-	snapshot->numa_temps[2] = -500;
-	snapshot->numa_temp_valid_mask = 1U << 2;
+	snapshot->temp_count = 3;
+	snapshot->temps[0] = 777;
+	snapshot->temps[2] = -500;
+	snapshot->temp_valid_mask = 1U << 2;
 }
 
 static char *capture_raw(const struct sys_snapshot *snapshot, int *result)
@@ -199,10 +199,17 @@ static void test_units_cumulative_values_and_sparse_cpu_identity(void)
 	assert(strstr(output, "package_power[mW]: 120000") != NULL);
 	assert(strstr(output, "uncore_frequency[Hz]: 1600000000") != NULL);
 	assert(strstr(output, "normalized from the hwmon source unit to mW") != NULL);
+	assert(strstr(output, "temp_cpu_mapping: no") != NULL);
+	assert(strstr(output, "Slot Label") != NULL &&
+	       strstr(output, "Temperature[mC]") != NULL);
 	table_row(output, "temperature_policy:", "2", row, sizeof(row));
-	assert(sscanf(row, "%d %31s", &node, a) == 2 && strcmp(a, "-500") == 0);
+	assert(sscanf(row, "%d %31s %31s %31s", &node, a, b, c) == 4);
+	assert(node == 2 && strcmp(a, "Temp2") == 0 &&
+	       strcmp(b, "-500") == 0 && strcmp(c, "-") == 0);
 	table_row(output, "temperature_policy:", "0", row, sizeof(row));
-	assert(sscanf(row, "%d %31s", &node, a) == 2 && strcmp(a, "-") == 0);
+	assert(sscanf(row, "%d %31s %31s %31s", &node, a, b, c) == 4);
+	assert(node == 0 && strcmp(a, "Temp0") == 0 &&
+	       strcmp(b, "-") == 0);
 	assert(strchr(output, '%') == NULL);
 	assert(strstr(output, "PMU") == NULL && strstr(output, "Busy") == NULL);
 	assert(strstr(output, "4545454545") == NULL);
@@ -277,7 +284,7 @@ static void test_missing_arrays_and_unavailable_sensor_values(void)
 	fixture.snapshot.counters.mem_bw_valid = 0;
 	fixture.snapshot.package_power_valid = 0;
 	fixture.snapshot.uncore_freq_valid = 0;
-	fixture.snapshot.numa_temp_valid_mask = 0;
+	fixture.snapshot.temp_valid_mask = 0;
 	output = capture_raw(&fixture.snapshot, &result);
 	assert(result == 0);
 	table_row(output, "CPU frequency (", "0", row, sizeof(row));
@@ -326,7 +333,7 @@ static void test_invalid_snapshot_is_rejected_before_output(void)
 			else if (field == 1)
 				fixture.snapshot.idle_state_count = negative ? -1 : MAX_IDLE_STATES + 1;
 			else
-				fixture.snapshot.numa_temp_count = negative ? -1 : 17;
+				fixture.snapshot.temp_count = negative ? -1 : 17;
 			output = capture_raw(&fixture.snapshot, &result);
 			assert(result < 0 && errno == EINVAL && output[0] == '\0');
 			free(output);

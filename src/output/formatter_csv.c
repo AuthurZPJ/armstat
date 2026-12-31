@@ -469,7 +469,7 @@ int serialize_csv(const struct interval_record *rec)
 		fprintf(stderr,
 			"Error: CSV columns changed during sampling; stopped before "
 			"writing a mismatched row.\n"
-			"  Restart capture for the new capabilities, or use JSON "
+			"  Restart capture for the new capabilities, or use JSON/NDJSON "
 			"for changing column sets.\n");
 		return -1;
 	}

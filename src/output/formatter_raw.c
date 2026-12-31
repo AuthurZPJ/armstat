@@ -189,8 +189,8 @@ static void print_raw_cpuidle(const struct sys_snapshot *snapshot)
 static void print_raw_sensors(const struct sys_snapshot *snapshot)
 {
 	const char *device = get_uncore_freq_device_name();
-	const char *temp_policy = get_summary_temp_policy_name();
-	int count = snapshot->numa_temp_count;
+	const char *temp_policy = get_temp_policy_name();
+	int count = snapshot->temp_count;
 
 	printf("\nMemory read counter (cumulative bytes, not bandwidth)\n");
 	printf("  source: %s\n  memory_read[bytes]: ", raw_string(get_mem_bw_source_path()));
@@ -207,20 +207,28 @@ static void print_raw_sensors(const struct sys_snapshot *snapshot)
 		printf("  uncore_source: -\n");
 	printf("  uncore_frequency[Hz]: ");
 	print_raw_unsigned(snapshot->uncore_freq_hz, snapshot->uncore_freq_valid, 0);
-	printf("\n  temperature_policy: %s\n", raw_string(temp_policy));
+	printf("\n  temperature_policy: %s\n  temp_cpu_mapping: %s\n",
+	       raw_string(temp_policy),
+	       snapshot->temp_cpu_mapped ? "yes" : "no");
 	if (!count) {
 		printf("  temperature[mC]: -\n");
 		return;
 	}
-	printf("%6s %16s %s\n", "Node", "Temperature[mC]", "Source");
-	for (int node = 0; node < count; node++) {
-		printf("%6d ", node);
-		print_raw_signed(snapshot->numa_temps[node],
-				 snapshot->numa_temp_valid_mask & (1U << node), 16);
-		if (temp_policy && !strcmp(temp_policy, "thermal-zone-index"))
-			printf(" /sys/class/thermal/thermal_zone%d/temp\n", node);
-		else
-			printf(" -\n");
+	printf("%6s %-32s %18s %s\n", "Slot", "Label", "Temperature[mC]",
+	       "Source");
+	for (int slot = 0; slot < count; slot++) {
+		const char *label = get_temp_sensor_label(slot);
+		const char *path = get_temp_sensor_path(slot);
+		char fallback[16];
+
+		if (!label) {
+			snprintf(fallback, sizeof(fallback), "Temp%d", slot);
+			label = fallback;
+		}
+		printf("%6d %-32s ", slot, label);
+		print_raw_signed(snapshot->temps[slot],
+				 snapshot->temp_valid_mask & (1U << slot), 18);
+		printf(" %s\n", path ? path : "-");
 	}
 }
 
@@ -229,7 +237,7 @@ int serialize_raw_snapshot(const struct sys_snapshot *snapshot)
 	if (!snapshot || snapshot->effective_cpu_count < 0 ||
 	    snapshot->effective_cpu_count > MAX_CPUS ||
 	    snapshot->idle_state_count < 0 || snapshot->idle_state_count > MAX_IDLE_STATES ||
-	    snapshot->numa_temp_count < 0 || snapshot->numa_temp_count > 16) {
+	    snapshot->temp_count < 0 || snapshot->temp_count > 16) {
 		errno = EINVAL;
 		return -1;
 	}

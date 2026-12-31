@@ -8,9 +8,13 @@ duplicated between plot_sum.py and plot_cpu.py.
 Public interface:
     - FIELD_ALIASES: unified alias map (flat, scope-agnostic)
     - SeriesData / CpuSeriesData: loaded data containers
-    - load_summary_series(path, sample_range, fields=None) -> SeriesData
-    - load_cpu_series(path, sample_range, cpu_filter=None, fields=None) -> CpuSeriesData
+    - load_summary_series(path, sample_range, fields=None, start_time=..., end_time=...)
+        -> SeriesData
+    - load_cpu_series(path, sample_range, cpu_filter=None, fields=None,
+        start_time=..., end_time=...) -> CpuSeriesData
     - resolve_field_name(requested, available_fields) -> str
+    - resolve_common_field(requested, series_list, sources) -> str
+    - parse_time_bound / parse_time_window / sample_timestamp_ns
     - slice_summary_series / slice_cpu_series
     - count_csv_summary_samples / count_csv_cpu_samples
     - collect_numeric_fields (overloaded for both data shapes)
@@ -20,12 +24,14 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from plot_utils import (
     flatten_dict,
@@ -515,29 +521,180 @@ class FieldProjection:
         elif self.includes(prefix):
             out[prefix] = value
 
+NS_PER_SECOND = 1_000_000_000
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_ISO_FRACTION_RE = re.compile(r"\.(\d+)(?=[+-]\d{2}:\d{2}$|$)")
+
+
+def _finite_decimal(value: object) -> Optional[Decimal]:
+    """Read a finite numeric JSON/CSV value without losing integer precision."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return Decimal(str(value))
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        numeric = Decimal(text)
+    except InvalidOperation:
+        return None
+    return numeric if numeric.is_finite() else None
+
+
+def _normalize_iso_timestamp(value: str) -> Tuple[str, int]:
+    """Normalize ISO syntax for Python 3.10 and retain nanoseconds beyond us."""
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    # Normalize compact ISO offsets accepted by the loaders on newer Python.
+    text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
+    extra_ns = 0
+
+    def normalize_fraction(match: re.Match) -> str:
+        nonlocal extra_ns
+        digits = match.group(1)
+        if len(digits) > 6:
+            extra_ns = int(digits[6:9].ljust(3, "0"))
+        # Python 3.10 only accepts 3 or 6 fractional digits. The exporter emits
+        # nanoseconds; normalize this parsing copy and keep the extra digits.
+        return "." + digits[:6].ljust(6, "0")
+
+    return _ISO_FRACTION_RE.sub(normalize_fraction, text), extra_ns
+
+
+def _parse_iso_timestamp(value: str) -> Optional[Tuple[datetime, int]]:
+    text, extra_ns = _normalize_iso_timestamp(value)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d")
+        except ValueError:
+            return None
+    return parsed, extra_ns
+
+
+def _datetime_to_epoch_ns(parsed: datetime, extra_ns: int = 0) -> int:
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.astimezone()
+    delta = parsed.astimezone(timezone.utc) - _EPOCH
+    return (
+        (delta.days * 86400 + delta.seconds) * NS_PER_SECOND +
+        delta.microseconds * 1000 + extra_ns
+    )
+
+
+def _decimal_to_epoch_ns(seconds: Decimal) -> int:
+    value = (seconds * NS_PER_SECOND).to_integral_value(rounding=ROUND_FLOOR)
+    return int(value)
+
+
+def parse_time_bound(value: object, option: str = "--start-time") -> int:
+    """Parse a wall-clock bound to nanoseconds since the Unix epoch.
+
+    ISO 8601 values may carry an offset or be naive local times; bare numbers
+    are Unix seconds. The bound is parsed exactly enough to compare against
+    exported nanosecond timestamps at closed-interval endpoints.
+    """
+    invalid = SystemExit(
+        f"Invalid {option} value {value!r}. Use ISO 8601 such as "
+        "2026-03-28T10:40:00+08:00 (or a naive local time such as "
+        "2026-03-28T10:40:00), or Unix seconds such as 1774665600."
+    )
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise invalid
+        seconds = _finite_decimal(text)
+        if seconds is not None:
+            return _decimal_to_epoch_ns(seconds)
+        parsed = _parse_iso_timestamp(text)
+        if parsed is None:
+            raise invalid
+        return _datetime_to_epoch_ns(*parsed)
+
+    seconds = _finite_decimal(value)
+    if seconds is None:
+        raise invalid
+    return _decimal_to_epoch_ns(seconds)
+
+
+def parse_time_window(
+    start_time: Optional[object],
+    end_time: Optional[object],
+) -> Optional[Tuple[Optional[int], Optional[int]]]:
+    """Validate an optional closed wall-clock window in epoch nanoseconds."""
+    if start_time is None and end_time is None:
+        return None
+    start = (
+        parse_time_bound(start_time, "--start-time")
+        if start_time is not None else None
+    )
+    end = (
+        parse_time_bound(end_time, "--end-time")
+        if end_time is not None else None
+    )
+    if start is not None and end is not None and start > end:
+        raise SystemExit(
+            "--start-time must not be later than --end-time "
+            f"({start_time!r} > {end_time!r})."
+        )
+    return start, end
+
+
+def sample_timestamp_ns(timestamp: object = None,
+                        timestamp_ns: object = None,
+                        timestamp_iso: object = None) -> Optional[int]:
+    """Return a sample's real timestamp in epoch nanoseconds, if available."""
+    ns_value = _finite_decimal(timestamp_ns)
+    if ns_value is not None:
+        return int(ns_value.to_integral_value(rounding=ROUND_FLOOR))
+    seconds = _finite_decimal(timestamp)
+    if seconds is not None:
+        return _decimal_to_epoch_ns(seconds)
+    if isinstance(timestamp_iso, str) and timestamp_iso.strip():
+        parsed = _parse_iso_timestamp(timestamp_iso)
+        if parsed is not None:
+            return _datetime_to_epoch_ns(*parsed)
+    return None
+
+
+def sample_in_time_window(
+    sample_ns: int,
+    window: Tuple[Optional[int], Optional[int]],
+) -> bool:
+    start, end = window
+    return (
+        (start is None or sample_ns >= start) and
+        (end is None or sample_ns <= end)
+    )
+
+
+def _missing_timestamp_error(path: Path, sample_index: int) -> SystemExit:
+    return SystemExit(
+        f"{path} sample {sample_index} has no comparable timestamp; "
+        "cannot apply --start-time/--end-time. Use an export carrying "
+        "timestamp, timestamp_ns, or timestamp_iso data, or drop the time window."
+    )
+
+
 def parse_timestamp_timezone(timestamp_iso: object):
     if not isinstance(timestamp_iso, str) or not timestamp_iso.strip():
         return timezone.utc
-
-    value = timestamp_iso.strip()
-    if value.endswith(("Z", "z")):
-        value = f"{value[:-1]}+00:00"
-    # Normalize compact ISO offsets accepted by the loaders on newer Python.
-    value = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value)
-    # Python 3.10 only accepts 3 or 6 fractional digits. The exporter emits
-    # nanoseconds; normalize just this parsing copy to recover its UTC offset.
-    value = re.sub(
-        r"\.(\d+)(?=[+-]\d{2}:\d{2}$)",
-        lambda match: "." + match.group(1)[:6].ljust(6, "0"),
-        value,
-    )
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
+    parsed = _parse_iso_timestamp(timestamp_iso)
+    if parsed is None:
         return timezone.utc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
+    timestamp, _extra_ns = parsed
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         return timezone.utc
-    return parsed.tzinfo
+    return timestamp.tzinfo
 
 
 def sample_x_value(timestamp: object, sample_index: int,
@@ -554,6 +711,13 @@ def sample_x_value(timestamp: object, sample_index: int,
             return datetime.fromtimestamp(to_float(timestamp), tz=sample_timezone)
     except (OverflowError, OSError, ValueError):
         pass
+    if isinstance(timestamp_iso, str) and timestamp_iso.strip():
+        parsed = _parse_iso_timestamp(timestamp_iso)
+        if parsed is not None:
+            iso_time = parsed[0]
+            if iso_time.tzinfo is None or iso_time.utcoffset() is None:
+                iso_time = iso_time.astimezone()
+            return iso_time
     return sample_index
 
 
@@ -634,7 +798,8 @@ def validate_interval_number(value: object, expected: int, source: Path) -> None
         )
 
 
-def resolve_field_name(requested: str, available_fields: Iterable[str]) -> str:
+def resolve_field_name(requested: str, available_fields: Iterable[str],
+                       *, source: Optional[Path] = None) -> str:
     available = list(available_fields)
     if requested in available:
         return requested
@@ -659,10 +824,31 @@ def resolve_field_name(requested: str, available_fields: Iterable[str]) -> str:
         if normalize_field_name(field.rsplit(".", 1)[-1]) == normalized:
             return field
 
+    location = f" in {source}" if source is not None else ""
     raise SystemExit(
-        f"Unknown field '{requested}'. "
+        f"Unknown field '{requested}'{location}. "
         "Use --list-fields to inspect fields available in this export."
     )
+
+
+def resolve_common_field(requested: str, series_list: Sequence[object],
+                         sources: Sequence[Path]) -> str:
+    """Resolve one field name identically across every comparison input."""
+    if len(series_list) != len(sources):
+        raise ValueError("sources must match series_list.")
+    resolved = [
+        resolve_field_name(requested, series.numeric_fields, source=source)
+        for series, source in zip(series_list, sources)
+    ]
+    first = resolved[0]
+    for source, field in zip(sources[1:], resolved[1:]):
+        if field != first:
+            raise SystemExit(
+                f"Field '{requested}' resolves differently across inputs: "
+                f"'{first}' in {sources[0]} but '{field}' in {source}. "
+                "Use inputs with matching field names."
+            )
+    return first
 
 
 # ---------------------------------------------------------------------------
@@ -778,8 +964,11 @@ def validate_csv_row_shape(item: Dict[Optional[str], object],
 
 def load_json_summary(path: Path, sample_range: Optional[str] = None,
                       fields: Optional[Iterable[str]] = None,
-                      *, ndjson: bool = False, recover_tail: bool = False) -> SeriesData:
+                      *, start_time: Optional[object] = None,
+                      end_time: Optional[object] = None,
+                      ndjson: bool = False, recover_tail: bool = False) -> SeriesData:
     bounds = streaming_sample_bounds(sample_range)
+    window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
     rows: List[Dict[str, object]] = []
     x_values: List[object] = []
@@ -802,6 +991,15 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
         validate_interval_number(item.get("interval"), sample_index, path)
         if not sample_is_selected(sample_index, bounds):
             continue
+        if window is not None:
+            sample_ns = sample_timestamp_ns(
+                item.get("timestamp"), item.get("timestamp_ns"),
+                item.get("timestamp_iso"),
+            )
+            if sample_ns is None:
+                raise _missing_timestamp_error(path, sample_index)
+            if not sample_in_time_window(sample_ns, window):
+                continue
 
         row: Dict[str, object] = {}
         projection.flatten("", summary, row)
@@ -817,6 +1015,11 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
 
     parse_sample_range(sample_range, total_samples)
     if not rows:
+        if window is not None and total_samples > 0:
+            raise SystemExit(
+                f"{path} has no summary samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
         raise SystemExit(
             f"{path} does not contain summary records. "
             "Use summary JSON export, for example: armstat -S -f json -o summary.json"
@@ -854,8 +1057,11 @@ def csv_metric_columns(fieldnames: Iterable[str], mixed: bool, scope: str,
 
 
 def load_csv_summary(path: Path, sample_range: Optional[str] = None,
-                     fields: Optional[Iterable[str]] = None) -> SeriesData:
+                     fields: Optional[Iterable[str]] = None,
+                     *, start_time: Optional[object] = None,
+                     end_time: Optional[object] = None) -> SeriesData:
     bounds = streaming_sample_bounds(sample_range)
+    window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
     rows: List[Dict[str, object]] = []
     x_values: List[object] = []
@@ -884,6 +1090,15 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
             validate_schema_version(item.get("schema_version"), path)
             if not sample_is_selected(sample_index, bounds):
                 continue
+            if window is not None:
+                sample_ns = sample_timestamp_ns(
+                    item.get("timestamp"), item.get("timestamp_ns"),
+                    item.get("timestamp_iso"),
+                )
+                if sample_ns is None:
+                    raise _missing_timestamp_error(path, sample_index)
+                if not sample_in_time_window(sample_ns, window):
+                    continue
 
             row = {canonical: item[key] for key, canonical in metric_columns}
             row["__interval_index"] = sample_index
@@ -898,6 +1113,11 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
 
     parse_sample_range(sample_range, sample_index)
     if not rows:
+        if window is not None and sample_index > 0:
+            raise SystemExit(
+                f"{path} has no summary samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
         raise SystemExit(f"{path} does not contain summary rows.")
 
     x_values, x_label = finalize_x_axis(x_values, sample_values)
@@ -911,16 +1131,20 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
 
 def load_summary_series(path: Path, sample_range: Optional[str] = None,
                         fields: Optional[Iterable[str]] = None,
-                        *, recover_tail: bool = False) -> SeriesData:
+                        *, start_time: Optional[object] = None,
+                        end_time: Optional[object] = None,
+                        recover_tail: bool = False) -> SeriesData:
     try:
         export_format = detect_export_format(path)
         if recover_tail and export_format != "ndjson":
             raise SystemExit("--recover-tail is only supported for NDJSON input.")
         if export_format in {"json", "ndjson"}:
             return load_json_summary(path, sample_range, fields,
+                                     start_time=start_time, end_time=end_time,
                                      ndjson=export_format == "ndjson", recover_tail=recover_tail)
         if export_format == "csv":
-            return load_csv_summary(path, sample_range, fields)
+            return load_csv_summary(path, sample_range, fields,
+                                    start_time=start_time, end_time=end_time)
         raise SystemExit(
             f"Unsupported input format for {path}. "
             "Use summary JSON, NDJSON, or CSV exported by armstat."
@@ -953,8 +1177,11 @@ def slice_summary_series(series: SeriesData,
 def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
                          cpu_filter: Optional[Iterable[int]] = None,
                          fields: Optional[Iterable[str]] = None,
-                         *, ndjson: bool = False, recover_tail: bool = False) -> CpuSeriesData:
+                         *, start_time: Optional[object] = None,
+                         end_time: Optional[object] = None,
+                         ndjson: bool = False, recover_tail: bool = False) -> CpuSeriesData:
     bounds = streaming_sample_bounds(sample_range)
+    window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
     samples: List[Dict[int, Dict[str, object]]] = []
@@ -981,6 +1208,14 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
         sample: Dict[int, Dict[str, object]] = {}
         seen_cpu_ids: Set[int] = set()
         keep_sample = sample_is_selected(sample_index, bounds)
+        if keep_sample and window is not None:
+            sample_ns = sample_timestamp_ns(
+                item.get("timestamp"), item.get("timestamp_ns"),
+                item.get("timestamp_iso"),
+            )
+            if sample_ns is None:
+                raise _missing_timestamp_error(path, sample_index)
+            keep_sample = sample_in_time_window(sample_ns, window)
         for entry_index, cpu_entry in enumerate(cpus, start=1):
             if not isinstance(cpu_entry, dict):
                 raise SystemExit(
@@ -1021,6 +1256,11 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
 
     parse_sample_range(sample_range, total_samples)
     if not samples:
+        if window is not None and total_samples > 0:
+            raise SystemExit(
+                f"{path} has no per-CPU samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
         raise SystemExit(
             f"{path} does not contain per-CPU JSON records. "
             "Use CPU JSON export, for example: armstat -a -f json -o cpus.json"
@@ -1038,8 +1278,11 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
 
 def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
                         cpu_filter: Optional[Iterable[int]] = None,
-                        fields: Optional[Iterable[str]] = None) -> CpuSeriesData:
+                        fields: Optional[Iterable[str]] = None,
+                        *, start_time: Optional[object] = None,
+                        end_time: Optional[object] = None) -> CpuSeriesData:
     bounds = streaming_sample_bounds(sample_range)
+    window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
     samples: List[Dict[int, Dict[str, object]]] = []
@@ -1071,7 +1314,15 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
             if current_key is None:
                 return
             sample_index += 1
-            if sample_is_selected(sample_index, bounds):
+            keep_sample = sample_is_selected(sample_index, bounds)
+            if keep_sample and window is not None:
+                sample_ns = sample_timestamp_ns(
+                    current_key[1], current_key[2], current_key[3]
+                )
+                if sample_ns is None:
+                    raise _missing_timestamp_error(path, sample_index)
+                keep_sample = sample_in_time_window(sample_ns, window)
+            if keep_sample:
                 samples.append(current_sample)
                 x_values.append(sample_x_value(
                     current_key[1], sample_index, current_key[2], current_key[3]
@@ -1121,6 +1372,11 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
 
     parse_sample_range(sample_range, sample_index)
     if not samples:
+        if window is not None and sample_index > 0:
+            raise SystemExit(
+                f"{path} has no per-CPU samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
         raise SystemExit(f"{path} does not contain per-CPU rows.")
 
     for sample in samples:
@@ -1139,16 +1395,20 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
 def load_cpu_series(path: Path, sample_range: Optional[str] = None,
                     cpu_filter: Optional[Iterable[int]] = None,
                     fields: Optional[Iterable[str]] = None,
-                    *, recover_tail: bool = False) -> CpuSeriesData:
+                    *, start_time: Optional[object] = None,
+                    end_time: Optional[object] = None,
+                    recover_tail: bool = False) -> CpuSeriesData:
     try:
         export_format = detect_export_format(path)
         if recover_tail and export_format != "ndjson":
             raise SystemExit("--recover-tail is only supported for NDJSON input.")
         if export_format in {"json", "ndjson"}:
             return load_json_cpu_series(path, sample_range, cpu_filter, fields,
+                                        start_time=start_time, end_time=end_time,
                                         ndjson=export_format == "ndjson", recover_tail=recover_tail)
         if export_format == "csv":
-            return load_csv_cpu_series(path, sample_range, cpu_filter, fields)
+            return load_csv_cpu_series(path, sample_range, cpu_filter, fields,
+                                       start_time=start_time, end_time=end_time)
         raise SystemExit(
             f"Unsupported input format for {path}. "
             "Use CPU JSON, NDJSON, or CSV exported by armstat."

@@ -175,7 +175,8 @@ static double compute_cpu_temp_c(const struct sys_snapshot *raw,
 	int cpu_id;
 	int numa;
 
-	if (!raw || tracked_idx < 0 || !raw->numa_temp_valid_mask)
+	if (!raw || tracked_idx < 0 || !raw->temp_cpu_mapped ||
+	    !raw->temp_valid_mask)
 		return NAN;
 
 	cpu_id = get_cpu_id_by_tracked_idx(tracked_idx);
@@ -183,11 +184,11 @@ static double compute_cpu_temp_c(const struct sys_snapshot *raw,
 		return NAN;
 
 	numa = get_numa_node(cpu_id);
-	if (numa < 0 || numa >= raw->numa_temp_count ||
-	    !(raw->numa_temp_valid_mask & (1U << numa)))
+	if (numa < 0 || numa >= raw->temp_count ||
+	    !(raw->temp_valid_mask & (1U << numa)))
 		return NAN;
 
-	return raw->numa_temps[numa] / 1000.0;
+	return raw->temps[numa] / 1000.0;
 }
 
 static void materialize_cpu_rows(struct interval_record *rec,
@@ -243,16 +244,16 @@ static void materialize_packages(struct interval_record *rec,
 		rec->packages[i] = stats->packages[i];
 }
 
-static void materialize_numa_temps(struct interval_record *rec,
-				   const struct sys_snapshot *raw)
+static void materialize_temps(struct interval_record *rec,
+			      const struct sys_snapshot *raw)
 {
-	rec->numa_temp_count = raw ? raw->numa_temp_count : 0;
-	rec->numa_temp_valid_mask = raw ? raw->numa_temp_valid_mask : 0;
-	if (rec->numa_temp_count > 16)
-		rec->numa_temp_count = 16;
+	rec->temp_count = raw ? raw->temp_count : 0;
+	rec->temp_valid_mask = raw ? raw->temp_valid_mask : 0;
+	if (rec->temp_count > 16)
+		rec->temp_count = 16;
 
-	for (int i = 0; i < rec->numa_temp_count; i++)
-		rec->numa_temps[i] = raw->numa_temps[i];
+	for (int i = 0; i < rec->temp_count; i++)
+		rec->temps[i] = raw->temps[i];
 }
 
 static void materialize_summary_idle_states(struct interval_record *rec,
@@ -328,7 +329,7 @@ struct interval_record *build_interval_record(
 	materialize_cpu_rows(rec, raw, stats, cpu_row_count);
 	if (!section_is_summary_mode() && section_emit_package())
 		materialize_packages(rec, stats);
-	materialize_numa_temps(rec, raw);
+	materialize_temps(rec, raw);
 	if (summary_idle_states_are_emitted())
 		materialize_summary_idle_states(rec, raw, tracked_count);
 

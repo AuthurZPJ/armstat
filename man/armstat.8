@@ -1,4 +1,4 @@
-.TH ARMSTAT 8 "October 11, 2026" "armstat" "System Administration"
+.TH ARMSTAT 8 "December 30, 2026" "armstat" "System Administration"
 .SH NAME
 armstat \- ARM64 server interval monitor
 .SH SYNOPSIS
@@ -28,7 +28,8 @@ Requested interval, default 1.0. Accepted range: 0.000001 to 31536000 seconds.
 Formulas use the measured duration.
 .TP
 .BI \-n ", " \-\-num_iterations " count"
-Number of visible samples. Zero, the default, runs until interrupted.
+Number of visible samples. Zero, the default, runs until interrupted; use a
+bounded count for automation.
 .TP
 .BI \-N ", " \-\-header_iterations " count"
 Override automatic text headers. A positive value repeats them every N
@@ -50,7 +51,10 @@ Select \fBauto\fR, \fBprocstat\fR, \fBschedstat\fR, or \fBtask-clock\fR.
 Default: auto. See METRICS.
 .TP
 .BI \-o ", " \-\-out " file"
-Write statistics to a file. Command stdout and stderr retain their destinations.
+Write statistics or discovery output to a file. Command stdout and stderr
+retain their destinations. The value \fB-\fR writes to stdout instead of
+creating a file; command mode rejects it and paths resolving to stdout such as
+\fB/dev/stdout\fR because child stdout and statistics would share one stream.
 .TP
 .B \-q, \-\-quiet
 Omit only the startup banner; keep text headers, timestamps, and interval
@@ -64,6 +68,10 @@ Immediately print one raw proc/sysfs diagnostic snapshot and exit, without
 waiting for an interval. Counters are cumulative and sensors are current;
 no interval rates or percentages are calculated. Only text is supported.
 CPU filtering applies, but view and field selections do not restrict the dump.
+The temperature section prints temperature_policy and temp_cpu_mapping, then
+Slot/Label/Temperature[mC]/Source rows; Source is the sensor path and
+unavailable readings print '-'. With no temperature sensors it prints
+temperature[mC]: -.
 Cannot be combined with a command, explicit \fB-i\fR or \fB-n\fR,
 \fB--probe\fR, \fB-l\fR, or explicit PMU/IPC requests.
 Quiet and header-repeat options do not alter the diagnostic body.
@@ -79,15 +87,18 @@ for the full base view. Both attempt IPC without displaying raw event counters.
 .TP
 .BI \-f ", " \-\-format " format"
 Output format: \fBtext\fR (default), \fBjson\fR, \fBndjson\fR, or \fBcsv\fR.
+\fB--probe\fR and \fB--list\fR accept only \fBtext\fR or \fBjson\fR.
 .TP
 .BI \-s ", " \-\-show " items"
 Select comma-separated groups or exact fields. The first option starts a
 whitelist, retaining explicit \fB-p\fR, \fB-I\fR, and \fB-J\fR requests.
 Repeated options form a union, including the full \fB-s all\fR selection,
-without restoring unrelated groups hidden by \fB-H\fR.
+without restoring unrelated groups hidden by \fB-H\fR. Explicitly selecting a
+hidden group or field restores it.
 .TP
 .BI \-H ", " \-\-hide " items"
-Hide comma-separated groups or exact fields.
+Hide comma-separated groups or exact fields. A later explicit \fB-s\fR
+selection of the same group or field restores it.
 .TP
 .BI \-p ", " \-\-pmu-events " events"
 Select comma-separated PMU events. Unknown or duplicate names and lists over
@@ -102,20 +113,32 @@ lists with both events.
 Add estimated interval energy in joules alongside power in mW.
 .TP
 .B \-l, \-\-list
-List groups, field IDs, scopes, types, units, labels, JSON keys, and PMU names.
-Stable field IDs are recommended for scripts.
+List groups, exact fields, and PMU events as static metadata. Text is the
+default; \fB-f json\fR emits \fBlist_schema_version: 1\fR with groups, fields,
+and PMU events; \fB-o\fR writes the listing. Does not initialize collection or
+probe the platform. Measurement/view options are accepted but ignored; invalid
+values or combinations still fail argument parsing. Accepts only text/json
+formats and conflicts with \fB--probe\fR, \fB-D\fR, command mode, and
+non-text/json formats.
 .TP
 .B \-P, \-\-no-perf
-Disable perf-backed PMU collection and the perf check in \fB--probe\fR.
+Disable perf-backed PMU collection and perf probing in \fB--probe\fR.
+With \fB--probe\fR, the report sets \fBno_perf\fR and skips perf probing.
 Explicit PMU or IPC requests are parameter errors with this option,
 regardless of option order. Busy/Idle source selection is unchanged.
 .TP
 .B \-\-probe
-Report topology, data sources, candidate counts, Busy/Idle policy, idle-state
-names, and basic PMU availability. The key-value contract has
-\fBprobe_schema_version: 1\fR. The PMU check opens cycles on the first selected
-CPU only; it does not verify every event on every CPU.
-Discovery is independent of \fB-s\fR/\fB-H\fR selection.
+Report platform identity, topology, sources, candidate counts, temperature
+policy and sensors, cpufreq availability, Busy/Idle policy, idle-state names,
+and open-only PMU results.
+Text is the default and begins with \fBarmstat probe\fR and
+\fBprobe_schema_version: 2\fR; \fB-f json\fR emits one JSON object; \fB-o\fR
+writes the report. PMU checks open cycles and any explicitly requested event
+group on the first selected CPU only; they do not verify scheduling or per-CPU
+availability. Discovery is independent of \fB-s\fR/\fB-H\fR selection. Cannot
+be combined with \fB-i\fR, \fB-n\fR, \fB-N\fR, \fB-J\fR, \fB-l\fR, \fB-D\fR,
+command mode, or non-text/json formats; \fB-P\fR conflicts with explicit
+PMU/IPC requests. See PROBE AND LIST.
 .TP
 .B \-d, \-\-debug
 Show initialization and runtime diagnostics on stderr. Interval mode reports
@@ -149,8 +172,9 @@ idle-usage automatically enable CPU rows.
 \fBMemBW\fR is opt-in: use \fB-s membw\fR (or \fBmem\fR) or \fB-s mem_bw\fR,
 alone or combined with other selections. Default, \fB-S\fR, \fB-a\fR, and
 \fB-s all\fR do not enable it; use \fB-s all,membw\fR to include it.
-\fB-s cpu\fR alone supplies common per-CPU frequency, utilization, LPI residency,
-and temperature without SUM. Combined selections use the requested fields and
+\fB-s cpu\fR alone supplies common per-CPU frequency, utilization, LPI
+residency, and available IPC without SUM; CPU Temp appears only in legacy
+thermal-zone-index mode. Combined selections use the requested fields and
 scopes. These defaults preserve explicit \fB-H\fR exclusions.
 Independent \fB-p\fR, \fB-I\fR, and \fB-J\fR requests retain required SUM
 output.
@@ -160,9 +184,10 @@ the CPU shortcut; \fB-s cpu -a\fR selects the expanded live view.
 Package rows are hidden by default; select \fBpkg\fR, \fBpackage\fR,
 or an exact field such as \fBpkg_freq_mhz\fR to request them. CPU package
 topology remains available for identification and plotting.
-Unknown items and selections that cannot emit any row fail at startup.
-If capability discovery leaves the selected view with only CPU row IDs and
-no data columns, startup fails.
+Unknown items fail at startup and point to \fB--list\fR. Selections that cannot
+emit any row fail at startup; when capability discovery leaves only CPU row IDs
+and no data columns, the error prints Next hints for \fB--list\fR,
+\fB--probe\fR, and \fB-S\fR/summary fields.
 .PP
 \fB--cpu\fR filters collection and CPU-derived aggregates, including perf
 resources. Global counters and platform sensors retain their own scope.
@@ -177,16 +202,22 @@ interval on completion. Statistics cover the selected CPUs and platform
 sources; the window includes small collection, launch, and wait overheads.
 They describe system activity rather than only the command's process.
 They go to stderr by default,
-while the command keeps its original stdout and stderr. Use \fB-o\fR for
-machine output to prevent command stderr from mixing with statistics.
+while the command keeps its original stdout and stderr. With \fB-f json\fR,
+\fBndjson\fR, or \fBcsv\fR, use \fB-o FILE\fR; otherwise statistics and child
+stderr share the same stream.
 Explicit \fB-i\fR, \fB-n\fR, \fB-D\fR, \fB--probe\fR, and \fB-l\fR
 conflict with command mode.
+.B \-o -
+and stdout aliases such as /dev/stdout are rejected in command mode; omit
+\fB-o\fR to keep statistics on stderr, or use \fB-o FILE\fR.
 .PP
 Initialization failure prevents command execution. A successful measurement
-is output even when the command fails. INT, TERM, HUP, and QUIT are forwarded
-to its process group, which is reaped; foreground terminal access and shell
-job control are preserved. If CPU hotplug resets the measurement window,
-monitoring fails instead of emitting an invalid interval. See EXIT STATUS.
+is output even when the command fails. INT, TERM, and QUIT are forwarded to its
+process group, which is reaped. HUP is forwarded the same way unless an
+inherited SIG_IGN is preserved; then both armstat and the command keep HUP
+ignored (for example under nohup). Foreground terminal access and shell job
+control are preserved. If CPU hotplug resets the measurement window, monitoring
+fails instead of emitting an invalid interval. See EXIT STATUS.
 .SH OUTPUT
 The first periodic result follows one complete interval. Sampling uses monotonic
 clock deadlines; an overrun skips missed deadlines instead of issuing catch-up
@@ -204,6 +235,29 @@ CPU rows use real Linux IDs and are sorted by ID. Package rows group selected
 CPUs by physical package ID. SUM averages valid CPU frequency and Busy/Idle
 values. Each SUM LPI state requires valid data from every selected CPU; summary
 PMU likewise requires every CPU group and sums their interval counts.
+.SH SIGNALS
+Interval mode handles INT, TERM, HUP, and QUIT gracefully. Handlers are
+installed before collector initialization. INT, TERM, and QUIT stop the capture
+even when a non-interactive shell started armstat in the background with those
+signals ignored. An inherited HUP ignore is preserved so nohup-style runs keep
+going. A stop request interrupts an interval sleep; if collection or output is
+already in progress, that interval completes first. armstat then flushes
+completed output and closes a JSON array. NDJSON and CSV contain only complete
+flushed records; CSV can be empty if no interval completed.
+.PP
+An unbounded capture (\fB-n 0\fR) exits 0 after a stop request. If a bounded
+capture (\fB-n N\fR) is interrupted before N intervals, it also exits 0 after
+writing the completed samples and prints a diagnostic on stderr:
+.PP
+.RS
+armstat: interrupted by SIGTERM after 2 of 5 requested intervals
+.RE
+.PP
+The completed count can be 0; JSON is then [].
+Automation that requires a complete bounded capture should check this
+diagnostic or the sample count. Command mode follows the same inherited-HUP
+rule: INT, TERM, and QUIT are forwarded to the command's process group, and the
+command's exit status is preserved as described in COMMAND MODE and EXIT STATUS.
 .SH TURBOSTAT MIGRATION
 Long options use the canonical spellings shown above, including underscores
 and capitalized Summary, Joules, and Dump. Previous spellings and \fB-O\fR
@@ -237,7 +291,8 @@ its compatibility alias.
 100. \fBLPI-N_usage\fR is per-CPU stateN/usage delta per second.
 States are independent of Idle% and column visibility; no residual is
 redistributed and there is no default IdleGap column. States 0 through 7 are
-exposed. \fB--probe\fR maps each field to the kernel state name.
+exposed as columns. \fB--probe\fR maps each discovered state up to 16 to its
+kernel state name.
 Time settles on state exit, so a long idle period may report zero in earlier
 windows and more than 100% on exit. Values are not capped. Software accounting
 does not prove the hardware reached the requested state. Missing, disabled,
@@ -249,9 +304,14 @@ in mW, shown in SUM. \fBEnergy\fR estimates interval joules from this mean
 and measured duration; it is not a cumulative energy counter.
 .TP
 .B Temperature
-\fBTemp0\fR through \fBTemp3\fR follow the NUMA/die sensor mapping in
-ENVIRONMENT. CPU \fBTemp\fR uses the CPU's NUMA temperature. Units are degrees
-Celsius; this backend does not provide per-core temperature or power.
+\fBtemp_vdie0\fR through \fBtemp_vdie3\fR (text labels follow discovered sensor
+labels, JSON/CSV keys temp0 through temp3) are summary slots 0 through 3.
+Text labels replace spaces, tabs, and control characters with '_', truncate to
+31 bytes, fall back to TempN, and receive #2/#3 suffixes if they still collide.
+Slots without a sensor are hidden.
+Default sensors mode hides CPU \fBTemp\fR; legacy thermal-zone-index restores it
+from the CPU's NUMA node. Units are degrees Celsius; this backend does not
+provide per-core temperature or power. See ENVIRONMENT for policy discovery.
 .TP
 .B Other counters
 \fBMemBW\fR is memory-read counter delta per second in MiB/s.
@@ -298,10 +358,109 @@ PMU usually requires root or permissive perf_event_paranoid. File-descriptor
 use grows with CPUs and events. Armstat attempts to raise its soft
 RLIMIT_NOFILE within the hard limit; reduce CPUs or events if capacity remains
 insufficient.
+.PP
+A group can open successfully yet never be scheduled when it requests more
+events than the PMU implements or another perf user blocks it. An interval is
+unscheduled when enabled time advanced while running time did not. The all-CPU
+and partial diagnostics are independent: each requires two consecutive
+intervals of its kind, warns once per episode, and is reset and re-armed by any
+interval that is not of its kind; a fully scheduled interval re-arms both. The
+strong warning covers every measured CPU (one with a nonzero enabled-time
+delta). The lighter warning reports unscheduled and measured CPU counts, marks
+per-CPU counters unavailable on those CPUs, and notes that summary PMU/IPC
+requires all selected CPUs. Affected PMU columns are unavailable for those
+intervals; reduce the event list. Explicit \fB-p\fR, \fB-I\fR, or explicit
+PMU/IPC selection warns without \fB-d\fR; automatic IPC warns only with
+\fB-d\fR. The baseline read is not classified; evaluation starts with the next
+read. Explicit request failures name the likely cause: perf permissions,
+RLIMIT_NOFILE, an unavailable CPU or event, or an event this PMU does not
+support. Automatic IPC reports failures only with \fB-d\fR.
+.SH PROBE AND LIST
+\fB--probe\fR reports platform identity, topology, candidate sources,
+temperature policy and sensors, cpufreq availability, Busy/Idle policy,
+idle-state names, and open-only PMU results. Text is the default and starts
+with \fBarmstat probe\fR and
+\fBprobe_schema_version: 2\fR. \fB-f json\fR emits one JSON object with the
+same version and nested \fBcpu\fR, \fBidle\fR, \fBbusy_source\fR, \fBcpufreq\fR,
+\fBuncore_frequency\fR, \fBpackage_power\fR, \fBtemperature\fR,
+\fBmemory_bandwidth\fR, and \fBpmu\fR objects; identity fields and
+\fBnohz_full_cpus\fR are top-level scalars. \fB-o\fR writes either form.
+.PP
+Identity fields are armstat_version, hostname, arch, kernel_release, cpu_model,
+cpu_implementer, cpu_part, midr, euid, and perf_event_paranoid. Missing optional
+identity and topology values print unavailable and are null in JSON; absent
+source/device keys are omitted in text and null in JSON. CPU topology reports
+online, tracked, and selected CPUs (text uses ranges, JSON an array; tracked
+counts the selected set), sockets, cores_per_socket, cpus_per_core, and
+numa_nodes. Idle fields cover
+idle_backend, busy_source_requested, busy_source_effective, nohz_full_cpus,
+idle_states, and idle_state_N_name; names cover every discovered state up to
+16, while visible LPI columns remain 0-7.
+.PP
+cpufreq fields are cpufreq_cpu, cpufreq_driver, cpufreq_cpuinfo_cur_freq,
+cpufreq_scaling_cur_freq, and freq_source (JSON: available, cpu, driver,
+cpuinfo_cur_freq, scaling_cur_freq, source). When no selected CPU is available,
+text prints unavailable and JSON uses available: false with null fields;
+otherwise available is true and cpu is the first selected CPU, with driver
+possibly null (unavailable in text). Current Freq still reads only
+cpuinfo_cur_freq; scaling_cur_freq reports availability only and is not a
+fallback. Candidate discovery reports uncore_freq_supported, optional
+uncore_freq_device/uncore_freq_mhz, uncore_freq_candidates and
+uncore_freq_candidate_N; package_power_mw (or unavailable; JSON available
+false/mw null), optional
+package_power_source, package_power_candidates, package_power_candidate_N and
+package_power_note; mem_bw_supported, optional mem_bw_source,
+mem_bw_candidates, mem_bw_candidate_N and mem_bw_note. JSON arrays are
+candidates (uncore_frequency, package_power, memory_bandwidth); candidate
+arrays hold at most 16 entries.
+.PP
+Temperature discovery reports temperature_policy, temp_cpu_mapping (yes/no),
+temp_sensors (present count), per_core_power (yes/no), and one group per
+present sensor in ascending slot order: temp_sensor_<i>_slot, _label,
+_source, _path, _value_mc (integer or
+unavailable), plus _numa_node only in legacy mode. The label is the discovered
+label before summary-header sanitization. Index i is the enumeration
+index; slot may be sparse in legacy mode. JSON temperature has policy,
+cpu_temp_mapping (boolean), sensor_count, per_core_power (boolean), and
+sensors (slot, label, source, path, value_mc or null, numa_node or null);
+source is thermal_zone or
+hwmon. policy is sensors, thermal-zone-index, or none (auto reports sensors,
+disabled reports none). The sensor list holds at most 16 entries;
+sensor_count counts present sensors, not the slot span.
+.PP
+PMU fields are pmu_cycles, pmu_probe_cpu, pmu_cycles_errno,
+pmu_requested_events, pmu_requested_open, pmu_requested_errno, and pmu_note
+(JSON: no_perf, cycles, probe_cpu, cycles_errno, cycles_error,
+requested_events, requested_open, requested_errno, requested_error, note).
+Text error fields print none or errno (strerror); absent requested fields print
+none/unavailable, while JSON uses null. pmu_note reflects both the cycles and
+requested-group open outcomes and stays disabled under \fB-P\fR.
+Probe is open-only: cycles and any explicitly requested event group are opened
+on the first selected CPU and closed; scheduling and per-CPU availability are
+verified only during capture. Explicit \fB-p\fR, \fB-I\fR, or explicit PMU/IPC
+selection populates the requested fields. \fB-P\fR skips perf probing and sets
+no_perf. \fB-c\fR limits selected CPUs, \fB-B\fR sets the Busy/Idle hint,
+\fB-d\fR is accepted, and \fB-o\fR writes the report. \fB-s\fR/\fB-H\fR do not
+restrict discovery. \fB--probe\fR cannot be combined with \fB-i\fR, \fB-n\fR,
+\fB-N\fR, \fB-J\fR, \fB-l\fR, \fB-D\fR, command mode, or non-text/json formats;
+\fB-P\fR conflicts with explicit PMU/IPC requests.
+.PP
+\fB--list\fR is static metadata from the field registry; it does not initialize
+collection or probe the platform. Text lists groups, exact fields, and PMU
+events. Each text field row ends with a groups= column listing its column
+groups. \fB-f json\fR emits list_schema_version 1 with groups, fields (id,
+scope, type, unit, label, json_key, groups), and pmu_events. \fB-o\fR writes
+the listing. Measurement/view options are accepted but do not change it;
+invalid values or combinations still fail argument parsing. \fB--list\fR
+accepts only text/json formats and cannot be combined with \fB--probe\fR,
+\fB-D\fR, command mode, or non-text/json formats.
+Because \fB--list\fR is static, its temperature labels are the default TempN
+labels; runtime text headers use discovered sensor labels.
 .SH EXPORTS
 JSON, NDJSON, and CSV use \fBschema_version=9\fR. Bundled plotting loaders
 accept only that version. LPI fields contain independent sysfs statistics;
 version 8's residual-adjusted values cannot be interpreted as version 9 data.
+Probe and list schemas are separate; see PROBE AND LIST.
 .PP
 Every interval or CSV row carries schema_version, one-based interval number,
 duration_us, timestamp, timestamp_ns, and timestamp_iso. The timestamps describe
@@ -338,6 +497,18 @@ after initialization, baseline collection, and output-buffer allocation
 succeed. Later errors retain the written prefix and return nonzero.
 Starting a new capture overwrites the selected output file.
 .PP
+The bundled plotting helpers accept one or more inputs. Multiple inputs overlay
+captures for comparison; repeat \fB--label\fR once per input (defaults are file
+stems, with duplicates numbered). \fB--start-time\fR and \fB--end-time\fR select
+a closed wall-clock window as ISO 8601 (offset or naive local time) or Unix
+seconds, applied after \fB--sample-range\fR to each input. Summary comparisons
+require identical resolved fields or presets; CPU comparisons overlay the
+intersection of selected CPUs after \fB--cpu-filter\fR is applied to every
+input. \fB--group-by\fR and \fB--top\fR are single-input options, and
+\fB--list-fields\fR/\fB--list-cpus\fR accept only one input. Automatic
+comparison output names start with \fBcompare__\fR; a single input keeps its
+existing output name and legend unless \fB--label\fR is supplied.
+.PP
 Slow configuration reads share verified cpufreq policies and use a measured
 time budget. Current frequency still uses per-CPU reads. Failed or expired
 Min/Max/Governor/Boost values are unavailable; slow refresh does not guarantee
@@ -345,11 +516,30 @@ that every configuration change appears within five seconds.
 .SH ENVIRONMENT
 .TP
 .B ARMSTAT_TEMP_POLICY
-Default \fBthermal-zone-index\fR maps thermal_zoneN/temp to TempN and NUMA/die
-N. Sparse node IDs and signed temperatures are preserved. \fBnone\fR or
-\fBdisabled\fR turns off summary temperature discovery. Unknown values fail
-startup. Disable this mapping when it does not describe the server's sensors.
+Default \fBsensors\fR (\fBauto\fR is an alias) discovers labeled sensors
+independent of NUMA: thermal_zoneN/temp in numeric order (label from type,
+fallback thermal_zoneN), then hwmonN/tempM_input in numeric order (label
+<chip>/<sensor> from hwmon name and tempM_label, fallbacks hwmonN and tempM),
+filling slots 0-15. Duplicate labels get #2, #3, and so on. CPU Temp is hidden
+in this mode. \fBthermal-zone-index\fR is a legacy compatibility mode: it maps
+thermal_zoneN/temp to slot and NUMA node N only when
+/sys/devices/system/node/nodeN exists, ignores hwmon, keeps sparse slots, and
+restores CPU Temp via each CPU's NUMA node when sensors are found. \fBnone\fR
+or \fBdisabled\fR
+disables temperature discovery; disabled reports policy none. Unknown values
+fail startup with an error listing sensors, auto, thermal-zone-index, none, and
+disabled. Signed temperatures are preserved; per-core temperature is not
+provided.
 .SH LIMITATIONS
+armstat is an interval sampler for ARM64 Linux servers. It is not a replacement
+for cpupower (frequency and governor policy management), lm-sensors (full sensor
+discovery and configuration), or perf (arbitrary event tracing and call stacks).
+It is not a daemon, remote collector, time-series database, or web dashboard,
+and it does not provide per-core power or temperature. Probe and list output are
+discovery sidecars, not embedded capture metadata; open-only PMU results do not
+prove scheduling or every-CPU availability. Confirm telemetry on each target
+model; VM/container runs verify portability and contracts only.
+.PP
 Power requires exactly one power_meter/power1_average source; memory bandwidth
 requires exactly one mem_bytes_read source. Ambiguous discovery remains
 unavailable and is reported by --probe. Without cpuidle, LPI columns are
@@ -362,10 +552,14 @@ Hardware telemetry and sustained behavior require validation on the actual
 server; VM execution verifies portability and contracts only.
 .PP
 Frequency and idle counters may retain descriptors per CPU and state.
+Temperature sensors (up to 16) fit within the 64-slot runtime reserve.
 Resource acceptance must include these caches as well as perf descriptors;
 the source-tree reference describes target soak tests and limits.
 .SH EXIT STATUS
 Without a command, zero means the operation and checked output flush succeeded.
+An interval capture stopped by INT, TERM, HUP, or QUIT also exits 0; a bounded
+capture interrupted before its requested count reports the completed count on
+stderr (see SIGNALS).
 One means invalid arguments, initialization or collection failure, an unusable
 selection, or an output write/finalization failure. Closed pipes are handled
 as EPIPE so resources are cleaned up before exit.
@@ -378,6 +572,9 @@ one, overriding the command status.
 .nf
 armstat --probe
 armstat -P --probe
+armstat --probe -f json -o probe.json
+armstat --probe -I -f json
+armstat --list -f json -o fields.json
 armstat -D -c 0-3
 armstat -n 1
 armstat -q -- sleep 2
@@ -386,6 +583,8 @@ armstat -i 1 -n 5
 armstat -S -a -i 1 -n 10
 armstat -a --cpu 0-3
 armstat -s cpu
+armstat -s temp
+ARMSTAT_TEMP_POLICY=thermal-zone-index armstat -s cpu,temp
 armstat -s cpu,freq,idle
 armstat -s freq-config
 armstat -s idle-usage
@@ -394,10 +593,14 @@ armstat -s pkg_freq_mhz
 armstat -I
 armstat -S -a -f json -o summary.json -i 1 -n 60
 armstat -S -a -f ndjson -o summary.ndjson -i 1
+armstat -a -f ndjson -o capture.ndjson -i 1 -n 60
 armstat -a -f csv -o cpus.csv -i 1 -n 60
 armstat-plot-summary summary.json --preset freq
 armstat-plot-summary summary.ndjson --preset freq --recover-tail
 armstat-plot-cpu cpus.csv --preset busy --top 8
+armstat-plot-summary before.json after.json --preset freq --label before --label after
+armstat-plot-cpu before.csv after.csv --y busy --start-time 2026-03-28T10:40:00+08:00
+armstat -S -s freq -f json -o - -n 1
 .fi
 .SH FILES
 The installed README and integration reference are under
