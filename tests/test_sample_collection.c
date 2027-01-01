@@ -967,18 +967,43 @@ static void test_uncore_uid_parsing_slots_and_reads(void)
 	assert(unlink(path) == 0);
 }
 
+static void join_uncore_path(char *out, size_t out_len,
+			     const char *first, const char *second,
+			     const char *third)
+{
+	size_t first_len = strlen(first);
+	size_t second_len = strlen(second);
+	size_t third_len = third ? strlen(third) : 0;
+	size_t total = first_len + 1 + second_len +
+		(third ? 1 + third_len : 0);
+	size_t pos = 0;
+
+	assert(total < out_len);
+	memcpy(out, first, first_len);
+	pos = first_len;
+	out[pos++] = '/';
+	memcpy(out + pos, second, second_len);
+	pos += second_len;
+	if (third) {
+		out[pos++] = '/';
+		memcpy(out + pos, third, third_len);
+		pos += third_len;
+	}
+	out[pos] = '\0';
+}
+
 static void make_uncore_device(const char *root, const char *name,
 			       int with_cur_freq)
 {
 	char dir[512];
-	char path[512];
+	char path[1024];
 	int fd;
 
-	snprintf(dir, sizeof(dir), "%s/%s", root, name);
+	join_uncore_path(dir, sizeof(dir), root, name, NULL);
 	assert(mkdir(dir, 0700) == 0);
 	if (!with_cur_freq)
 		return;
-	snprintf(path, sizeof(path), "%s/cur_freq", dir);
+	join_uncore_path(path, sizeof(path), dir, "cur_freq", NULL);
 	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	assert(fd >= 0);
 	assert(write(fd, "1800000000\n", 11) == 11);
@@ -988,13 +1013,13 @@ static void make_uncore_device(const char *root, const char *name,
 static void remove_uncore_device(const char *root, const char *name,
 				 int with_cur_freq)
 {
-	char path[512];
+	char path[1024];
 
 	if (with_cur_freq) {
-		snprintf(path, sizeof(path), "%s/%s/cur_freq", root, name);
+		join_uncore_path(path, sizeof(path), root, name, "cur_freq");
 		assert(unlink(path) == 0);
 	}
-	snprintf(path, sizeof(path), "%s/%s", root, name);
+	join_uncore_path(path, sizeof(path), root, name, NULL);
 	assert(rmdir(path) == 0);
 }
 
