@@ -1330,6 +1330,11 @@ armstat -S -f ndjson -o summary.ndjson -i 1
 armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
 armstat-plot-summary summary.json --y power --y2 temp0
 armstat-plot-cpu cpus.csv --preset busy --top 8
+armstat-plot-cpu cpus.csv --preset freq --cpu-filter 0-3
+armstat -S -s idle -f json -o idle.json -i 1 -n 60
+armstat-plot-summary idle.json --preset busy-bounds
+armstat -s sysstat -f json -o sysstat.json -i 1 -n 60
+armstat-plot-cpu sysstat.json --preset irq --top 8
 armstat-plot-summary before.json after.json --preset freq \
   --label before --label after
 armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
@@ -1337,37 +1342,138 @@ armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
   --end-time 2026-03-28T10:45:00+08:00
 ```
 
-Default exports contain common fields only. Summary presets `freq`, `power`,
-`temp`, and `power-temp` resolve from default common exports when their sources
-exist; `idle-lpi` requires `idle_percent` plus exported LPI state fields, and
-`sysstat` requires `ctx_switches`, `interrupts`, and `soft_interrupts` (with
-optional `mem_bw`).
-Capture those with `-s idle` and `-s sysstat` (or `-a`/`--all`/`-s all`, which
-now include MemBW and package rows as well). The CPU IRQ and busy-bound fields do
-not change presets: summary `sysstat` still uses summary CtxSw/IRQs/SoftIRQs
-(plus optional MemBW) and does not require CPU IRQ. CPU presets `freq`, `busy`,
-and `ipc` work with `--with-cpu` common CPU rows; CPU `idle` and `iowait` need CPU
-idle fields, for example `-s cpu,idle` or `-a`/`--all`/`-s all`. Presets remain
-field-driven and report missing fields exactly as before; `--list-fields` shows
-what an export contains.
+Default exports contain common fields only. Summary presets are `freq`, `power`,
+`temp`, `power-temp`, `idle-lpi`, `busy-bounds`, and `sysstat`:
+
+| Preset | Fields | Capture |
+|---|---|---|
+| `freq` | `freq` | default common `-S` when cpufreq exists |
+| `power` | `power` | default common `-S` when a power source exists |
+| `temp` | exported `temp0`–`temp3` | default common `-S` when temperature sensors exist |
+| `power-temp` | `power` (left), exported `temp0`–`temp3` (right) | default common `-S` when both sources exist |
+| `idle-lpi` | `busy_percent`, `idle_percent`, exported `lpi0`–`lpi7` | `-S -s idle` (or `-a`/`--all`) |
+| `busy-bounds` | `total_busy_percent`, `any_busy_min_percent`, `any_busy_max_percent` | `-S -s idle` (or `-a`/`--all`) |
+| `sysstat` | `ctx_switches`, `interrupts`, `soft_interrupts`; optional `mem_bw` right axis | `-S -s sysstat` (or `-a`/`--all`) |
+
+CPU presets are `freq`, `idle`, `busy`, `iowait`, `ipc`, and `irq`:
+
+| Preset | Field | Capture |
+|---|---|---|
+| `freq`, `busy` | `freq`, `busy_percent` | `--with-cpu` common CPU rows |
+| `idle`, `iowait` | `idle_percent`, `iowait_percent` | `-s cpu,idle` (or `-a`/`--all`) |
+| `ipc` | `ipc` | PMU events, for example `-p cycles,instructions --with-cpu` (PMU access) |
+| `irq` | `irq` (per-CPU IRQ) | `-s sysstat` (or `-a`/`--all`) |
+
+`-s`/`-a` captures that need CPU rows also emit summary rows unless `-S` is
+given. CPU `temp` was removed: CPU rows never carry temperature, `--preset temp`
+errors with guidance to use `armstat-plot-summary --preset temp` on a summary
+export, and generic CPU `temp` fields never resolve. CPU LPI states remain
+explicit (`--y lpi0`...`lpi7`); no multi-state CPU LPI preset exists. CPU plots
+cover CPU and node/core-group series; package rows are not plotted. Presets are
+field-driven: missing fields error with a capture hint, `--list-fields` shows
+what an export contains, and comparison presets must resolve to identical fields
+on every input.
 
 Source-tree entry points are `python3 scripts/plot_sum.py` and
 `python3 scripts/plot_cpu.py`. Both accept one or more inputs and JSON/NDJSON/CSV
-mixed exports that contain their required scope. Use their `--help` and input
-`--list-fields`.
+mixed exports that contain their required scope. Their `--help` lists Common
+tasks, Preset captures, and Time window examples (CPU plots also list Selection
+and limits). Use `--help`, `--list-fields`, and (CPU plots) `--list-cpus` on a
+single input.
 
 | Options | Use |
 |---|---|
 | positional `INPUT...` | One capture for a normal plot; multiple captures to overlay and compare |
 | `--label LABEL` | Repeat once per input; defaults to the file stem, with duplicates numbered |
-| `--preset`, or `--y` / `--y2` | Choose a metric preset or fields; do not combine them |
+| `--preset`, or `--y` / `--y2` | Choose a metric preset or fields; do not combine them; unknown fields suggest close names present in the export |
 | `--sample-range START:END` | One-based sample window; retain only that window |
-| `--start-time TIME`, `--end-time TIME` | Closed wall-clock window; ISO 8601 (offset or naive local time) or Unix seconds |
+| `--start-time TIME`, `--end-time TIME` | Closed wall-clock window; ISO 8601 (offset or naive local time) or Unix seconds; whole-second end bounds include that entire second and date-only ends cover the whole local calendar day |
 | `--recover-tail` | NDJSON only: discard and report one incomplete final record |
 | `--smooth N` | Rolling mean over N samples, preserving current missing samples |
-| `--cpu-filter`, `--top`, `--group-by node/core` | Limit CPU lines or group them |
-| `--aggregate avg/max/min`, `--rank-by avg/max/last` | CPU group aggregation and top-N ranking |
+| `--cpu-filter FILTER` (CPU plots) | CPU IDs/ranges (`0,1,4-7` or `0..3`) or standalone `core`/`package` for a single input |
+| `--max-cpus N` (CPU plots) | CPU or group entity limit for single, grouped, and comparison plots; each can draw up to two lines with `--y2`; default 8 |
+| `--top N`, `--group-by node/core` (CPU plots) | Select top-N lines or aggregate into node/core groups; single input only |
+| `--aggregate avg/max/min`, `--rank-by avg/max/last` (CPU plots) | CPU group aggregation and top-N ranking; non-default `--rank-by` requires `--top` |
 | `--output`, `--output-dir`, `--format png/svg/pdf` | Output location and image format |
+
+### CPU selection and limits
+
+`--cpu-filter` accepts comma-separated CPU IDs and ascending ranges written
+`0-3` or `0..3` (whitespace around tokens and range separators is accepted).
+Reversed ranges, empty items, mixed range separators within one range, malformed
+tokens, and IDs above 1023 are rejected. Requested IDs absent from an export are
+skipped with a warning; if no requested ID matches, the command errors and
+suggests `--list-cpus`, which prints available CPU IDs for a single input.
+
+For a single input, the standalone keywords `core` and `package`
+(case-insensitive) select the first CPU per `(package, core)` or per package from
+exported CPU topology, in ascending CPU ID order. Keywords must be used alone,
+cannot be mixed with IDs or each other, and fail with guidance to capture with
+`--with-cpu` or `-a` when numeric topology is missing. Comparisons reject
+keywords because each capture can have a different CPU inventory; pass explicit
+IDs instead. Multiple inputs apply `--cpu-filter` to each capture and overlay the
+intersection of selected CPU IDs; missing requested IDs are reported per input.
+
+`--max-cpus N` (positive integer, default 8) is a hard limit on plotted CPUs or
+groups for single, grouped, and comparison CPU plots; each CPU or group can draw
+up to two lines with `--y2`. Exceeding it is an error rather than a warning:
+narrow with `--cpu-filter` or `--top`, or raise `--max-cpus N` explicitly.
+`--top N` selects N CPUs or groups after
+`--cpu-filter` and after grouping, and its result must also fit `--max-cpus`.
+`--group-by node|core` aggregates CPUs (with `--aggregate avg|max|min`, default
+`avg`) and is single-input only; `--top` is also single-input only. A non-default
+`--aggregate` requires `--group-by`. `--rank-by avg|max|last` defaults to `avg`;
+a non-default `--rank-by` requires `--top` and is rejected for comparisons. A
+comparison whose common CPUs with primary-field data exceed `--max-cpus` errors
+with narrowing guidance.
+
+### Presets, fields, and errors
+
+Preset resolution checks which fields are present in the export and plots the
+numeric fields available for the selected scope. Missing preset fields report
+the missing names and a capture hint (for example,
+`-S -s idle` for `idle-lpi`/`busy-bounds`, `-S -s sysstat` for `sysstat`,
+`-s cpu,idle` for CPU `idle`/`iowait`, `-s sysstat` for CPU `irq`, and
+`-p cycles,instructions --with-cpu` for CPU `ipc`). Omitting both `--preset` and
+`--y` lists the available presets in the error. Field resolution and suggestions
+use all fields present in the export, not only fields retained by projection,
+`--sample-range`, `--cpu-filter`, or the time window. Unknown field names suggest
+close names from fields present in the export (for example `frq` -> `freq`,
+missing CPU `idle` -> `idle_percent`) or a unique prefix; a known alias also
+names its canonical target. A known field absent from the export reports a
+capture hint instead of suggesting a different metric (for example busy bounds
+and `idle_percent` point to `-S -s idle`, sysstat counters to `-S -s sysstat`,
+CPU residency `lpi*` to `-s cpu,idle`, CPU `lpi*_usage` to `-s idle-usage`
+(summary `lpi*_usage` is CPU-only), and CPU `irq` to `-s sysstat`). A field that
+exists in the export but has no numeric values in the selected samples/CPUs reports
+that no numeric values are available rather than `Unknown field`. An unknown
+`irq` points to `interrupts` and notes that per-CPU IRQ requires `-s sysstat`;
+`temp`/`temperature` points to summary-only temperature and
+`armstat-plot-summary --preset temp`, or to available `temp0`–`temp3` slots.
+Generic CPU fields never include temperature.
+
+### Rendering details
+
+Series with at most 20 finite points receive circle markers so short captures
+remain visible; series with more points keep plain lines. A single-sample or
+zero-span x-axis gets an explicit range (time ±1 second, sample index ±0.5) in
+summary, CPU, grouped, and comparison plots; comparison ranges consider all
+inputs, so a one-sample input does not clip the others. Large plots still
+preserve extrema and gaps; ranking and smoothing use all selected samples.
+
+Single-input styling is unchanged: summary lines use one color per field
+(right-axis fields continue the color sequence) and CPU/grouped lines use one
+color per CPU or group with the secondary right-axis series dashed. In
+comparisons, colors identify the metric consistently across inputs (one color
+per summary field, continuing after left-axis fields for right-axis fields) or
+the CPU consistently across inputs (one color per CPU), while line styles
+identify inputs on both axes: primary and secondary lines cycle `-`, `--`, `:`,
+`-.`. Secondary right-axis lines keep their input's line style but are thinner
+(1.6 vs 1.8 for CPU and 2.0 for summary) and lighter (alpha 0.65). Legend labels
+are unchanged (`label:field` / `label:cpuN:field` for comparisons; `field` /
+`cpuN:field` / grouped labels for a single input). Input styles repeat after
+four inputs, CPU colors cycle after 20 CPUs, and summary colors after 10 fields;
+split very large comparisons or rely on the legend labels.
 
 ### Multiple captures and wall-clock windows
 
@@ -1379,15 +1485,27 @@ the input count are errors.
 Summary comparisons resolve the preset or `--y`/`--y2` on every input and require
 the resulting fields to match. A preset such as `freq` or `sysstat` can resolve
 differently when optional `uncore_freq` or `mem_bw` is present in only one
-capture; `idle-lpi` and `sysstat` also require their uncommon fields to have
-been captured. The error asks for matching exports or explicit fields. CPU comparisons
-apply `--cpu-filter` to every input, then overlay the intersection of selected
-CPU IDs. An empty intersection is an error. Common CPUs with no primary-field
-data in any input are reported and skipped; missing per-input primary or
-secondary lines are reported and skipped, and at least one line for each
-requested field must remain. `--group-by` and `--top` are rejected for multiple
-inputs because grouping and ranking are per capture; compare separately or use
-`--cpu-filter` to narrow. `--list-fields` and `--list-cpus` accept one input.
+capture; `idle-lpi`, `busy-bounds`, and `sysstat` also require their uncommon
+fields to have been captured. The error asks for matching exports or explicit
+fields. Inputs whose selected window/CPUs have no numeric values for optional
+`uncore_freq`, `mem_bw`, temp, or LPI slots are aligned to the optional slots
+resolved by peer inputs when those slots exist in their exports; their missing
+per-input lines are reported and skipped. Different nonempty optional slot sets
+still error. Summary comparisons warn and skip any per-input line whose requested
+field has no numeric values in the selected window/CPUs; if no input has data
+for a requested field, the command errors. CPU comparisons apply `--cpu-filter`
+to every input, then overlay the intersection of selected CPU IDs. `core`/`package`
+filter keywords are rejected
+for comparisons, and missing requested IDs are reported per input. An empty
+intersection is an error. Common CPUs with no primary-field data in any input
+are reported and skipped; missing per-input primary or secondary lines are
+reported and skipped, and at least one line for each requested field must
+remain. Comparisons exceeding `--max-cpus` (default 8) error instead of warning;
+narrow with `--cpu-filter` or raise `--max-cpus N`. `--group-by` and `--top` are
+rejected for multiple inputs because grouping and ranking are per capture;
+non-default `--rank-by` is rejected too because it requires `--top`. Compare
+separately or use `--cpu-filter` to narrow. `--list-fields` and `--list-cpus`
+accept one input.
 
 Comparison legends use `label:field` for summaries and `label:cpuN:field` for
 CPUs. A single input keeps its existing legend (`field`, `cpuN:field`, or grouped
@@ -1395,20 +1513,26 @@ labels) unless `--label` is supplied, and keeps its automatic output name
 (`stem__...`). Comparison names start with `compare__` and include labels, a CPU
 selection for CPU plots, and the metric; they are written beside the first input
 or under `--output-dir`. An explicit `-o`/`--output` overrides automatic naming.
+Comparison colors identify the metric or CPU consistently across inputs while
+line styles identify inputs, as described in rendering details above.
 
 `--start-time` and `--end-time` filter retained samples by real timestamps for
 JSON, NDJSON, and CSV in the loader. Either bound may be omitted; both form a
 closed interval. Accepted values are ISO 8601 with an offset, naive ISO 8601 in
 the plotting process's local timezone, or Unix seconds; offsets are recommended
 across hosts. Bounds compare at nanosecond precision in this order:
-`timestamp_ns`, `timestamp`, then `timestamp_iso`. They are exact instants, so a
-whole-second end bound excludes a sample later within that second; provide
-fractional seconds when intended. `--sample-range` is applied first using each
-input's own one-based numbering, then the time window. Missing or unparseable
-timestamps on selected samples, an empty result, and a start later than end are
-errors; samples lacking timestamps are not reconstructed from sample indices.
-Time-window filtering preserves missing-value gaps and recomputes available
-numeric fields from retained samples.
+`timestamp_ns`, `timestamp`, then `timestamp_iso`. A whole-second `--end-time`
+bound (integer Unix seconds or ISO 8601 without fractional seconds) includes the
+entire second, extending to the last nanosecond of that second; an ISO date-only
+end bound covers that whole local calendar day (including 23- or 25-hour DST
+days). End bounds with fractional seconds remain exact instants.
+`--start-time` remains exact for every spelling.
+`--sample-range` is applied first using each input's own one-based numbering,
+then the time window. Missing or unparseable timestamps on selected samples, an
+empty result, and a start later than end are errors; samples lacking timestamps
+are not reconstructed from sample indices. Time-window filtering preserves
+missing-value gaps and recomputes retained numeric fields from retained samples;
+export-level available fields remain export-wide for resolution and hints.
 
 For comparisons, time axes are aligned by absolute timestamp and normalized to
 the first input's timezone; a mix of real-time and sample-number axes is an

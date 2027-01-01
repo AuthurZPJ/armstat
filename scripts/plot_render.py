@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 import stat
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -14,6 +15,13 @@ from plot_core import downsample_series, smooth_series
 
 
 SUPPORTED_PLOT_SUFFIXES = {".pdf", ".png", ".svg"}
+SPARSE_MARKER_LIMIT = 20
+COMPARISON_LINE_STYLES = ("-", "--", ":", "-.")
+
+
+def comparison_line_style(input_index: int) -> str:
+    """Return the input-specific line style for comparison overlays."""
+    return COMPARISON_LINE_STYLES[input_index % len(COMPARISON_LINE_STYLES)]
 
 
 def load_plotting_modules():
@@ -35,14 +43,31 @@ def load_plotting_modules():
 
 
 def configure_time_axis(axis, x_values: Sequence[object], mdates) -> None:
-    if not x_values or not isinstance(x_values[0], datetime):
+    if not x_values:
         return
 
-    timezone = x_values[0].tzinfo
-    locator = mdates.AutoDateLocator(tz=timezone)
-    formatter = mdates.ConciseDateFormatter(locator, tz=timezone)
-    axis.xaxis.set_major_locator(locator)
-    axis.xaxis.set_major_formatter(formatter)
+    if all(isinstance(value, datetime) for value in x_values):
+        timezone = x_values[0].tzinfo
+        locator = mdates.AutoDateLocator(tz=timezone)
+        formatter = mdates.ConciseDateFormatter(locator, tz=timezone)
+        axis.xaxis.set_major_locator(locator)
+        axis.xaxis.set_major_formatter(formatter)
+        if all(value == x_values[0] for value in x_values):
+            axis.set_xlim(
+                x_values[0] - timedelta(seconds=1),
+                x_values[0] + timedelta(seconds=1),
+            )
+        return
+
+    if all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value)
+        for value in x_values
+    ):
+        low = min(x_values)
+        high = max(x_values)
+        if low == high:
+            axis.set_xlim(low - 0.5, high + 0.5)
 
 
 def save_figure(fig, output_path: Path) -> None:
@@ -170,9 +195,17 @@ def new_plot_axes(x_label: str):
 
 
 def plot_series_line(ax, handles, labels, x_values, values, smooth_window,
-                     *, label, color, linewidth, linestyle="-") -> None:
+                     *, label, color, linewidth, linestyle="-",
+                     alpha: Optional[float] = None) -> None:
     smoothed = smooth_series(values, smooth_window)
     plot_x, plot_y = downsample_series(x_values, smoothed)
+    style = {}
+    # A single sample (or a very short capture) has no line segment to draw.
+    # Mark sparse series so short captures remain visible.
+    if sum(math.isfinite(value) for value in smoothed) <= SPARSE_MARKER_LIMIT:
+        style = {"marker": "o", "markersize": 4}
+    if alpha is not None:
+        style["alpha"] = alpha
     line = ax.plot(
         plot_x,
         plot_y,
@@ -180,6 +213,7 @@ def plot_series_line(ax, handles, labels, x_values, values, smooth_window,
         linestyle=linestyle,
         color=color,
         label=label,
+        **style,
     )[0]
     handles.append(line)
     labels.append(label)

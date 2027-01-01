@@ -1092,6 +1092,11 @@ armstat -S -f ndjson -o summary.ndjson -i 1
 armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
 armstat-plot-summary summary.json --y power --y2 temp0
 armstat-plot-cpu cpus.csv --preset busy --top 8
+armstat-plot-cpu cpus.csv --preset freq --cpu-filter 0-3
+armstat -S -s idle -f json -o idle.json -i 1 -n 60
+armstat-plot-summary idle.json --preset busy-bounds
+armstat -s sysstat -f json -o sysstat.json -i 1 -n 60
+armstat-plot-cpu sysstat.json --preset irq --top 8
 armstat-plot-summary before.json after.json --preset freq \
   --label before --label after
 armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
@@ -1099,34 +1104,116 @@ armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
   --end-time 2026-03-28T10:45:00+08:00
 ```
 
-默认导出只含常用字段。汇总预设 `freq`、`power`、`temp`、`power-temp` 在来源
-存在时可直接使用默认常用导出；`idle-lpi` 需要 `idle_percent` 与已导出的 LPI
-状态字段，`sysstat` 需要 `ctx_switches`、`interrupts`、`soft_interrupts`
-（以及可选的 `mem_bw`）。这些
-需要用 `-s idle`、`-s sysstat`（或 `-a`/`--all`/`-s all`，它们现在也包含 MemBW
-与插槽行）采集。每 CPU IRQ 与忙碌边界字段不改变预设：汇总 `sysstat` 仍使用汇总
-CtxSw/IRQs/SoftIRQs（及可选 MemBW），不要求 CPU IRQ。CPU 预设 `freq`、`busy`、
-`ipc` 可使用 `--with-cpu` 常用 CPU 行；CPU `idle`/`iowait` 需要 CPU 的 idle 字段，
-例如 `-s cpu,idle` 或 `-a`/`--all`/`-s all`。
-预设仍按字段解析，缺字段时保持原有报错行为；`--list-fields` 可查看导出包含的
-字段。
+默认导出只含常用字段。汇总预设为 `freq`、`power`、`temp`、`power-temp`、
+`idle-lpi`、`busy-bounds`、`sysstat`：
+
+| 预设 | 字段 | 采集 |
+|---|---|---|
+| `freq` | `freq` | 有 cpufreq 时使用默认常用 `-S` |
+| `power` | `power` | 有功耗来源时使用默认常用 `-S` |
+| `temp` | 已导出的 `temp0`–`temp3` | 有温度传感器时使用默认常用 `-S` |
+| `power-temp` | `power`（主轴）、已导出的 `temp0`–`temp3`（副轴） | 两者均存在时使用默认常用 `-S` |
+| `idle-lpi` | `busy_percent`、`idle_percent`、已导出的 `lpi0`–`lpi7` | `-S -s idle`（或 `-a`/`--all`） |
+| `busy-bounds` | `total_busy_percent`、`any_busy_min_percent`、`any_busy_max_percent` | `-S -s idle`（或 `-a`/`--all`） |
+| `sysstat` | `ctx_switches`、`interrupts`、`soft_interrupts`；可选 `mem_bw` 副轴 | `-S -s sysstat`（或 `-a`/`--all`） |
+
+CPU 预设为 `freq`、`idle`、`busy`、`iowait`、`ipc`、`irq`：
+
+| 预设 | 字段 | 采集 |
+|---|---|---|
+| `freq`、`busy` | `freq`、`busy_percent` | `--with-cpu` 常用 CPU 行 |
+| `idle`、`iowait` | `idle_percent`、`iowait_percent` | `-s cpu,idle`（或 `-a`/`--all`） |
+| `ipc` | `ipc` | PMU 事件，例如 `-p cycles,instructions --with-cpu`（需 PMU 访问权限） |
+| `irq` | `irq`（每 CPU IRQ） | `-s sysstat`（或 `-a`/`--all`） |
+
+需要 CPU 行的 `-s`/`-a` 采集未加 `-S` 时也会输出汇总行。CPU `temp` 预设已
+移除：CPU 行不携带温度，`--preset temp` 会报错并提示对汇总导出使用
+`armstat-plot-summary --preset temp`，通用 CPU `temp` 字段永远不会解析成功。
+CPU 的 LPI 状态仍需显式 `--y lpi0`...`lpi7`，没有多状态 CPU LPI 预设。CPU 图
+绘制 CPU 以及按 node/core 分组的曲线，不绘制插槽行。预设按字段解析：缺字段时
+报错并给出采集提示，`--list-fields` 可查看导出内容，对比预设必须在每个输入上
+解析出一致字段。
 
 源码入口为 `python3 scripts/plot_sum.py`、`python3 scripts/plot_cpu.py`。两者
-接受一个或多个输入，也接受包含所需层级的混合 JSON/NDJSON/CSV。使用各自的
-`--help` 和输入的 `--list-fields`。
+接受一个或多个输入，也接受包含所需层级的混合 JSON/NDJSON/CSV。各自的 `--help`
+列出 Common tasks、Preset captures 与 Time window 示例（CPU 图还包含 Selection
+and limits）；对单个输入可使用 `--help`、`--list-fields`，CPU 图还可用
+`--list-cpus`。
 
 | 选项 | 用途 |
 |---|---|
 | 位置参数 `INPUT...` | 单个采集为普通绘图；多个采集叠加对比 |
 | `--label LABEL` | 每个输入重复一次；缺省为文件 stem，重复名称自动编号 |
-| `--preset`，或 `--y` / `--y2` | 选择预设或字段，两种方式不混用 |
+| `--preset`，或 `--y` / `--y2` | 选择预设或字段，两种方式不混用；未知字段会建议导出中实际存在的相近名称 |
 | `--sample-range START:END` | 从 1 开始的样本窗口；只保留所选窗口 |
-| `--start-time TIME`、`--end-time TIME` | 闭区间墙钟窗口；ISO 8601（带偏移或本地 naive 时间）或 Unix 秒 |
+| `--start-time TIME`、`--end-time TIME` | 闭区间墙钟窗口；ISO 8601（带偏移或本地 naive 时间）或 Unix 秒；整秒结束边界包含该整秒，仅日期结束边界覆盖整天 |
 | `--recover-tail` | 仅 NDJSON：丢弃并报告末尾一条不完整记录 |
 | `--smooth N` | N 个样本的滑动平均，当前样本缺失仍保留空缺 |
-| `--cpu-filter`、`--top`、`--group-by node/core` | 限制 CPU 曲线或分组 |
-| `--aggregate avg/max/min`、`--rank-by avg/max/last` | CPU 分组聚合与前 N 项排名 |
+| `--cpu-filter FILTER`（CPU 图） | CPU ID/区间（`0,1,4-7` 或 `0..3`），或单输入下的独立 `core`/`package` 关键字 |
+| `--max-cpus N`（CPU 图） | 单输入、分组和对比 CPU 图的 CPU 或分组实体上限（每个配合 `--y2` 最多两条曲线）；默认 8 |
+| `--top N`、`--group-by node/core`（CPU 图） | 选择前 N 条曲线或按 node/core 分组；仅支持单输入 |
+| `--aggregate avg/max/min`、`--rank-by avg/max/last`（CPU 图） | CPU 分组聚合与前 N 项排名；非默认 `--rank-by` 需要 `--top` |
 | `--output`、`--output-dir`、`--format png/svg/pdf` | 输出位置和图片格式 |
+
+### CPU 选择与上限
+
+`--cpu-filter` 接受逗号分隔的 CPU ID 与升序区间，区间写作 `0-3` 或 `0..3`
+（允许 token 与区间分隔符两侧有空白）。倒序区间、空项、同一区间混用分隔符、
+非法 token 以及大于 1023 的 ID 都会被拒绝。导出中不存在的请求 ID 会告警并
+跳过；若没有任何请求 ID 匹配则报错并提示使用 `--list-cpus`。`--list-cpus`
+打印单输入可用的 CPU ID。
+
+单输入下可独立使用 `core` 或 `package` 关键字（不区分大小写），按导出的 CPU
+拓扑为每个 `(package, core)` 或每个 package 选择升序 CPU ID 中的首个 CPU；
+关键字必须单独使用，不能与 ID 或另一关键字混用，缺少数值拓扑时会报错并提示用
+`--with-cpu` 或 `-a` 采集。对比图拒绝关键字，因为各采集的 CPU 清单可能不同；
+请改传显式 ID。多个输入会先对每个采集应用 `--cpu-filter`，再叠加所选 CPU ID
+的交集；缺失的请求 ID 会按输入分别报告。
+
+`--max-cpus N`（正整数，默认 8）是单输入、分组与对比 CPU 图统一的硬性 CPU/
+分组数量上限，每个 CPU 或分组配合 `--y2` 最多绘制两条曲线。超过上限会报错而非
+告警：请用 `--cpu-filter` 或 `--top` 缩小范围，或
+显式提高 `--max-cpus N`。`--top N` 在 `--cpu-filter` 之后、分组之后选择前 N 个
+CPU 或分组，其结果同样必须符合 `--max-cpus`。`--group-by node|core` 聚合 CPU
+（配合 `--aggregate avg|max|min`，默认 `avg`），仅支持单输入；`--top` 同样仅
+支持单输入。非默认 `--aggregate` 必须与 `--group-by` 同时使用。`--rank-by avg|max|last`
+默认为 `avg`；非默认 `--rank-by` 需要 `--top`，因此不能用于对比。有主字段数据
+的公共 CPU 超过 `--max-cpus` 的对比图会报错并给出缩小范围的建议。
+
+### 预设、字段与报错
+
+预设检查导出中存在的字段，并绘制所选范围内有数值的字段。缺少预设字段时会列出
+缺失字段并给出采集提示（例如 `idle-lpi`/`busy-bounds` 用 `-S -s idle`，`sysstat` 用
+`-S -s sysstat`，CPU `idle`/`iowait` 用 `-s cpu,idle`，CPU `irq` 用
+`-s sysstat`，CPU `ipc` 用 `-p cycles,instructions --with-cpu`）。同时省略
+`--preset` 与 `--y` 时，报错会列出可用预设。字段解析与建议使用导出中全部存在的
+字段，而不只是字段投影、`--sample-range`、`--cpu-filter` 或时间窗保留的字段。
+未知字段会建议导出中实际存在的相近字段（如 `frq` -> `freq`，缺失的 CPU `idle`
+-> `idle_percent`）或唯一前缀；已知别名还会给出其规范目标字段。已知字段在导出
+中缺失时会给出采集提示而不是建议其他指标（例如忙碌边界与 `idle_percent` 指向
+`-S -s idle`，sysstat 计数字段指向 `-S -s sysstat`，CPU `lpi*` 指向
+`-s cpu,idle`（驻留状态）或 `-s idle-usage`（`lpi*_usage`；汇总无该字段，属
+CPU 专用），CPU `irq` 指向 `-s sysstat`）。字段在导出中存在但所选样本/CPU
+没有数值时，会报告无可用数值而不是 `Unknown field`。未知 `irq` 会提示
+`interrupts` 以及每 CPU IRQ 需要 `-s sysstat`；`temp`/`temperature` 会提示温度
+仅限汇总与 `armstat-plot-summary --preset temp`，或建议可用的 `temp0`–`temp3`
+槽位。通用 CPU 字段永远不会包含温度。
+
+### 渲染细节
+
+有限点不超过 20 个的曲线会加圆形标记，使短采集可见；点数更多的曲线保持普通
+线条。单样本或零跨度的 x 轴会在汇总、CPU、分组与对比图中设置明确范围（时间
+±1 秒、样本编号 ±0.5）；对比图的范围考虑所有输入，不会因某个输入只有一个
+样本而裁掉其他输入。大图仍保留峰谷和缺失边界；排名与平滑使用全部所选样本。
+
+单输入样式不变：汇总每条字段一种颜色（副轴字段延续颜色序列），CPU 与分组
+每条 CPU 或分组一种颜色，副轴曲线为虚线。对比图中颜色在输入间一致标识指标
+（汇总每条字段一种颜色，副轴字段接在主轴字段之后）或 CPU（每条 CPU 一种
+颜色），线型则在主副轴上一致区分输入：依次循环 `-`、`--`、`:`、`-.`。副轴
+曲线沿用对应输入的线型，但更细（CPU 1.6 对 1.8，汇总 1.6 对 2.0）且更淡
+（alpha 0.65）。图例标签不变（对比为 `label:field` / `label:cpuN:field`；单输入
+为 `field` / `cpuN:field` 或分组标签）。输入线型每 4 个输入循环、CPU 颜色每
+20 个 CPU 循环、汇总颜色每 10 个字段循环；规模更大时请拆分对比或依赖图例标签。
 
 ### 多采集对比与墙钟时间窗
 
@@ -1136,30 +1223,41 @@ label 取文件 stem。重复名称（包括显式重复）自动编号；空 la
 
 汇总对比在每个输入上解析预设或 `--y`/`--y2`，并要求解析出的字段一致。若可选的
 `uncore_freq` 或 `mem_bw` 只存在于一个采集，`freq`、`sysstat` 等预设可能在输入间
-解析出不同字段；`idle-lpi` 与 `sysstat` 还需要其非常用字段已被采集。此时会报错并
-建议使用匹配的导出或显式字段。
-CPU 对比先对每个输入应用 `--cpu-filter`，再叠加所选 CPU ID 的交集；交集为空
-会报错。所有输入都没有主字段数据的公共 CPU 会报告并跳过；某个输入缺少主字段
+解析出不同字段；`idle-lpi`、`busy-bounds` 与 `sysstat` 还需要其非常用字段已被
+采集。此时会报错并建议使用匹配的导出或显式字段。若某个输入的所选窗口/CPU 对
+可选 `uncore_freq`、`mem_bw`、温度或 LPI 槽位没有数值，但导出中仍存在这些槽位，
+则会与有数值的对等输入对齐到相同槽位，并对其缺失曲线告警后跳过；若不同输入
+各自有数值的可选槽位集合不同，仍会报错。汇总对比会告警并跳过某个输入中无数值
+的曲线；若所有输入都没有所请求字段的数值，则报错。
+CPU 对比先对每个输入应用 `--cpu-filter`，再叠加所选 CPU ID 的交集；`core`/
+`package` 关键字在对比中被拒绝，缺失的请求 ID 会按输入分别报告。交集为空会
+报错。所有输入都没有主字段数据的公共 CPU 会报告并跳过；某个输入缺少主字段
 或副字段曲线时也会报告并跳过，且每个请求字段至少要保留一条曲线。
-多输入拒绝 `--group-by` 与 `--top`，因为分组和排名按单个采集计算；分组对比请
-分别绘图，或用 `--cpu-filter` 缩小对比范围。`--list-fields` 与 `--list-cpus`
-只接受单个输入。
+公共 CPU 超过 `--max-cpus`（默认 8）的对比图会报错而非告警；请用 `--cpu-filter`
+缩小范围或显式提高 `--max-cpus N`。多输入拒绝 `--group-by` 与 `--top`，因为
+分组和排名按单个采集计算；非默认 `--rank-by` 也需要 `--top`，因此同样被拒绝。
+分组对比请分别绘图，或用 `--cpu-filter` 缩小对比范围。`--list-fields` 与
+`--list-cpus` 只接受单个输入。
 
 对比图例使用 `label:field`（汇总）和 `label:cpuN:field`（CPU）。单输入未提供
 `--label` 时保留原有图例（`field`、`cpuN:field` 或分组标签），并始终保留原有
 自动输出名（`stem__...`）。对比输出名以 `compare__` 开头，包含 label、CPU 选择
 （CPU 图）和指标，写在首个输入旁或 `--output-dir` 下；显式 `-o`/`--output`
-覆盖自动命名。
+覆盖自动命名。对比图颜色在输入间一致标识指标或 CPU，线型区分输入，见上文渲染
+细节。
 
 `--start-time` 与 `--end-time` 在加载器层按真实样本时间戳过滤 JSON、NDJSON 与
 CSV 的保留样本。任一边界可省略；两者构成闭区间。接受带偏移的 ISO 8601、按绘图
 进程本地时区解释的 naive ISO 8601，或 Unix 秒。跨主机对比建议显式携带偏移。
-边界按纳秒精度比较，依次取 `timestamp_ns`、`timestamp`、`timestamp_iso`。边界
-是精确时刻，因此整秒结束边界不会包含该秒内更晚的样本；需要包含时请提供小数秒。
-`--sample-range` 先按各输入自己的从 1 开始样本编号生效，再应用时间窗。所选样本
-缺失或无法解析时间戳、结果为空、起点晚于终点都会报错；缺少时间戳的样本不会
-悄悄改用样本编号参与过滤。时间窗过滤保留缺失值空缺，并基于保留样本重新计算
-可用数值字段。
+边界按纳秒精度比较，依次取 `timestamp_ns`、`timestamp`、`timestamp_iso`。整秒
+`--end-time` 边界（整数 Unix 秒或不含小数秒的 ISO 8601）包含整个秒，延伸到该秒
+最后一个纳秒；仅日期的 ISO 结束边界覆盖整个日历日。带小数秒的结束边界仍是精确
+时刻；`--start-time` 无论何种写法都保持精确。仅日期结束边界按本地日历日计算
+（含 23/25 小时的夏令时切换日）。`--sample-range` 先按各输入自己的
+从 1 开始样本编号生效，再应用时间窗。所选样本缺失或无法解析时间戳、结果为空、
+起点晚于终点都会报错；缺少时间戳的样本不会悄悄改用样本编号参与过滤。时间窗
+过滤保留缺失值空缺，并基于保留样本重新计算保留数值字段；导出级可用字段仍保持
+全导出范围，用于字段解析与提示。
 
 对比时，真实时间轴按绝对时间对齐并归一到首个输入的时区；混用真实时间轴和样本
 编号轴会报错。若所有输入都退化为样本编号轴，则按样本编号叠加。单输入保留原有

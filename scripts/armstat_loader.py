@@ -8,12 +8,15 @@ plot_cpu.py.
 Public interface:
     - FIELD_ALIASES: unified alias map (flat, scope-agnostic)
     - SeriesData / CpuSeriesData: loaded data containers
+      (available_fields = numeric-capable fields present in the export;
+      numeric_fields = finite fields retained after filtering)
+    - field_candidates(series): export fields when known, else numeric_fields
     - load_summary_series(path, sample_range, fields=None, start_time=..., end_time=...)
         -> SeriesData
     - load_cpu_series(path, sample_range, cpu_filter=None, fields=None,
         start_time=..., end_time=...) -> CpuSeriesData
-    - resolve_field_name(requested, available_fields) -> str
-    - resolve_common_field(requested, series_list, sources) -> str
+    - resolve_field_name(requested, available_fields, kind=...) -> str
+    - resolve_common_field(requested, series_list, sources, kind=...) -> str
     - parse_time_bound / parse_time_window / sample_timestamp_ns
     - collect_numeric_fields (overloaded for both data shapes)
 """
@@ -21,18 +24,20 @@ Public interface:
 from __future__ import annotations
 
 import csv
+import difflib
 import json
 import math
 import re
 import sys
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from plot_core import (
+    FIELD_UNITS,
     flatten_dict,
     is_finite_number,
     normalize_field_name,
@@ -161,6 +166,7 @@ class SeriesData:
     x_label: str
     rows: List[Dict[str, object]]
     numeric_fields: List[str]
+    available_fields: List[str] = dataclass_field(default_factory=list)
 
 
 @dataclass
@@ -170,6 +176,27 @@ class CpuSeriesData:
     samples: List[Dict[int, Dict[str, object]]]
     cpu_ids: List[int]
     numeric_fields: List[str]
+    available_fields: List[str] = dataclass_field(default_factory=list)
+
+
+def field_candidates(series: object) -> List[str]:
+    """Return export-level fields when known, else retained numeric fields."""
+    available = getattr(series, "available_fields", None)
+    if available:
+        return list(available)
+    return list(series.numeric_fields)
+
+
+def collect_field_names(prefix: str, value: object,
+                        out: Set[str]) -> None:
+    """Collect numeric-capable leaf field paths without retaining values."""
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            name = f"{prefix}.{key}" if prefix else key
+            collect_field_names(name, nested, out)
+        return
+    if prefix and (value is None or is_finite_number(value)):
+        out.add(prefix)
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +579,35 @@ class FieldProjection:
 
 NS_PER_SECOND = 1_000_000_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_ISO_FRACTION_RE = re.compile(r"\.(\d+)(?=[+-]\d{2}:\d{2}$|$)")
+_ISO_FRACTION_RE = re.compile(r"[.,](\d+)(?=[+-]\d{2}:\d{2}$|$)")
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _time_bound_is_whole_second(value: object) -> bool:
+    """Return whether a bound names a whole second rather than an instant."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value) and value.is_integer()
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    if _finite_decimal(text) is not None:
+        return "." not in text and "e" not in text.lower()
+    # ISO offsets may use "Z" or compact "+HHMM", and ISO 8601 permits a comma
+    # decimal separator; detect a fractional second lexically instead.
+    return re.search(r"[.,]\d+", text) is None
+
+
+def _is_iso_date_only(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and _ISO_DATE_ONLY_RE.fullmatch(value.strip()) is not None
+    )
 
 
 def _finite_decimal(value: object) -> Optional[Decimal]:
@@ -630,7 +685,8 @@ def parse_time_bound(value: object, option: str = "--start-time") -> int:
 
     ISO 8601 values may carry an offset or be naive local times; bare numbers
     are Unix seconds. The bound is parsed exactly enough to compare against
-    exported nanosecond timestamps at closed-interval endpoints.
+    exported nanosecond timestamps at closed-interval endpoints. parse_time_window
+    extends a whole-second --end-time bound to cover that whole second.
     """
     invalid = SystemExit(
         f"Invalid {option} value {value!r}. Use ISO 8601 such as "
@@ -659,7 +715,12 @@ def parse_time_window(
     start_time: Optional[object],
     end_time: Optional[object],
 ) -> Optional[Tuple[Optional[int], Optional[int]]]:
-    """Validate an optional closed wall-clock window in epoch nanoseconds."""
+    """Validate an optional closed wall-clock window in epoch nanoseconds.
+
+    A whole-second --end-time bound covers that entire second, including
+    sub-second samples; a bound with fractional seconds is an exact instant.
+    An ISO date-only end bound covers that whole calendar day.
+    """
     if start_time is None and end_time is None:
         return None
     start = (
@@ -670,6 +731,21 @@ def parse_time_window(
         parse_time_bound(end_time, "--end-time")
         if end_time is not None else None
     )
+    if end is not None and _time_bound_is_whole_second(end_time):
+        if _is_iso_date_only(end_time):
+            parsed = _parse_iso_timestamp(str(end_time).strip())
+            if parsed is None:
+                end += 24 * 60 * 60 * NS_PER_SECOND - 1
+            else:
+                # Advance by local calendar day so DST transitions produce
+                # 23/25-hour days instead of a fixed 24-hour shift.
+                try:
+                    next_midnight = parsed[0] + timedelta(days=1)
+                    end = _datetime_to_epoch_ns(next_midnight) - 1
+                except OverflowError:
+                    end += 24 * 60 * 60 * NS_PER_SECOND - 1
+        else:
+            end += NS_PER_SECOND - 1
     if start is not None and end is not None and start > end:
         raise SystemExit(
             "--start-time must not be later than --end-time "
@@ -839,8 +915,118 @@ def validate_interval_number(value: object, expected: int, source: Path) -> None
         )
 
 
+def _field_capture_hint(normalized: str, kind: Optional[str]) -> str:
+    if kind == "summary":
+        if normalized in {
+            "package", "core", "node", "min", "max",
+        }:
+            return (
+                "CPU-only field; plot it with 'armstat-plot-cpu' and capture "
+                "with '--with-cpu', '-s cpu,idle', or '-s sysstat' as needed."
+            )
+        if normalized.startswith("lpi") and normalized.endswith("_usage"):
+            return (
+                "CPU-only idle-usage field; plot it with 'armstat-plot-cpu' "
+                "and capture with 'armstat -s idle-usage -f json -o cpus.json' "
+                "(or -a/--all)."
+            )
+        if (
+            normalized in {
+                "idle_percent", "iowait_percent", "total_busy_percent",
+                "any_busy_min_percent", "any_busy_max_percent",
+            }
+            or normalized.startswith("lpi")
+        ):
+            return (
+                "Capture with 'armstat -S -s idle -f json -o summary.json' "
+                "(or -a/--all)."
+            )
+        if normalized == "mem_bw":
+            return (
+                "Capture with 'armstat -S -s membw -f json -o summary.json' "
+                "(or -a/--all)."
+            )
+        if normalized in {
+            "ctx_switches", "interrupts", "soft_interrupts",
+        }:
+            return (
+                "Capture with 'armstat -S -s sysstat -f json -o summary.json' "
+                "(or -a/--all)."
+            )
+        if normalized == "energy":
+            return (
+                "Capture with 'armstat -S -s energy -f json -o summary.json' "
+                "(or -a/--all)."
+            )
+        if normalized == "ipc":
+            return (
+                "Capture PMU events with "
+                "'armstat -S -p cycles,instructions -f json -o summary.json' "
+                "(PMU access required)."
+            )
+        if normalized.startswith("pmu."):
+            return (
+                "Capture raw PMU fields with "
+                "'armstat -S -s pmu -f json -o summary.json' "
+                "(PMU access required)."
+            )
+        if normalized in {"freq", "uncore_freq", "power", "busy_percent"}:
+            return "Capture with 'armstat -S -f json -o summary.json'."
+        return ""
+    if kind == "cpu":
+        if normalized in {
+            "power", "energy", "mem_bw", "ctx_switches", "interrupts",
+            "soft_interrupts", "uncore_freq", "total_busy_percent",
+            "any_busy_min_percent", "any_busy_max_percent",
+        }:
+            extra = (
+                " For per-CPU IRQ use 'irq' with '-s sysstat'."
+                if normalized == "interrupts" else ""
+            )
+            return (
+                "Summary-only field; plot it with 'armstat-plot-summary' and "
+                "a summary export." + extra
+            )
+        if normalized.startswith("lpi") and normalized.endswith("_usage"):
+            return (
+                "Capture with 'armstat -s idle-usage -f json -o cpus.json' "
+                "(or -a/--all)."
+            )
+        if (
+            normalized in {"idle_percent", "iowait_percent"}
+            or normalized.startswith("lpi")
+        ):
+            return (
+                "Capture with 'armstat -s cpu,idle -f json -o cpus.json' "
+                "(or -a/--all)."
+            )
+        if normalized == "irq":
+            return (
+                "Capture with 'armstat -s sysstat -f json -o cpus.json' "
+                "(or -a/--all)."
+            )
+        if normalized == "ipc":
+            return (
+                "Capture PMU events with 'armstat -p cycles,instructions "
+                "--with-cpu -f json -o cpus.json' (PMU access required)."
+            )
+        if normalized.startswith("pmu."):
+            return (
+                "Capture PMU events with '-p' or '-s pmu' (PMU access "
+                "required)."
+            )
+        if normalized in {
+            "freq", "busy_percent", "package", "core", "node", "min", "max",
+        }:
+            return (
+                "Capture with 'armstat --with-cpu -f json -o cpus.json'."
+            )
+    return ""
+
+
 def resolve_field_name(requested: str, available_fields: Iterable[str],
-                       *, source: Optional[Path] = None) -> str:
+                       *, source: Optional[Path] = None,
+                       kind: Optional[str] = None) -> str:
     available = list(available_fields)
     if requested in available:
         return requested
@@ -866,19 +1052,123 @@ def resolve_field_name(requested: str, available_fields: Iterable[str],
             return field
 
     location = f" in {source}" if source is not None else ""
+    suggestion = None
+    hint_parts: List[str] = []
+    available_temp = {
+        normalize_field_name(field): field for field in available
+        if re.fullmatch(r"temp\d+", normalize_field_name(field))
+    }
+    temperature_request = (
+        normalized in ("temp", "temperature")
+        or re.fullmatch(r"temp\d+", normalized) is not None
+        or (alias_target == "temp")
+        or (
+            alias_target is not None
+            and re.fullmatch(r"temp\d+", alias_target) is not None
+        )
+    )
+    if normalized in ("irq", "cpu_irq"):
+        if "interrupts" in normalized_map:
+            suggestion = normalized_map["interrupts"]
+        else:
+            hint_parts.append(
+                "For summary interrupts use 'interrupts'; per-CPU IRQ needs "
+                "'armstat -s sysstat'."
+            )
+    elif temperature_request:
+        if available_temp:
+            temp_options = sorted(available_temp.values())
+            if len(temp_options) == 1:
+                suggestion = temp_options[0]
+            else:
+                hint_parts.append(
+                    "Available temperature fields: "
+                    + ", ".join(temp_options) + "."
+                )
+        else:
+            hint_parts.append(
+                "Temperature is a summary-only field; use "
+                "'armstat-plot-summary --preset temp' with a summary export"
+                + (
+                    " that captures temperature sensors."
+                    if kind == "summary" else "."
+                )
+            )
+    elif alias_target and alias_target != normalized:
+        # Name the field the alias refers to even when it is absent, but do
+        # not guess a different metric for an unknown alias.
+        suggestion = alias_target
+
+    if suggestion is None:
+        known_fields = {
+            normalize_field_name(field)
+            for field in (*FIELD_UNITS.keys(), *FIELD_ALIASES.values())
+        }
+        if normalized in known_fields:
+            # Known field absent from this export: report its capture hint
+            # instead of suggesting a different metric.
+            pass
+        else:
+            close = difflib.get_close_matches(
+                normalized, normalized_map.keys(), n=2, cutoff=0.6
+            )
+            if close:
+                top_score = difflib.SequenceMatcher(
+                    None, normalized, close[0]
+                ).ratio()
+                tied = (
+                    len(close) > 1
+                    and abs(
+                        difflib.SequenceMatcher(
+                            None, normalized, close[1]
+                        ).ratio() - top_score
+                    ) < 1e-12
+                )
+                if not tied:
+                    suggestion = normalized_map[close[0]]
+            else:
+                prefix_matches = sorted({
+                    field for key, field in normalized_map.items()
+                    if key.startswith(normalized)
+                })
+                if len(prefix_matches) == 1:
+                    suggestion = prefix_matches[0]
+
+    hint_field = (
+        alias_target if alias_target and alias_target != normalized
+        else normalized
+    )
+    if (
+        not hint_parts
+        and normalized not in ("irq", "cpu_irq")
+        and not temperature_request
+    ):
+        capture_hint = _field_capture_hint(hint_field, kind)
+        if capture_hint:
+            hint_parts.append(capture_hint)
+
+    hint = f" Did you mean '{suggestion}'?" if suggestion else ""
+    if hint_parts:
+        hint = (
+            f"{hint} {' '.join(hint_parts)}"
+            if hint else f" {' '.join(hint_parts)}"
+        )
     raise SystemExit(
-        f"Unknown field '{requested}'{location}. "
+        f"Unknown field '{requested}'{location}.{hint} "
         "Use --list-fields to inspect fields available in this export."
     )
 
 
 def resolve_common_field(requested: str, series_list: Sequence[object],
-                         sources: Sequence[Path]) -> str:
+                         sources: Sequence[Path],
+                         *, kind: Optional[str] = None) -> str:
     """Resolve one field name identically across every comparison input."""
     if len(series_list) != len(sources):
         raise ValueError("sources must match series_list.")
     resolved = [
-        resolve_field_name(requested, series.numeric_fields, source=source)
+        resolve_field_name(
+            requested, field_candidates(series), source=source, kind=kind
+        )
         for series, source in zip(series_list, sources)
     ]
     first = resolved[0]
@@ -994,6 +1284,7 @@ def _project_json_cpu_sample(
     path: Path, sample_index: int, cpus: Sequence[object],
     keep_sample: bool, selected_cpus: Optional[Set[int]],
     projection: FieldProjection, cpu_ids: Set[int],
+    available_fields: Optional[Set[str]] = None,
 ) -> Dict[int, Dict[str, object]]:
     sample: Dict[int, Dict[str, object]] = {}
     seen_cpu_ids: Set[int] = set()
@@ -1010,6 +1301,10 @@ def _project_json_cpu_sample(
                 f"{cpu_id}."
             )
         seen_cpu_ids.add(cpu_id)
+        if available_fields is not None:
+            for key, value in cpu_entry.items():
+                if key != "cpu":
+                    collect_field_names(key, value, available_fields)
         if not keep_sample or (selected_cpus is not None and cpu_id not in selected_cpus):
             continue
         row: Dict[str, object] = {}
@@ -1032,19 +1327,26 @@ def _project_json_cpu_sample(
 
 def _finish_summary_series(rows: List[Dict[str, object]],
                            x_values: List[object],
-                           sample_values: List[int]) -> SeriesData:
+                           sample_values: List[int],
+                           available_fields: Optional[Iterable[str]] = None
+                           ) -> SeriesData:
     x_values, x_label = finalize_x_axis(x_values, sample_values)
     return SeriesData(
         x_values=x_values,
         x_label=x_label,
         rows=rows,
         numeric_fields=collect_numeric_fields(rows),
+        available_fields=(
+            sorted(available_fields) if available_fields is not None else []
+        ),
     )
 
 
 def _finish_cpu_series(samples: List[Dict[int, Dict[str, object]]],
                        x_values: List[object], sample_values: List[int],
-                       cpu_ids: Optional[Set[int]] = None) -> CpuSeriesData:
+                       cpu_ids: Optional[Set[int]] = None,
+                       available_fields: Optional[Iterable[str]] = None
+                       ) -> CpuSeriesData:
     if cpu_ids is None:
         cpu_ids = {cpu for sample in samples for cpu in sample}
     x_values, x_label = finalize_x_axis(x_values, sample_values)
@@ -1054,6 +1356,9 @@ def _finish_cpu_series(samples: List[Dict[int, Dict[str, object]]],
         samples=samples,
         cpu_ids=sorted(cpu_ids),
         numeric_fields=collect_numeric_fields(samples),
+        available_fields=(
+            sorted(available_fields) if available_fields is not None else []
+        ),
     )
 
 
@@ -1072,6 +1377,7 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
     rows: List[Dict[str, object]] = []
     x_values: List[object] = []
     sample_values: List[int] = []
+    available_fields: Set[str] = set()
     total_samples = 0
 
     source = iter_ndjson_samples(path, recover_tail) if ndjson else iter_json_samples(path)
@@ -1079,6 +1385,7 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
         path, source, sample_range, bounds, window, _summary_section
     ):
         total_samples = sample_index
+        collect_field_names("", summary, available_fields)
         if not keep_sample:
             continue
 
@@ -1099,7 +1406,9 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
             "Use summary JSON export, for example: armstat -S -f json -o summary.json"
         )
 
-    return _finish_summary_series(rows, x_values, sample_values)
+    return _finish_summary_series(
+        rows, x_values, sample_values, available_fields
+    )
 
 
 CSV_METADATA_COLUMNS = {
@@ -1250,6 +1559,11 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
         metric_columns = csv_metric_columns(
             fieldnames, is_mixed_scope, "summary", projection
         )
+        available_fields = {
+            canonical for _key, canonical in csv_metric_columns(
+                fieldnames, is_mixed_scope, "summary", FieldProjection(None)
+            )
+        }
 
         sample_index = 0
         for item in reader:
@@ -1281,7 +1595,9 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
             )
         raise SystemExit(f"{path} does not contain summary rows.")
 
-    return _finish_summary_series(rows, x_values, sample_values)
+    return _finish_summary_series(
+        rows, x_values, sample_values, available_fields
+    )
 
 
 def _dispatch_export(path: Path, kind: str, recover_tail: bool,
@@ -1342,6 +1658,7 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
     x_values: List[object] = []
     sample_values: List[int] = []
     cpu_ids: Set[int] = set()
+    available_fields: Set[str] = set()
     total_samples = 0
 
     source = iter_ndjson_samples(path, recover_tail) if ndjson else iter_json_samples(path)
@@ -1351,7 +1668,7 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
         total_samples = sample_index
         sample = _project_json_cpu_sample(
             path, sample_index, cpus, keep_sample, selected_cpus,
-            projection, cpu_ids,
+            projection, cpu_ids, available_fields,
         )
         if not keep_sample:
             continue
@@ -1374,7 +1691,9 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
             "Use CPU JSON export, for example: armstat --with-cpu -f json -o cpus.json"
         )
 
-    return _finish_cpu_series(samples, x_values, sample_values, cpu_ids)
+    return _finish_cpu_series(
+        samples, x_values, sample_values, cpu_ids, available_fields
+    )
 
 
 def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
@@ -1399,6 +1718,11 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
         metric_columns = csv_metric_columns(
             fieldnames, is_mixed_scope, "cpu", projection
         )
+        available_fields = {
+            canonical for _key, canonical in csv_metric_columns(
+                fieldnames, is_mixed_scope, "cpu", FieldProjection(None)
+            )
+        }
         collector = _CsvCpuSampleCollector(
             path, bounds, window, selected_cpus,
             samples, x_values, sample_values,
@@ -1419,7 +1743,9 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
             )
         raise SystemExit(f"{path} does not contain per-CPU rows.")
 
-    return _finish_cpu_series(samples, x_values, sample_values)
+    return _finish_cpu_series(
+        samples, x_values, sample_values, available_fields=available_fields
+    )
 
 
 def load_cpu_series(path: Path, sample_range: Optional[str] = None,

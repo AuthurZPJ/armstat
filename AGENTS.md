@@ -57,7 +57,7 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
 | MCP adapter | [armstat_mcp.py](scripts/armstat_mcp.py), installed as `armstat-mcp`; tool wrappers consume list/probe/capture/bundle interfaces | `python3 scripts/armstat_mcp.py --self-test` (part of `make test`); real probe/capture/bundle require ARM64 Linux |
 | Probe field | [probe.h](src/app/probe.h) report struct; `probe_fields[]` and collectors in [probe.c](src/app/probe.c) | `test_probe_output.c`, [probe schema](schemas/armstat-probe-v2.schema.json), target tests |
 | Export format or schema | `src/output/formatter_*`, [armstat_loader.py](scripts/armstat_loader.py), constants in [plot_core.py](scripts/plot_core.py); interval/list/probe/diagnostics/manifest schemas under [schemas/](schemas/); list `common`/order and interval property order | `test_plot_loaders.py`, `test_csv_streaming.py`, `test_ndjson_runtime.py`, `make schema-check` |
-| Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py); preset fields follow exported common/uncommon sets; `FIELD_UNITS` and loader aliases cover busy bounds/CPU IRQ without changing presets | `test_plot_loaders.py`, `test_plot_render.py` |
+| Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py); summary presets `freq`/`power`/`temp`/`power-temp`/`idle-lpi`/`busy-bounds`/`sysstat`, CPU presets `freq`/`idle`/`busy`/`iowait`/`ipc`/`irq`; CPU temp is summary-only; unified `--max-cpus` (default 8); strict `--cpu-filter` ID/range/keyword grammar; whole-second `--end-time` bounds include the whole second; sparse markers/ranges; comparison colors per metric/CPU with per-input line styles | `test_plot_loaders.py`, `test_plot_render.py` |
 | Startup, sampling loop, result and bundle lifecycle | [armstat.c](src/app/armstat.c): phased init helpers, `run_loop` helpers, mode/result emission, evidence-bundle orchestration | `test_runtime_smoke.c`, `test_command.c`, `test_cli_smoke.sh`, `test_target_arm64.sh` |
 
 ## Code and Documentation
@@ -108,10 +108,66 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   uncommon). Default, `-S`, and `--with-cpu` omit `total_busy_percent`,
   `any_busy_min_percent`, `any_busy_max_percent`, CPU `irq`, and MemBW;
   `-a`/`--all`/`-s all` include all 62 fields (including MemBW, busy bounds,
-  and CPU IRQ) plus package/CPU rows. Plot presets such as `idle-lpi`/`sysstat`
-  and CPU `idle`/`iowait` depend on uncommon fields, so examples and docs must
-  not imply default exports provide them; the busy-bound and CPU IRQ fields do
-  not change presets. Prefer `--with-cpu` in CPU plot examples.
+  and CPU IRQ) plus package/CPU rows. Plot presets depend on exported fields:
+  summary `idle-lpi`, `busy-bounds`, and `sysstat` and CPU `idle`, `iowait`, and
+  `irq` require uncommon fields, so examples and docs must not imply default
+  exports provide them. `busy-bounds` uses `total_busy_percent`,
+  `any_busy_min_percent`, and `any_busy_max_percent`; CPU `irq` uses the per-CPU
+  `irq` field. CPU temperature is summary-only: plot it with
+  `armstat-plot-summary --preset temp`; CPU rows never carry temperature, there
+  is no CPU `temp` preset, and generic CPU `temp` fields never resolve. CPU LPI
+  states remain explicit (`--y lpi0`...`lpi7`); no multi-state CPU LPI preset or
+  package-scope plotting was added. Prefer `--with-cpu` in CPU plot examples and
+  keep examples within the default limit of 8 CPUs or groups (`--top 8`,
+  `--cpu-filter 0-3`, or explicit `--max-cpus N`).
+- Plotting contracts are shared by [plot_sum.py](scripts/plot_sum.py),
+  [plot_cpu.py](scripts/plot_cpu.py), and the modules above. Missing preset
+  fields error with a capture hint; omitting `--preset` and `--y` lists the
+  available presets. Loaders retain export-level `available_fields` separately
+  from projected/selected `numeric_fields`; field resolution and suggestions use
+  those export fields, not only retained values. Unknown names suggest close
+  fields actually present (for example `frq` -> `freq` and missing CPU `idle` ->
+  `idle_percent`; aliases may name their canonical target), known fields absent
+  from the export get capture hints instead of a different metric (busy bounds
+  and `idle_percent` -> `-S -s idle`, sysstat counters -> `-S -s sysstat`, CPU
+  residency `lpi*` -> `-s cpu,idle`, CPU `lpi*_usage` -> `-s idle-usage`
+  (summary `lpi*_usage` is CPU-only), CPU `irq` -> `-s sysstat`), and fields
+  present in the export but with no numeric values in the selected samples/CPUs
+  report that gap rather than `Unknown field`. Unknown `irq` points to
+  `interrupts` and per-CPU
+  IRQ to `-s sysstat`; `temp` points to summary temperature or available
+  `temp0`-`temp3` slots. `--cpu-filter` accepts ascending CPU IDs/ranges (`0-3` or
+  `0..3`), rejects reversed ranges, empty items, mixed separators within a
+  range, and IDs above 1023, warns and skips requested IDs absent from an
+  export, and accepts standalone case-insensitive `core`/`package` only for a
+  single input from exported topology (first CPU per group); comparisons reject
+  keywords, apply the filter per input, and overlay the intersection.
+  Summary comparisons warn and skip per-input lines when a requested field has
+  no numeric values in the selected samples, error if no input has data for a
+  requested field, and align inputs with no selected optional temp/LPI/uncore/
+  MemBW values to peer inputs' optional slots when those slots exist in the
+  export (different nonempty optional slot sets still error).
+  `--max-cpus N` (default 8) is the unified hard limit on CPUs or groups for
+  single, grouped, and comparison CPU plots (each entity can draw up to two lines
+  with `--y2`), and `--top` output must also fit; exceeding it errors instead of
+  warning. `--group-by`/`--top` are single-input only, `--rank-by` other than
+  `avg` requires `--top` and is rejected for comparisons, and non-default
+  `--aggregate` requires `--group-by`. `--end-time` whole-second bounds (integer
+  Unix seconds or ISO without fractional seconds) include the entire second, ISO
+  date-only bounds cover the whole local calendar day (including DST transitions),
+  fractional bounds remain exact instants, and `--start-time` remains exact;
+  `--sample-range` is applied first. Series with at most 20 finite points get
+  circle markers, and single/zero-span axes get an explicit range (time +/-1 s,
+  sample +/-0.5) across summary, CPU, grouped, and comparison plots;
+  comparisons derive the range from every input so a one-sample input cannot clip
+  the others. Comparison colors identify the metric (summary) or CPU (CPU) across
+  inputs while both axes cycle per-input line styles `-`, `--`, `:`, `-.`;
+  secondary right-axis lines keep the input style but are thinner (1.6) and
+  lighter (alpha 0.65). Styles repeat after four inputs, CPU colors after 20
+  CPUs, and summary colors after 10 fields; single-input styling and legend
+  labels are unchanged. Keep the `--help` epilogs (Common tasks, Preset captures,
+  CPU Selection and limits, Time window), tests, and all plotting docs
+  synchronized.
 - Selection is declarative and order-independent: every `-s`/`--show` token
   forms one union, and `-H`/`--hide` always subtracts from the final selection.
   There is no first-`-s` reset, no restore by a later `-a`/`-s`, and no

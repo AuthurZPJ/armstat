@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -31,6 +32,7 @@ for _module_dir in reversed(_MODULE_DIRS):
 
 from armstat_loader import (  # noqa: E402
     CpuSeriesData,
+    field_candidates,
     load_cpu_series,
     resolve_common_field,
     resolve_field_name,
@@ -40,6 +42,7 @@ from plot_cli import (  # noqa: E402
     add_metric_output_arguments,
     add_preset_argument,
     comparison_label_component,
+    positive_int,
     require_plot_field,
     resolve_input_labels,
     resolve_output_path,
@@ -54,6 +57,7 @@ from plot_core import (  # noqa: E402
     to_float,
 )
 from plot_render import (  # noqa: E402
+    comparison_line_style,
     create_plot_axes,
     finish_plot,
     load_plotting_modules,
@@ -69,23 +73,90 @@ from plot_validation import (  # noqa: E402
 
 PRESETS = {
     "freq": ("freq", None, "armstat CPUs: frequency"),
-    "temp": ("temp", None, "armstat CPUs: temperature"),
     "idle": ("idle_percent", None, "armstat CPUs: idle"),
     "busy": ("busy_percent", None, "armstat CPUs: busy"),
     "iowait": ("iowait_percent", None, "armstat CPUs: iowait"),
     "ipc": ("ipc", None, "armstat CPUs: IPC"),
+    "irq": ("irq", None, "armstat CPUs: IRQ"),
 }
 PRESET_NAMES = tuple(PRESETS)
+CPU_TEMP_PRESET_ERROR = (
+    "CPU temperature is summary-only. Use 'armstat-plot-summary --preset temp' "
+    "with a summary export (for example 'armstat -S -f json -o summary.json')."
+)
+PRESET_CAPTURE_HINTS = {
+    "freq": "Capture with 'armstat --with-cpu -f json -o cpus.json'.",
+    "idle": (
+        "Capture CPU idle rows with "
+        "'armstat -s cpu,idle -f json -o cpus.json' (or -a/--all)."
+    ),
+    "busy": "Capture with 'armstat --with-cpu -f json -o cpus.json'.",
+    "iowait": (
+        "Capture CPU iowait rows with "
+        "'armstat -s cpu,idle -f json -o cpus.json' (or -a/--all)."
+    ),
+    "ipc": (
+        "Capture PMU events with "
+        "'armstat -p cycles,instructions --with-cpu -f json -o cpus.json' "
+        "(PMU access required)."
+    ),
+    "irq": (
+        "Capture CPU IRQ rows with "
+        "'armstat -s sysstat -f json -o cpus.json' (or -a/--all)."
+    ),
+}
 DEFAULT_CPU_PLOT_LIMIT = 8
 GROUP_BY_CHOICES = ("node", "core")
 AGGREGATE_CHOICES = ("avg", "max", "min")
+CPU_FILTER_KEYWORDS = ("core", "package")
+# Mirrors MAX_CPUS = 1024 in src/core/collector.h.
+MAX_CPU_FILTER_ID = 1023
+_CPU_FILTER_RANGE_RE = re.compile(
+    r"^\s*(\d+)(?:\s*(?:\.\.|-)\s*(\d+))?\s*$"
+)
+
+
+def parse_cpu_preset(value: str) -> str:
+    """Validate a CPU preset name with guidance for the removed temp preset."""
+    text = value.strip().lower()
+    if text == "temp":
+        raise argparse.ArgumentTypeError(CPU_TEMP_PRESET_ERROR)
+    if text not in PRESETS:
+        choices = ", ".join(PRESET_NAMES)
+        raise argparse.ArgumentTypeError(
+            f"invalid choice: {value!r} (choose from {choices})"
+        )
+    return text
+
+
+def cpu_filter_keyword(expr: Optional[str]) -> Optional[str]:
+    if expr is None:
+        return None
+    text = expr.strip().lower()
+    return text if text in CPU_FILTER_KEYWORDS else None
 
 
 def resolve_preset(series: CpuSeriesData, preset: str,
                    *, source: Optional[Path] = None) -> Tuple[str, Optional[str], str]:
+    if preset == "temp":
+        raise SystemExit(CPU_TEMP_PRESET_ERROR)
+    if preset not in PRESETS:
+        raise SystemExit(f"Unknown CPU preset '{preset}'.")
     field1, field2, title = PRESETS[preset]
-    left = resolve_field_name(field1, series.numeric_fields, source=source)
-    right = (resolve_field_name(field2, series.numeric_fields, source=source)
+    if field1 not in field_candidates(series):
+        location = f" in {source}" if source is not None else ""
+        hint = PRESET_CAPTURE_HINTS.get(preset, "")
+        raise SystemExit(
+            f"Unknown field '{field1}'{location}. The '{preset}' preset "
+            f"requires a CPU '{field1}' field. {hint} "
+            "Use --list-fields to inspect available fields."
+        )
+    left = resolve_field_name(
+        field1, field_candidates(series), source=source, kind="cpu"
+    )
+    right = (resolve_field_name(
+        field2, field_candidates(series), source=source, kind="cpu"
+    )
              if field2 else None)
     return left, right, title
 
@@ -102,34 +173,49 @@ def resolve_common_preset(
 
 
 def parse_cpu_list(expr: Optional[str]) -> Optional[List[int]]:
-    if not expr:
+    if expr is None:
         return None
+    if not expr.strip():
+        raise SystemExit("--cpu-filter must contain at least one CPU ID.")
+    keyword = cpu_filter_keyword(expr)
+    if keyword is not None:
+        raise SystemExit(
+            f"--cpu-filter keyword '{keyword}' must be used alone; it is "
+            "resolved from the export topology, not parsed as a numeric list."
+        )
+    if re.search(r"(?:^|,)\s*(?:core|package)\s*(?:,|$)", expr, re.IGNORECASE):
+        raise SystemExit(
+            "--cpu-filter keywords 'core'/'package' must be used alone, "
+            "without CPU IDs or other keywords."
+        )
 
     selected: Set[int] = set()
     for token in expr.split(","):
         part = token.strip()
         if not part:
-            continue
-        try:
-            if "-" in part:
-                start_str, end_str = part.split("-", 1)
-                start = int(start_str)
-                end = int(end_str)
-                if start < 0 or end < 0:
-                    raise ValueError
-                if end < start:
-                    start, end = end, start
-                for cpu in range(start, end + 1):
-                    selected.add(cpu)
-            else:
-                cpu = int(part)
-                if cpu < 0:
-                    raise ValueError
-                selected.add(cpu)
-        except ValueError as exc:
             raise SystemExit(
-                f"Invalid --cpu-filter token '{part}'. Use values such as 0,1,4-7."
-            ) from exc
+                f"Invalid --cpu-filter '{expr}': empty list item. "
+                "Use values such as 0,1,4-7."
+            )
+        match = _CPU_FILTER_RANGE_RE.fullmatch(part)
+        if match is None:
+            raise SystemExit(
+                f"Invalid --cpu-filter token '{part}'. Use values such as "
+                "0,1,4-7 (or 0..3), or standalone core/package."
+            )
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) is not None else start
+        if start > MAX_CPU_FILTER_ID or end > MAX_CPU_FILTER_ID:
+            raise SystemExit(
+                f"Invalid --cpu-filter token '{part}': CPU IDs must be "
+                f"between 0 and {MAX_CPU_FILTER_ID}."
+            )
+        if end < start:
+            raise SystemExit(
+                f"Invalid --cpu-filter range '{part}': start {start} is "
+                f"greater than end {end}. Ranges must be ascending."
+            )
+        selected.update(range(start, end + 1))
 
     if not selected:
         raise SystemExit("--cpu-filter must contain at least one CPU ID.")
@@ -138,7 +224,11 @@ def parse_cpu_list(expr: Optional[str]) -> Optional[List[int]]:
 
 
 def select_cpu_ids(series: CpuSeriesData, cpu_filter: Optional[str]) -> List[int]:
-    requested = parse_cpu_list(cpu_filter)
+    keyword = cpu_filter_keyword(cpu_filter)
+    if keyword is not None:
+        requested = select_representative_cpu_ids(series, keyword)
+    else:
+        requested = parse_cpu_list(cpu_filter)
     if requested is None:
         return series.cpu_ids
 
@@ -148,6 +238,14 @@ def select_cpu_ids(series: CpuSeriesData, cpu_filter: Optional[str]) -> List[int
         raise SystemExit(
             "The requested CPU filter does not match any CPU in the export. "
             "Use --list-cpus to inspect available CPU IDs."
+        )
+    missing = [cpu for cpu in requested if cpu not in available]
+    if missing:
+        print(
+            "Warning: --cpu-filter requested CPU IDs not present in this "
+            f"export: {format_bounded_list(missing)}. "
+            "Use --list-cpus to inspect available CPU IDs.",
+            file=sys.stderr,
         )
     return selected
 
@@ -160,6 +258,12 @@ def select_comparison_cpu_ids(
     """Return CPU IDs selected in every input after applying --cpu-filter."""
     if len(series_list) != len(sources):
         raise ValueError("sources must match series_list.")
+    if cpu_filter_keyword(cpu_filter) is not None:
+        raise SystemExit(
+            "--cpu-filter core/package only supports a single input; each "
+            "capture can resolve a different CPU inventory. Pass explicit CPU "
+            "IDs to compare captures."
+        )
     requested = parse_cpu_list(cpu_filter)
     selected_sets: List[Set[int]] = []
     for series, source in zip(series_list, sources):
@@ -178,6 +282,14 @@ def select_comparison_cpu_ids(
             raise SystemExit(
                 f"{source} has no CPU IDs available for comparison."
             )
+        if requested is not None:
+            missing = [cpu for cpu in requested if cpu not in available]
+            if missing:
+                print(
+                    "Warning: --cpu-filter requested CPU IDs not present in "
+                    f"{source}: {format_bounded_list(missing)}.",
+                    file=sys.stderr,
+                )
         selected_sets.append(selected)
 
     common = set.intersection(*selected_sets)
@@ -234,6 +346,37 @@ def get_cpu_group_value(series: CpuSeriesData,
     return None
 
 
+def select_representative_cpu_ids(series: CpuSeriesData,
+                                  keyword: str) -> List[int]:
+    """Select the first CPU per package/core using exported topology."""
+    group_fields = ("package", "core") if keyword == "core" else ("package",)
+    groups: Dict[object, List[int]] = {}
+    missing: List[int] = []
+    for cpu_id in series.cpu_ids:
+        values = tuple(
+            get_cpu_group_value(series, cpu_id, field)
+            for field in group_fields
+        )
+        if any(value is None for value in values):
+            missing.append(cpu_id)
+            continue
+        key: object = values[0] if len(values) == 1 else values
+        groups.setdefault(key, []).append(cpu_id)
+
+    if missing:
+        raise SystemExit(
+            f"Cannot apply --cpu-filter {keyword}: topology field(s) "
+            f"{'/'.join(group_fields)} are missing for CPU(s) "
+            f"{format_bounded_list(missing)}. Capture with "
+            "'armstat --with-cpu' or '-a', or pass explicit CPU IDs."
+        )
+    if not groups:
+        raise SystemExit(
+            f"Cannot apply --cpu-filter {keyword}: the export contains no CPUs."
+        )
+    return sorted(min(cpu_ids) for cpu_ids in groups.values())
+
+
 def build_cpu_groups(series: CpuSeriesData,
                      cpu_ids: Sequence[int],
                      group_by: Optional[str]) -> Tuple[
@@ -264,9 +407,14 @@ def build_cpu_groups(series: CpuSeriesData,
         groups.setdefault(group_value, []).append(cpu_id)
 
     if not groups:
+        required = (
+            "node" if group_by == "node" else "package and core"
+        )
         raise SystemExit(
             f"Could not derive any CPU groups for --group-by {group_by}. "
-            "Check that the export contains the required topology fields."
+            f"The export needs numeric topology field(s) {required}. "
+            "Capture with 'armstat --with-cpu' or '-a' so CPU rows include "
+            "topology."
         )
 
     return groups, group_label
@@ -607,10 +755,10 @@ def plot_cpu_comparison(
         raise ValueError("labels must match series_list.")
     plt, mdates = load_plotting_modules()
     aligned_x, x_label = align_comparison_x_axes(series_list, sources)
+    comparison_x = [value for values in aligned_x for value in values]
     fig, ax1 = create_plot_axes(plt, x_label)
     color_map = plt.get_cmap("tab20")
     handles, legend_labels = [], []
-    input_count = len(series_list)
 
     for cpu_index, cpu_id in enumerate(cpu_ids):
         for input_index, (series, input_label) in enumerate(
@@ -623,10 +771,9 @@ def plot_cpu_comparison(
                 extract_series(series.samples, cpu_id, left_field),
                 smooth_window,
                 label=cpu_series_label(input_label, cpu_id, left_field),
-                color=color_map(
-                    (cpu_index * input_count + input_index) % 20
-                ),
+                color=color_map(cpu_index % 20),
                 linewidth=1.8,
+                linestyle=comparison_line_style(input_index),
             )
 
     ax1.set_ylabel(field_axis_label([left_field]))
@@ -644,14 +791,14 @@ def plot_cpu_comparison(
                     extract_series(series.samples, cpu_id, right_field),
                     smooth_window,
                     label=cpu_series_label(input_label, cpu_id, right_field),
-                    color=color_map(
-                        (cpu_index * input_count + input_index) % 20
-                    ),
-                    linewidth=1.6, linestyle="--",
+                    color=color_map(cpu_index % 20),
+                    linewidth=1.6,
+                    linestyle=comparison_line_style(input_index),
+                    alpha=0.65,
                 )
         ax2.set_ylabel(field_axis_label([right_field]))
 
-    finish_plot(fig, plt, mdates, ax1, aligned_x[0], handles,
+    finish_plot(fig, plt, mdates, ax1, comparison_x, handles,
                 legend_labels, title or "armstat CPUs (comparison)",
                 output_path, save_figure)
 
@@ -712,13 +859,51 @@ def plot_group_series(series: CpuSeriesData,
                 output_path, save_figure)
 
 
+CPU_HELP_EPILOG = """\
+Common tasks:
+  armstat --with-cpu -f json -o cpus.json -i 1 -n 60
+  armstat-plot-cpu cpus.json --preset busy --top 8
+  armstat-plot-cpu cpus.json --preset freq --cpu-filter 0-3
+  armstat-plot-cpu cpus.json --group-by core --y busy --aggregate max --top 8
+  armstat-plot-cpu cpus.json --y lpi0 --cpu-filter 0
+  armstat -s sysstat -f json -o sysstat.json -i 1 -n 60
+  armstat-plot-cpu sysstat.json --preset irq --top 8
+  armstat-plot-cpu before.json after.json --y busy --cpu-filter 0-3 \\
+      --label before --label after
+
+Preset captures:
+  freq, busy       armstat --with-cpu -f json -o cpus.json ...
+  idle, iowait     armstat -s cpu,idle -f json -o cpus.json ... (or -a/--all)
+  ipc              armstat -p cycles,instructions --with-cpu ... (PMU access)
+  irq              armstat -s sysstat -f json -o cpus.json ... (or -a/--all)
+CPU rows never carry temperature. Plot summary temperature with
+armstat-plot-summary --preset temp; CPU LPI states are available as lpi0..lpi7.
+
+Selection and limits:
+  --cpu-filter accepts CPU IDs/ranges (0,1,4-7 or 0..3). For a single input,
+  standalone 'core' or 'package' selects the first CPU in each group.
+  At most 8 CPUs or groups are plotted by default (each can draw up to two
+  lines with --y2). Narrow with --cpu-filter or --top, or raise the limit
+  explicitly with --max-cpus N.
+  Multiple inputs overlay matching CPUs; --group-by and --top are single-input.
+
+Time window:
+  A whole-second --end-time includes that entire second; add fractional seconds
+  for an exact instant. An ISO date-only --end-time covers that whole local
+  calendar day.
+  --sample-range is applied before the time window.
+"""
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Plot armstat per-CPU exports. JSON, NDJSON, and current CSV exports "
             "carry timestamps. "
             "On large exports, use --cpu-filter to keep plots readable."
-        )
+        ),
+        epilog=CPU_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "inputs", nargs="+", metavar="INPUT",
@@ -730,13 +915,27 @@ def parse_args() -> argparse.Namespace:
     add_label_and_recovery_arguments(parser)
     add_preset_argument(
         parser, PRESET_NAMES,
-        "freq, temp, idle, busy, iowait, or ipc",
+        "freq, idle, busy, iowait, ipc, or irq",
+        value_type=parse_cpu_preset,
     )
     parser.add_argument(
         "--cpu-filter",
         help=(
-            "CPU list such as 0,1,4-7. Strongly recommended on large systems; "
-            "the script will not plot every CPU by default when many CPUs are present."
+            "CPU IDs/ranges such as 0,1,4-7 or 0..3. For a single input, "
+            "standalone 'core' or 'package' selects the first CPU in each group. "
+            "Requested IDs absent from the export are skipped with a warning. "
+            "Strongly recommended on large systems."
+        ),
+    )
+    parser.add_argument(
+        "--max-cpus",
+        type=positive_int,
+        default=DEFAULT_CPU_PLOT_LIMIT,
+        metavar="N",
+        help=(
+            "Maximum number of CPUs or groups to plot (each can draw up to two "
+            f"lines with --y2). Default: {DEFAULT_CPU_PLOT_LIMIT}. Applies to "
+            "single-input, grouped, and comparison plots."
         ),
     )
     parser.add_argument(
@@ -764,7 +963,8 @@ def parse_args() -> argparse.Namespace:
             "Select the top N CPUs or groups according to --rank-by on the primary "
             "field over the plotted time range. Applied after --cpu-filter, and "
             "after grouping when --group-by is used. Single input only; rejected "
-            "with multiple inputs."
+            "with multiple inputs. The resulting CPU or group count must fit "
+            "--max-cpus."
         ),
     )
     parser.add_argument(
@@ -792,6 +992,12 @@ def _validate_mode_options(args, multiple_inputs):
             "--list-fields and --list-cpus only support a single input. "
             "Inspect each capture separately."
         )
+    if multiple_inputs and cpu_filter_keyword(args.cpu_filter) is not None:
+        raise SystemExit(
+            "--cpu-filter core/package only supports a single input; each "
+            "capture can resolve a different CPU inventory. Pass explicit CPU "
+            "IDs to compare captures."
+        )
     if multiple_inputs and args.group_by is not None:
         raise SystemExit(
             "--group-by is not supported with multiple inputs; comparisons "
@@ -804,20 +1010,37 @@ def _validate_mode_options(args, multiple_inputs):
             "per capture. Use --cpu-filter to choose the CPUs to compare, or "
             "plot captures separately."
         )
+    if multiple_inputs and args.rank_by != "avg":
+        raise SystemExit(
+            "--rank-by is only meaningful together with --top, which is not "
+            "supported with multiple inputs."
+        )
 
 
 def _load_projection_options(args):
     if args.list_fields or args.list_cpus:
-        return None, None
-    cpu_filter = parse_cpu_list(args.cpu_filter)
+        return None, None, None
+    keyword = cpu_filter_keyword(args.cpu_filter)
+    cpu_filter = None if keyword is not None else parse_cpu_list(
+        args.cpu_filter
+    )
     fields = None
     if args.preset:
         fields = [PRESETS[args.preset][0]]
     elif args.y:
         fields = [args.y, *([args.y2] if args.y2 else [])]
-    if fields is not None and args.group_by:
-        fields.extend(["package", "core"] if args.group_by == "core" else ["node"])
-    return cpu_filter, fields
+    if fields is not None:
+        topology_fields: List[str] = []
+        if args.group_by == "core" or keyword == "core":
+            topology_fields.extend(("package", "core"))
+        if args.group_by == "node":
+            topology_fields.append("node")
+        if keyword == "package":
+            topology_fields.append("package")
+        for field in topology_fields:
+            if field not in fields:
+                fields.append(field)
+    return cpu_filter, fields, keyword
 
 
 def _load_series(args, input_paths, cpu_filter, fields):
@@ -837,10 +1060,16 @@ def _resolve_comparison_fields(args, input_paths, series_list):
             series_list, input_paths, args.preset
         )
         return left, right, f"{title} (comparison)"
-    require_plot_field(args)
-    left = resolve_common_field(args.y, series_list, input_paths)
-    right = (resolve_common_field(args.y2, series_list, input_paths)
-             if args.y2 else None)
+    require_plot_field(args, PRESET_NAMES)
+    left = resolve_common_field(
+        args.y, series_list, input_paths, kind="cpu"
+    )
+    right = (
+        resolve_common_field(
+            args.y2, series_list, input_paths, kind="cpu"
+        )
+        if args.y2 else None
+    )
     return left, right, None
 
 
@@ -912,15 +1141,15 @@ def _prepare_comparison(args, input_paths, labels, series_list):
         args, input_paths, series_list
     )
     cpu_ids = _filter_comparison_cpus(series_list, cpu_ids, left_field)
+    if len(cpu_ids) > args.max_cpus:
+        raise SystemExit(
+            f"The comparison contains {len(cpu_ids)} common CPUs, exceeding "
+            f"--max-cpus {args.max_cpus}. Narrow it with --cpu-filter, or "
+            "raise the limit explicitly with --max-cpus N."
+        )
     _check_comparison_fields(
         series_list, labels, cpu_ids, left_field, right_field
     )
-    if len(cpu_ids) > DEFAULT_CPU_PLOT_LIMIT:
-        print(
-            f"Warning: the comparison contains {len(cpu_ids)} common CPUs; "
-            "consider narrowing it with --cpu-filter for a readable plot.",
-            file=sys.stderr,
-        )
     return cpu_ids, left_field, right_field, default_title
 
 
@@ -953,10 +1182,16 @@ def _run_comparison_mode(args, input_paths, labels, series_list):
 def _resolve_single_fields(args, series):
     if args.preset:
         return resolve_preset(series, args.preset)
-    require_plot_field(args)
-    left = resolve_field_name(args.y, series.numeric_fields)
-    right = (resolve_field_name(args.y2, series.numeric_fields)
-             if args.y2 else None)
+    require_plot_field(args, PRESET_NAMES)
+    left = resolve_field_name(
+        args.y, field_candidates(series), kind="cpu"
+    )
+    right = (
+        resolve_field_name(
+            args.y2, field_candidates(series), kind="cpu"
+        )
+        if args.y2 else None
+    )
     return left, right, None
 
 
@@ -978,10 +1213,17 @@ def _filter_and_rank_cpus(args, series, cpu_ids, left_field):
     cpu_ids = apply_top_selection(
         series, cpu_ids, left_field, args.top, args.rank_by
     )
-    if args.top is None and len(cpu_ids) > DEFAULT_CPU_PLOT_LIMIT:
+    if len(cpu_ids) > args.max_cpus:
+        if args.top is None:
+            raise SystemExit(
+                f"The selected plot contains {len(cpu_ids)} CPUs, exceeding "
+                f"--max-cpus {args.max_cpus}. Narrow it with --cpu-filter or "
+                "--top, or raise --max-cpus N."
+            )
         raise SystemExit(
-            f"The export contains {len(cpu_ids)} CPUs. Please narrow the plot "
-            "with --cpu-filter or --top."
+            f"The selected top {len(cpu_ids)} CPUs exceed --max-cpus "
+            f"{args.max_cpus}. Reduce --top or --cpu-filter, or raise "
+            "--max-cpus N."
         )
     return cpu_ids
 
@@ -1008,10 +1250,17 @@ def _filter_and_rank_groups(args, series, groups, group_label, left_field):
     groups = apply_top_group_selection(
         series, groups, left_field, args.top, args.rank_by, args.aggregate
     )
-    if args.top is None and len(groups) > DEFAULT_CPU_PLOT_LIMIT:
+    if len(groups) > args.max_cpus:
+        if args.top is None:
+            raise SystemExit(
+                f"The grouped plot contains {len(groups)} groups, exceeding "
+                f"--max-cpus {args.max_cpus}. Narrow it with --cpu-filter or "
+                "--top, or raise --max-cpus N."
+            )
         raise SystemExit(
-            f"The grouped plot contains {len(groups)} groups. Please narrow the "
-            "plot with --cpu-filter or --top."
+            f"The selected top {len(groups)} groups exceed --max-cpus "
+            f"{args.max_cpus}. Reduce --top or --cpu-filter, or raise "
+            "--max-cpus N."
         )
     return groups
 
@@ -1122,7 +1371,7 @@ def main() -> int:
 
     _validate_mode_options(args, multiple_inputs)
     labels = resolve_input_labels(input_paths, args.label)
-    cpu_filter, fields = _load_projection_options(args)
+    cpu_filter, fields, filter_keyword = _load_projection_options(args)
     series_list = _load_series(args, input_paths, cpu_filter, fields)
     series = series_list[0]
 
@@ -1133,9 +1382,17 @@ def main() -> int:
         list_cpus(series)
         return 0
 
+    if filter_keyword is not None:
+        args.cpu_filter = ",".join(
+            str(cpu) for cpu in
+            select_representative_cpu_ids(series, filter_keyword)
+        )
+
     validate_common_plot_options(args)
     if args.group_by is None and args.aggregate != "avg":
         raise SystemExit("--aggregate is only meaningful together with --group-by.")
+    if args.rank_by != "avg" and args.top is None:
+        raise SystemExit("--rank-by is only meaningful together with --top.")
 
     if multiple_inputs:
         output_path = _run_comparison_mode(

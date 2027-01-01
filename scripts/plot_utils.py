@@ -22,6 +22,7 @@ from plot_cli import (
     add_preset_argument,
     comparison_label_component,
     disambiguate_labels,
+    positive_int,
     require_plot_field,
     resolve_input_labels,
     resolve_output_path,
@@ -46,7 +47,9 @@ from plot_core import (
     to_float,
 )
 from plot_render import (
+    SPARSE_MARKER_LIMIT,
     SUPPORTED_PLOT_SUFFIXES,
+    comparison_line_style,
     compute_legend_columns,
     configure_time_axis,
     create_plot_axes,

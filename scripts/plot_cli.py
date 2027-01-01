@@ -92,9 +92,11 @@ def add_label_and_recovery_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_preset_argument(parser: argparse.ArgumentParser,
                         names: Sequence[str],
-                        choices_text: str) -> None:
+                        choices_text: str,
+                        *,
+                        value_type: Optional[Callable[[str], str]] = None) -> None:
     parser.add_argument(
-        "--preset", choices=names,
+        "--preset", choices=names, type=value_type,
         help=f"Convenience preset: {choices_text}. Do not combine with --y/--y2.",
     )
 
@@ -116,7 +118,9 @@ def add_metric_output_arguments(parser: argparse.ArgumentParser,
                               "or Unix seconds, for example 2026-03-28T10:40:00+08:00"))
     parser.add_argument("--end-time", metavar="TIME",
                         help=("Closed window end as ISO 8601 (with offset or naive local time) "
-                              "or Unix seconds"))
+                              "or Unix seconds. Whole-second bounds include that entire "
+                              "second (an ISO date-only bound covers that whole local "
+                              "calendar day); add fractional seconds for an exact instant."))
     parser.add_argument("--smooth", type=int, default=1,
                         help="Rolling-average window in samples. Default: 1 (disabled).")
     parser.add_argument("--list-fields", action="store_true",
@@ -132,11 +136,26 @@ def validate_common_plot_options(args) -> None:
         raise SystemExit("--smooth must be a positive integer.")
 
 
-def require_plot_field(args) -> None:
+def positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid positive integer value: {value!r}"
+        ) from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return parsed
+
+
+def require_plot_field(args, presets: Sequence[str] = ()) -> None:
     if not args.y:
+        preset_hint = (
+            f" Available presets: {', '.join(presets)}." if presets else ""
+        )
         raise SystemExit(
             "Specify at least one field with --y, use --preset, "
-            "or use --list-fields first."
+            f"or use --list-fields first.{preset_hint}"
         )
 
 

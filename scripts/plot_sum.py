@@ -30,6 +30,7 @@ for _module_dir in reversed(_MODULE_DIRS):
 
 from armstat_loader import (  # noqa: E402
     SeriesData,
+    field_candidates,
     load_summary_series,
     resolve_common_field,
     resolve_field_name,
@@ -47,10 +48,12 @@ from plot_cli import (  # noqa: E402
 from plot_core import (  # noqa: E402
     field_axis_label,
     field_list_label,
+    is_finite_number,
     smooth_series,  # compatibility re-export
     to_float,
 )
 from plot_render import (  # noqa: E402
+    comparison_line_style,
     create_plot_axes,
     finish_plot,
     load_plotting_modules,
@@ -64,7 +67,10 @@ from plot_validation import (  # noqa: E402
     resolve_common_preset as resolve_common_preset_shared,
 )
 
-PRESET_NAMES = ("freq", "power", "temp", "power-temp", "idle-lpi", "sysstat")
+PRESET_NAMES = (
+    "freq", "power", "temp", "power-temp", "idle-lpi", "busy-bounds",
+    "sysstat",
+)
 PRESET_TEMP_FIELDS = tuple(f"temp{i}" for i in range(4))
 PRESET_LPI_FIELDS = tuple(f"lpi{i}" for i in range(8))
 PRESET_FIELDS = {
@@ -73,12 +79,45 @@ PRESET_FIELDS = {
     "temp": list(PRESET_TEMP_FIELDS),
     "power-temp": ["power", *PRESET_TEMP_FIELDS],
     "idle-lpi": ["busy_percent", "idle_percent", *PRESET_LPI_FIELDS],
+    "busy-bounds": [
+        "total_busy_percent",
+        "any_busy_min_percent",
+        "any_busy_max_percent",
+    ],
     "sysstat": ["ctx_switches", "interrupts", "soft_interrupts", "mem_bw"],
+}
+PRESET_CAPTURE_HINTS = {
+    "freq": "Capture with 'armstat -S -f json -o summary.json'.",
+    "power": "Capture with 'armstat -S -f json -o summary.json'.",
+    "temp": (
+        "Capture with 'armstat -S -f json -o summary.json' on a host with "
+        "temperature sensors."
+    ),
+    "power-temp": (
+        "Capture with 'armstat -S -f json -o summary.json' on a host with "
+        "temperature sensors."
+    ),
+    "idle-lpi": (
+        "Capture idle statistics with "
+        "'armstat -S -s idle -f json -o summary.json' (or -a/--all)."
+    ),
+    "busy-bounds": (
+        "Capture idle statistics with "
+        "'armstat -S -s idle -f json -o summary.json' (or -a/--all)."
+    ),
+    "sysstat": (
+        "Capture sysstat summary rows with "
+        "'armstat -S -s sysstat -f json -o summary.json' (or -a/--all)."
+    ),
 }
 
 
 def extract_series(rows: List[Dict[str, object]], field: str) -> List[float]:
     return [to_float(row.get(field)) for row in rows]
+
+
+def summary_field_has_data(series: SeriesData, field: str) -> bool:
+    return any(is_finite_number(row.get(field)) for row in series.rows)
 
 
 def summary_series_label(input_label: Optional[str], field: str) -> str:
@@ -103,63 +142,84 @@ def require_preset_fields(series: SeriesData,
                           preset: str,
                           fields: Sequence[str],
                           *, source: Optional[Path] = None) -> None:
-    available = set(series.numeric_fields)
+    available = set(field_candidates(series))
     missing = [field for field in fields if field not in available]
     if missing:
         location = f"{source}" if source is not None else "this export"
+        hint = PRESET_CAPTURE_HINTS.get(preset, "")
+        hint = f" {hint}" if hint else ""
         raise SystemExit(
             f"The '{preset}' preset requires fields missing from {location}: "
-            f"{', '.join(missing)}. Use --list-fields to inspect available data."
+            f"{', '.join(missing)}.{hint} "
+            "Use --list-fields to inspect available data."
         )
 
 
 def resolve_preset(series: SeriesData, preset: str,
                    *, source: Optional[Path] = None) -> Tuple[List[str], List[str], str]:
-    available = set(series.numeric_fields)
+    numeric = set(series.numeric_fields)
+    available = set(field_candidates(series))
     temp_fields = available_preset_fields(series, PRESET_TEMP_FIELDS)
+    available_temp_fields = [
+        field for field in PRESET_TEMP_FIELDS if field in available
+    ]
     lpi_fields = available_preset_fields(series, PRESET_LPI_FIELDS)
+    available_lpi_fields = [
+        field for field in PRESET_LPI_FIELDS if field in available
+    ]
     location = f"{source}" if source is not None else "The selected export"
 
     if preset == "freq":
         require_preset_fields(series, preset, ["freq"], source=source)
         fields = ["freq"]
-        if "uncore_freq" in available:
+        if "uncore_freq" in numeric:
             fields.append("uncore_freq")
         return fields, [], "armstat summary: frequency"
     if preset == "power":
         require_preset_fields(series, preset, ["power"], source=source)
         return ["power"], [], "armstat summary: power"
     if preset == "temp":
-        if not temp_fields:
+        if not available_temp_fields:
             raise SystemExit(
                 f"{location} does not contain any summary temperature field "
-                "(temp0..temp3)."
+                f"(temp0..temp3). {PRESET_CAPTURE_HINTS['temp']}"
             )
-        return temp_fields, [], "armstat summary: temperature"
+        return temp_fields or available_temp_fields, [], (
+            "armstat summary: temperature"
+        )
     if preset == "power-temp":
         require_preset_fields(series, preset, ["power"], source=source)
-        if not temp_fields:
+        if not available_temp_fields:
             raise SystemExit(
                 f"{location} does not contain any summary temperature field "
-                "(temp0..temp3)."
+                f"(temp0..temp3). {PRESET_CAPTURE_HINTS['temp']}"
             )
-        return ["power"], temp_fields, "armstat summary: power vs temperature"
+        return ["power"], temp_fields or available_temp_fields, (
+            "armstat summary: power vs temperature"
+        )
     if preset == "idle-lpi":
         require_preset_fields(series, preset, ["busy_percent", "idle_percent"],
                               source=source)
-        if not lpi_fields:
+        if not available_lpi_fields:
             raise SystemExit(
                 f"{location} does not contain any summary idle-state field "
-                "(lpi0..lpi7)."
+                f"(lpi0..lpi7). {PRESET_CAPTURE_HINTS['idle-lpi']}"
             )
-        return ["busy_percent", "idle_percent", *lpi_fields], [], (
-            "armstat summary: busy/idle/lpi"
-        )
+        result_fields = [
+            "busy_percent",
+            "idle_percent",
+            *(lpi_fields or available_lpi_fields),
+        ]
+        return result_fields, [], "armstat summary: busy/idle/lpi"
+    if preset == "busy-bounds":
+        fields = PRESET_FIELDS["busy-bounds"]
+        require_preset_fields(series, preset, fields, source=source)
+        return list(fields), [], "armstat summary: busy bounds"
     if preset == "sysstat":
         system_fields = PRESET_FIELDS["sysstat"][:3]
         require_preset_fields(series, preset, system_fields, source=source)
         memory_field = PRESET_FIELDS["sysstat"][3]
-        right_fields = [memory_field] if memory_field in available else []
+        right_fields = [memory_field] if memory_field in numeric else []
         return system_fields, right_fields, (
             "armstat summary: sysstat"
         )
@@ -173,9 +233,78 @@ def resolve_common_preset(
     preset: str,
 ) -> Tuple[List[str], List[str], str]:
     """Require a preset to resolve to identical fields for every input."""
+    if len(series_list) != len(sources):
+        raise ValueError("sources must match series_list.")
+    resolved = [
+        resolve_preset(series, preset, source=source)
+        for series, source in zip(series_list, sources)
+    ]
+    first = resolved[0]
+    if all(
+        (left, right) == (first[0], first[1])
+        for left, right, _title in resolved[1:]
+    ):
+        return first
+    aligned = _align_summary_preset_gaps(series_list, resolved, preset)
+    if aligned is not None:
+        return aligned
     return resolve_common_preset_shared(
         series_list, sources, preset, resolve_preset
     )
+
+
+def _preset_optional_spec(preset: str):
+    if preset == "freq":
+        return ["uncore_freq"], lambda chosen: (["freq", *chosen], [])
+    if preset == "sysstat":
+        return list(PRESET_FIELDS["sysstat"][3:]), lambda chosen: (
+            list(PRESET_FIELDS["sysstat"][:3]), chosen
+        )
+    if preset == "temp":
+        return list(PRESET_TEMP_FIELDS), lambda chosen: (chosen, [])
+    if preset == "power-temp":
+        return list(PRESET_TEMP_FIELDS), lambda chosen: (["power"], chosen)
+    if preset == "idle-lpi":
+        return list(PRESET_LPI_FIELDS), lambda chosen: (
+            ["busy_percent", "idle_percent", *chosen], []
+        )
+    return None
+
+
+def _align_summary_preset_gaps(
+    series_list: Sequence[SeriesData],
+    resolved: Sequence[Tuple[List[str], List[str], str]],
+    preset: str,
+) -> Optional[Tuple[List[str], List[str], str]]:
+    """Align inputs with no selected optional data to peers that have it."""
+    spec = _preset_optional_spec(preset)
+    if spec is None:
+        return None
+    optional_fields, build = spec
+    numeric_lists = [
+        [field for field in optional_fields if field in series.numeric_fields]
+        for series in series_list
+    ]
+    distinct = {tuple(fields) for fields in numeric_lists if fields}
+    if len(distinct) > 1:
+        return None
+    if not distinct:
+        raise SystemExit(
+            f"The '{preset}' preset has no numeric values in the selected "
+            "samples and time range of any input."
+        )
+    chosen = list(next(iter(distinct)))
+    for series, numeric in zip(series_list, numeric_lists):
+        if numeric:
+            continue
+        available = set(field_candidates(series))
+        if not all(field in available for field in chosen):
+            return None
+    fields = [build(chosen) for _series in series_list]
+    first = fields[0]
+    if any(item != first for item in fields[1:]):
+        return None
+    return first[0], first[1], resolved[0][2]
 
 
 def summary_metric_label(left_fields: Sequence[str],
@@ -284,53 +413,83 @@ def plot_summary_comparison(
         raise ValueError("labels must match series_list.")
     plt, mdates = load_plotting_modules()
     aligned_x, x_label = align_comparison_x_axes(series_list, sources)
+    comparison_x = [value for values in aligned_x for value in values]
     fig, ax1 = create_plot_axes(plt, x_label)
     color_map = plt.get_cmap("tab10")
     handles, legend_labels = [], []
-    input_count = len(series_list)
 
     for field_index, field in enumerate(left_fields):
         for input_index, (series, input_label) in enumerate(
             zip(series_list, labels)
         ):
+            if not summary_field_has_data(series, field):
+                continue
             plot_series_line(
                 ax1, handles, legend_labels, aligned_x[input_index],
                 extract_series(series.rows, field), smooth_window,
                 label=summary_series_label(input_label, field),
-                color=color_map(
-                    (field_index * input_count + input_index) % color_map.N
-                ),
+                color=color_map(field_index % color_map.N),
                 linewidth=2,
+                linestyle=comparison_line_style(input_index),
             )
 
     left_axis_color = color_map(0)
     ax1.set_ylabel(field_axis_label(left_fields), color=left_axis_color)
     ax1.tick_params(axis="y", labelcolor=left_axis_color)
 
-    left_color_count = len(left_fields) * input_count
     if right_fields:
         ax2 = ax1.twinx()
         for field_index, field in enumerate(right_fields):
             for input_index, (series, input_label) in enumerate(
                 zip(series_list, labels)
             ):
+                if not summary_field_has_data(series, field):
+                    continue
                 plot_series_line(
                     ax2, handles, legend_labels, aligned_x[input_index],
                     extract_series(series.rows, field), smooth_window,
                     label=summary_series_label(input_label, field),
                     color=color_map(
-                        (left_color_count + field_index * input_count +
-                         input_index) % color_map.N
+                        (len(left_fields) + field_index) % color_map.N
                     ),
-                    linewidth=2,
+                    linewidth=1.6,
+                    linestyle=comparison_line_style(input_index),
+                    alpha=0.65,
                 )
 
-        right_axis_color = color_map(left_color_count % color_map.N)
+        right_axis_color = color_map(len(left_fields) % color_map.N)
         ax2.set_ylabel(field_axis_label(right_fields), color=right_axis_color)
         ax2.tick_params(axis="y", labelcolor=right_axis_color)
 
-    finish_plot(fig, plt, mdates, ax1, aligned_x[0], handles,
+    finish_plot(fig, plt, mdates, ax1, comparison_x, handles,
                 legend_labels, title, output_path, save_figure)
+
+
+SUMMARY_HELP_EPILOG = """\
+Common tasks:
+  armstat -S -f json -o summary.json -i 1 -n 60
+  armstat-plot-summary summary.json --preset freq
+  armstat-plot-summary summary.json --y power --y2 temp0
+  armstat -S -s idle -f json -o idle.json -i 1 -n 60
+  armstat-plot-summary idle.json --preset idle-lpi
+  armstat-plot-summary idle.json --preset busy-bounds
+  armstat -S -s sysstat -f json -o sysstat.json -i 1 -n 60
+  armstat-plot-summary sysstat.json --preset sysstat
+  armstat-plot-summary before.json after.json --preset freq \\
+      --label before --label after
+
+Preset captures:
+  freq, power, temp, power-temp   default common summary (-S) when sources exist
+  idle-lpi, busy-bounds           armstat -S -s idle ... (or -a/--all)
+  sysstat                         armstat -S -s sysstat ... (or -a/--all)
+  Temperature is a summary-only field; CPU rows never carry temperature.
+
+Time window:
+  A whole-second --end-time includes that entire second; add fractional seconds
+  for an exact instant. An ISO date-only --end-time covers that whole local
+  calendar day.
+  --sample-range is applied before the time window.
+"""
 
 
 def parse_args() -> argparse.Namespace:
@@ -338,7 +497,9 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Plot armstat summary exports. JSON, NDJSON, and current CSV exports "
             "carry timestamps."
-        )
+        ),
+        epilog=SUMMARY_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "inputs", nargs="+", metavar="INPUT",
@@ -350,7 +511,7 @@ def parse_args() -> argparse.Namespace:
     add_label_and_recovery_arguments(parser)
     add_preset_argument(
         parser, PRESET_NAMES,
-        "freq, power, temp, power-temp, idle-lpi, or sysstat",
+        "freq, power, temp, power-temp, idle-lpi, busy-bounds, or sysstat",
     )
     add_metric_output_arguments(parser, "summary")
     return parser.parse_args()
@@ -392,21 +553,69 @@ def _resolve_comparison_fields(args, input_paths, series_list):
             series_list, input_paths, args.preset
         )
         return left, right, f"{title} (comparison)"
-    require_plot_field(args)
-    left = [resolve_common_field(args.y, series_list, input_paths)]
-    right = ([resolve_common_field(args.y2, series_list, input_paths)]
-             if args.y2 else [])
+    require_plot_field(args, PRESET_NAMES)
+    left = [resolve_common_field(
+        args.y, series_list, input_paths, kind="summary"
+    )]
+    right = (
+        [resolve_common_field(
+            args.y2, series_list, input_paths, kind="summary"
+        )]
+        if args.y2 else []
+    )
     return left, right, None
 
 
 def _resolve_single_fields(args, series):
     if args.preset:
         return resolve_preset(series, args.preset)
-    require_plot_field(args)
-    left = [resolve_field_name(args.y, series.numeric_fields)]
-    right = ([resolve_field_name(args.y2, series.numeric_fields)]
-             if args.y2 else [])
+    require_plot_field(args, PRESET_NAMES)
+    left = [resolve_field_name(
+        args.y, field_candidates(series), kind="summary"
+    )]
+    right = (
+        [resolve_field_name(
+            args.y2, field_candidates(series), kind="summary"
+        )]
+        if args.y2 else []
+    )
     return left, right, None
+
+
+def require_summary_field_data(series_list: Sequence[SeriesData],
+                               fields: Sequence[str],
+                               labels: Optional[Sequence[str]] = None) -> None:
+    checked = set()
+    for field in fields:
+        if field in checked:
+            continue
+        checked.add(field)
+        present = [
+            summary_field_has_data(series, field) for series in series_list
+        ]
+        if not any(present):
+            if len(series_list) > 1:
+                raise SystemExit(
+                    f"Field '{field}' has no numeric values in the selected "
+                    "samples and time range of any input."
+                )
+            raise SystemExit(
+                f"Field '{field}' has no numeric values for the selected "
+                "samples and time range."
+            )
+        if len(series_list) > 1:
+            missing = [
+                labels[index] if labels is not None and index < len(labels)
+                else f"input {index + 1}"
+                for index, present_flag in enumerate(present)
+                if not present_flag
+            ]
+            if missing:
+                print(
+                    f"Warning: skipping summary '{field}' lines with no "
+                    f"numeric data: {', '.join(missing)}",
+                    file=sys.stderr,
+                )
 
 
 def _resolve_output_path(args, multiple_inputs, input_paths, labels,
@@ -465,6 +674,11 @@ def main() -> int:
         left_fields, right_fields, default_title = _resolve_single_fields(
             args, series_list[0]
         )
+    require_summary_field_data(
+        series_list,
+        [*left_fields, *right_fields],
+        labels if multiple_inputs else None,
+    )
     output_path = _resolve_output_path(
         args, multiple_inputs, input_paths, labels, left_fields, right_fields
     )

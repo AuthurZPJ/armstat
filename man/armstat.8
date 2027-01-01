@@ -766,27 +766,55 @@ updates within five seconds.
 .PP
 Default exports contain common fields only. Summary presets freq, power, temp,
 and power-temp resolve from default common exports when sources exist; idle-lpi
-requires idle_percent plus LPI state fields, and sysstat requires ctx_switches,
-interrupts, and soft_interrupts, so capture with \fB-s idle\fR and
-\fB-s sysstat\fR (or \fB-a\fR/\fB--all\fR/\fB-s all\fR, which now include
-MemBW and package rows as well). The CPU IRQ and busy-bound fields do not change
-presets: summary sysstat still uses summary CtxSw/IRQs/SoftIRQs (plus optional
-MemBW) and does not require CPU IRQ. CPU idle/iowait presets need CPU idle
-fields, for example \fB-s cpu,idle\fR or \fB-a\fR/\fB--all\fR/\fB-s all\fR;
-CPU freq/busy/ipc work with \fB--with-cpu\fR common rows. Missing preset fields
-still error; use \fB--list-fields\fR to inspect an export.
+requires idle_percent plus LPI state fields, busy-bounds requires
+total_busy_percent, any_busy_min_percent, and any_busy_max_percent, and sysstat
+requires ctx_switches, interrupts, and soft_interrupts, so capture with
+\fB-s idle\fR and \fB-s sysstat\fR (or \fB-a\fR/\fB--all\fR/\fB-s all\fR, which
+also include MemBW and package rows). CPU presets are freq, idle, busy, iowait,
+ipc, and irq: freq/busy use \fB--with-cpu\fR common rows, idle/iowait need CPU
+idle fields (for example \fB-s cpu,idle\fR or
+\fB-a\fR/\fB--all\fR/\fB-s all\fR), ipc needs PMU events (for example
+\fB-p cycles,instructions --with-cpu\fR), and irq uses per-CPU IRQ rows from
+\fB-s sysstat\fR (or \fB-a\fR/\fB--all\fR/\fB-s all\fR). CPU temperature is
+summary-only: CPU rows never carry it, CPU
+\fB--preset temp\fR errors with guidance to use \fBarmstat-plot-summary --preset
+temp\fR, and CPU LPI states remain explicit \fB--y lpi0\fR...\fBlpi7\fR (there
+is no multi-state CPU LPI preset or package-scope plot). Missing preset fields
+suggest the capture command; unknown fields suggest close names present in the
+export, known fields absent from the export get a capture hint when one is
+available, and fields with no numeric values in the selected samples or CPUs
+report that gap; use
+\fB--list-fields\fR and \fB--list-cpus\fR on one input to inspect an export.
 .PP
 Bundled plotting helpers accept one or more inputs. Multiple inputs overlay
 captures; repeat \fB--label\fR once per input (defaults to stems, duplicates
 numbered). \fB--start-time\fR/\fB--end-time\fR select a closed wall-clock window
 (ISO 8601 with offset or naive local time, or Unix seconds) after
-\fB--sample-range\fR; summary comparisons need identical resolved fields or
-presets, CPU comparisons overlay the intersection after \fB--cpu-filter\fR, and
-\fB--group-by\fR/\fB--top\fR are single-input options. Comparison names start
-with \fBcompare__\fR; a single input keeps its name and legend unless
-\fB--label\fR is given. Use \fB--list-fields\fR (and \fB--list-cpus\fR for CPU
-plots) on a single input to inspect series. Full plotting and boundary rules
-are in the reference.
+\fB--sample-range\fR; a whole-second \fB--end-time\fR bound includes that entire
+second, an ISO date-only end covers that whole local calendar day,
+fractional-second end bounds remain exact instants, and \fB--start-time\fR
+remains exact. Summary comparisons need identical resolved fields or presets,
+skip per-input lines with no numeric data after a warning, and error when no
+input has data for a field; CPU comparisons overlay the intersection after
+\fB--cpu-filter\fR. \fB--cpu-filter\fR accepts ascending CPU
+IDs/ranges (\fB0-3\fR or \fB0..3\fR) and, for a single input, standalone
+\fBcore\fR/\fBpackage\fR; it rejects reversed ranges, empty items, mixed
+separators within a range, IDs above 1023, keywords mixed with IDs, and
+keywords with comparisons; requested IDs absent from an export are skipped with
+a warning.
+\fB--max-cpus N\fR (default 8) limits CPUs or groups for single, grouped, and
+comparison plots (each may draw up to two lines with \fB--y2\fR); exceeding it
+is an error, and \fB--top\fR output must fit.
+\fB--group-by\fR/\fB--top\fR are single-input options; non-default
+\fB--rank-by\fR requires \fB--top\fR and is rejected for comparisons; non-default
+\fB--aggregate\fR requires \fB--group-by\fR. Comparison
+colors identify the metric or CPU across inputs while line styles identify
+inputs on both axes (right-axis lines are thinner and lighter); styles repeat
+after four inputs and CPU colors after 20 CPUs. Series with at most 20 finite
+points get circle markers, and single-sample axes get an explicit range that,
+for comparisons, covers every input. Comparison names start with
+\fBcompare__\fR; a single input keeps its name and legend unless \fB--label\fR
+is given. Full plotting and boundary rules are in the reference.
 
 .SH DIAGNOSTICS, EVIDENCE, AND MCP
 \fB--diagnostics=json\fR writes one JSON Lines diagnostic object per line on
@@ -921,8 +949,10 @@ armstat -S -s energy
 armstat -S -s ipc
 armstat -S -s pmu -p cycles
 armstat-mcp --self-test
+armstat-plot-summary idle.json --preset busy-bounds
+armstat-plot-cpu sysstat.json --preset irq --top 8
 armstat-plot-summary before.json after.json --preset freq --label before --label after
-armstat-plot-cpu before.csv after.csv --y busy --start-time 2026-03-28T10:40:00+08:00
+armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 --start-time 2026-03-28T10:40:00+08:00
 .fi
 
 .SH FILES

@@ -581,7 +581,12 @@ armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
 armstat --all -f json -o full.json -i 1 -n 60
 armstat-plot-summary summary.json --preset freq
 armstat-plot-cpu cpus.csv --preset busy --top 8
-armstat-plot-cpu cpus.csv --group-by node --y busy
+armstat-plot-cpu cpus.csv --preset freq --cpu-filter 0-3
+armstat-plot-cpu cpus.csv --group-by node --y busy --top 8
+armstat -S -s idle -f json -o idle.json -i 1 -n 60
+armstat-plot-summary idle.json --preset busy-bounds
+armstat -s sysstat -f json -o sysstat.json -i 1 -n 60
+armstat-plot-cpu sysstat.json --preset irq --top 8
 armstat-plot-summary before.json after.json --preset freq \
   --label before --label after
 armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
@@ -618,27 +623,60 @@ one final unterminated record and reports it on stderr (JSON/CSV reject it);
 complete malformed records and earlier corruption remain errors. `--sample-range
 START:END` limits retained samples; `--cpu-filter` also limits CPU series.
 Use `--list-fields` (and `--list-cpus` for CPU plots) on a single input to
-inspect usable series.
+inspect usable series. `--cpu-filter` accepts CPU IDs/ranges such as `0,1,4-7`
+or `0..3` (ascending only; reversed ranges, empty items, mixed separators within
+a range, and IDs above 1023 are rejected) and warns while skipping requested IDs
+absent from the export. For a single input, standalone `core` or `package`
+selects the first CPU per package/core from exported topology; keywords cannot
+be mixed with IDs and are rejected for comparisons.
 Multiple inputs overlay captures; repeat `--label` once per input (defaults to
 stems, duplicates numbered). `--start-time`/`--end-time` select a closed
 wall-clock window (ISO 8601 with offset or naive local time, or Unix seconds)
-after `--sample-range`; summary comparisons need identical resolved fields or
-presets, and CPU comparisons overlay the intersection after `--cpu-filter`.
-`--group-by`/`--top` are single-input only; comparison names start with
-`compare__`, while a single input keeps its name and legend unless `--label` is
-given. Large plots preserve extrema and gaps; ranking/smoothing use all selected
-samples. Plot presets resolve against fields actually exported: `freq`,
-`power`, `temp`, and `power-temp` work with default common exports when their
-sources exist, while summary `idle-lpi` requires `Idle%` plus exported LPI
-state fields and summary `sysstat` requires `CtxSw`/`IRQs`/`SoftIRQs`; capture
-those with `-s idle` and `-s sysstat` (or `-a`/`--all`/`-s all`, which now
-include MemBW and package rows as well). The per-CPU IRQ and busy-bound fields do
-not change plot presets: the summary `sysstat` preset still uses summary
-CtxSw/IRQs/SoftIRQs (plus MemBW when exported) and does not require CPU IRQ.
-CPU `idle`/`iowait` presets need CPU idle fields, for example `-s cpu,idle` or
-`-a`/`--all`/`-s all`; `freq`, `busy`, and `ipc` work with `--with-cpu` common
-CPU rows.
-`--list-fields` shows what an export contains. See
+after `--sample-range`. Whole-second end bounds (integer Unix seconds or ISO
+without fractional seconds) include that entire second, an ISO date-only end
+covers the whole local calendar day, fractional end bounds remain exact instants,
+and `--start-time` remains exact. Summary comparisons need identical resolved
+fields or presets; a summary input with no numeric data for a field in the
+selected window/CPUs is skipped with a warning naming it, and a requested field
+with no data in any input is an error. CPU comparisons overlay the intersection
+after `--cpu-filter`, warning about missing requested IDs. CPU plots allow at
+most 8 CPUs or groups by default (`--max-cpus N` raises the limit) for single,
+grouped, and comparison
+plots; each CPU or group can draw up to two lines with `--y2`. Comparisons over
+the limit error instead of warning, and `--top` output must also fit.
+`--group-by`/`--top` are single-input only, and non-default `--rank-by` requires
+`--top` (so it is rejected for comparisons). Comparison names start with
+`compare__`, while a single input keeps its name and legend
+unless `--label` is given. Large plots preserve extrema and gaps;
+ranking/smoothing use all selected samples. Series with at most 20 finite points
+get circle markers, and single/zero-span axes get an explicit range (time ±1 s,
+sample ±0.5), so one-sample captures remain visible; comparison ranges cover all
+inputs. Comparison colors identify the metric (summary) or CPU (CPU) across
+inputs, while line styles on both axes
+distinguish inputs (`-`, `--`, `:`, `-.`; right-axis lines are thinner and
+lighter); single-input styling and legend labels are unchanged. Styles repeat
+after four inputs and CPU colors after 20 CPUs, so split very large comparisons
+or rely on labels.
+
+Plot presets resolve against fields actually exported: `freq`, `power`, `temp`,
+and `power-temp` work with default common exports when their sources exist;
+summary `idle-lpi` requires `Idle%` plus exported LPI state fields, `busy-bounds`
+requires the three busy-bound fields, and `sysstat` requires
+`CtxSw`/`IRQs`/`SoftIRQs` (plus MemBW when exported). Capture them with
+`-s idle` and `-s sysstat` (or `-a`/`--all`/`-s all`, which include MemBW and
+package rows as well). CPU presets are `freq`, `idle`, `busy`, `iowait`, `ipc`,
+and `irq`: `freq`/`busy` work with `--with-cpu` common CPU rows, `idle`/`iowait`
+need CPU idle fields (`-s cpu,idle` or `-a`/`--all`/`-s all`), `ipc` needs PMU
+events (`-p cycles,instructions --with-cpu`), and `irq` needs per-CPU IRQ rows
+(`-s sysstat` or `-a`/`--all`/`-s all`). Temperature is summary-only: CPU rows
+never carry it, so `armstat-plot-cpu --preset temp` is rejected with guidance to
+use `armstat-plot-summary --preset temp` on a summary export. CPU LPI states
+remain explicit (`--y lpi0`...`lpi7`); no multi-state CPU LPI preset exists.
+`--list-fields` shows what an export contains; unknown fields suggest close
+names from fields actually present, known fields absent from the export point to
+the capture command rather than a different metric, and fields that are present
+but have no numeric values in the selected window/CPUs report that gap. Missing
+preset fields suggest the capture command. See
 [plotting exports](docs/REFERENCE.md#plotting-exports) and
 [multiple captures and wall-clock windows](docs/REFERENCE.md#multiple-captures-and-wall-clock-windows).
 

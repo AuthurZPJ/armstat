@@ -39,10 +39,10 @@ def generate_cpu_csv(num_samples: int, num_cpus: int) -> Path:
     """Generate a test CPU CSV file."""
     path = secure_temp_path(".csv")
     with path.open("w") as f:
-        f.write("schema_version,interval,timestamp,timestamp_iso,CPU,freq,busy_percent,idle_percent,temp\n")
+        f.write("schema_version,interval,timestamp,timestamp_iso,CPU,freq,busy_percent,idle_percent\n")
         for i in range(1, num_samples + 1):
             for cpu in range(num_cpus):
-                f.write(f"9,{i},1774665600,2026-03-28T10:40:00+0800,{cpu},2200.00,50.00,50.00,45.00\n")
+                f.write(f"9,{i},1774665600,2026-03-28T10:40:00+0800,{cpu},2200.00,50.00,50.00\n")
     return path
 
 
@@ -174,7 +174,7 @@ def test_json_cpu_projection_memory():
                 json.dump({
                     "schema_version": 9, "interval": index,
                     "cpus": [
-                        {"cpu": cpu, "freq": 2000.0 + index, "temp": 40.0 + cpu,
+                        {"cpu": cpu, "freq": 2000.0 + index,
                          "busy_percent": 50.0, "idle_percent": 50.0,
                          "pmu": {f"event_{event}": index + event for event in range(8)}}
                         for cpu in range(16)
