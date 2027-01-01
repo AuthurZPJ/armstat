@@ -578,8 +578,13 @@ static void check_busy_bounds_case(unsigned long long idle_delta0,
 		       stats.any_busy_max_percent + 0.01);
 		assert(stats.total_busy_percent >=
 		       stats.any_busy_min_percent - 0.01);
-		assert(fabs(stats.any_busy_max_percent -
-			    fmin(100.0, stats.total_busy_percent)) < 0.01);
+		{
+			double capped_total = stats.total_busy_percent < 100.0 ?
+				stats.total_busy_percent : 100.0;
+
+			assert(fabs(stats.any_busy_max_percent -
+				    capped_total) < 0.01);
+		}
 	}
 	cleanup_aggregator();
 }
