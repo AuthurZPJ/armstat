@@ -29,6 +29,7 @@ import json
 import math
 import re
 import sys
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timedelta, timezone
@@ -240,6 +241,14 @@ def keep_last_samples(
         numeric_fields=list(series.numeric_fields),
         available_fields=list(series.available_fields),
     )
+
+
+def _sample_buffer(last: Optional[int]):
+    if last is None:
+        return []
+    if last <= 0:
+        raise ValueError("last must be a positive integer")
+    return deque(maxlen=last)
 
 
 def field_candidates(series: object) -> List[str]:
@@ -1444,13 +1453,14 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
                       fields: Optional[Iterable[str]] = None,
                       *, start_time: Optional[object] = None,
                       end_time: Optional[object] = None,
-                      ndjson: bool = False, recover_tail: bool = False) -> SeriesData:
+                      ndjson: bool = False, recover_tail: bool = False,
+                      last: Optional[int] = None) -> SeriesData:
     bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
-    rows: List[Dict[str, object]] = []
-    x_values: List[object] = []
-    sample_values: List[int] = []
+    rows = _sample_buffer(last)
+    x_values = _sample_buffer(last)
+    sample_values = _sample_buffer(last)
     available_fields: Set[str] = set()
     total_samples = 0
 
@@ -1481,7 +1491,7 @@ def load_json_summary(path: Path, sample_range: Optional[str] = None,
         )
 
     return _finish_summary_series(
-        rows, x_values, sample_values, available_fields
+        list(rows), list(x_values), list(sample_values), available_fields
     )
 
 
@@ -1617,13 +1627,14 @@ class _CsvCpuSampleCollector:
 def load_csv_summary(path: Path, sample_range: Optional[str] = None,
                      fields: Optional[Iterable[str]] = None,
                      *, start_time: Optional[object] = None,
-                     end_time: Optional[object] = None) -> SeriesData:
+                     end_time: Optional[object] = None,
+                     last: Optional[int] = None) -> SeriesData:
     bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     projection = FieldProjection(fields)
-    rows: List[Dict[str, object]] = []
-    x_values: List[object] = []
-    sample_values: List[int] = []
+    rows = _sample_buffer(last)
+    x_values = _sample_buffer(last)
+    sample_values = _sample_buffer(last)
 
     with _open_csv_export(
         path, "summary", {"schema_version", "interval", "Scope"},
@@ -1670,7 +1681,7 @@ def load_csv_summary(path: Path, sample_range: Optional[str] = None,
         raise SystemExit(f"{path} does not contain summary rows.")
 
     return _finish_summary_series(
-        rows, x_values, sample_values, available_fields
+        list(rows), list(x_values), list(sample_values), available_fields
     )
 
 
@@ -1697,7 +1708,8 @@ def load_summary_series(path: Path, sample_range: Optional[str] = None,
                         fields: Optional[Iterable[str]] = None,
                         *, start_time: Optional[object] = None,
                         end_time: Optional[object] = None,
-                        recover_tail: bool = False) -> SeriesData:
+                        recover_tail: bool = False,
+                        last: Optional[int] = None) -> SeriesData:
     return _dispatch_export(
         path,
         "summary",
@@ -1705,11 +1717,11 @@ def load_summary_series(path: Path, sample_range: Optional[str] = None,
         lambda ndjson, recover: load_json_summary(
             path, sample_range, fields,
             start_time=start_time, end_time=end_time,
-            ndjson=ndjson, recover_tail=recover,
+            ndjson=ndjson, recover_tail=recover, last=last,
         ),
         lambda: load_csv_summary(
             path, sample_range, fields,
-            start_time=start_time, end_time=end_time,
+            start_time=start_time, end_time=end_time, last=last,
         ),
     )
 
@@ -1723,14 +1735,15 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
                          fields: Optional[Iterable[str]] = None,
                          *, start_time: Optional[object] = None,
                          end_time: Optional[object] = None,
-                         ndjson: bool = False, recover_tail: bool = False) -> CpuSeriesData:
+                         ndjson: bool = False, recover_tail: bool = False,
+                         last: Optional[int] = None) -> CpuSeriesData:
     bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
-    samples: List[Dict[int, Dict[str, object]]] = []
-    x_values: List[object] = []
-    sample_values: List[int] = []
+    samples = _sample_buffer(last)
+    x_values = _sample_buffer(last)
+    sample_values = _sample_buffer(last)
     cpu_ids: Set[int] = set()
     available_fields: Set[str] = set()
     total_samples = 0
@@ -1766,7 +1779,102 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
         )
 
     return _finish_cpu_series(
-        samples, x_values, sample_values, cpu_ids, available_fields
+        list(samples), list(x_values), list(sample_values),
+        cpu_ids, available_fields
+    )
+
+
+def load_json_combined(path: Path, sample_range: Optional[str] = None,
+                       *, start_time: Optional[object] = None,
+                       end_time: Optional[object] = None,
+                       ndjson: bool = False,
+                       recover_tail: bool = False,
+                       last: Optional[int] = None
+                       ) -> Tuple[SeriesData, CpuSeriesData]:
+    """Load summary and CPU sections from one JSON/NDJSON pass."""
+    bounds = parse_sample_range(sample_range)
+    window = parse_time_window(start_time, end_time)
+    summary_projection = FieldProjection(None)
+    cpu_projection = FieldProjection(None)
+    rows = _sample_buffer(last)
+    summary_x = _sample_buffer(last)
+    summary_samples = _sample_buffer(last)
+    summary_fields: Set[str] = set()
+    samples = _sample_buffer(last)
+    cpu_x = _sample_buffer(last)
+    cpu_samples = _sample_buffer(last)
+    cpu_ids: Set[int] = set()
+    cpu_fields: Set[str] = set()
+    total_samples = 0
+
+    source = (iter_ndjson_samples(path, recover_tail)
+              if ndjson else iter_json_samples(path))
+    for sample_index, item in enumerate(source, start=1):
+        total_samples = sample_index
+        if not isinstance(item, dict):
+            raise SystemExit(
+                f"{path} sample {sample_index} is not a JSON object."
+            )
+        validate_schema_version(item.get("schema_version"), path)
+        summary = _summary_section(path, item, sample_index)
+        cpus = _cpus_section(path, item, sample_index)
+        validate_interval_number(item.get("interval"), sample_index, path)
+        keep_sample = sample_is_selected(sample_index, bounds) and (
+            _sample_in_window(
+                path, sample_index, item.get("timestamp"),
+                item.get("timestamp_ns"), item.get("timestamp_iso"), window,
+            )
+        )
+        collect_field_names("", summary, summary_fields)
+        sample = _project_json_cpu_sample(
+            path, sample_index, cpus, keep_sample, None,
+            cpu_projection, cpu_ids, cpu_fields,
+        )
+        if not keep_sample:
+            continue
+
+        row: Dict[str, object] = {}
+        summary_projection.flatten("", summary, row)
+        _record_summary_sample(
+            rows, summary_x, summary_samples, row, item, sample_index
+        )
+        samples.append(sample)
+        cpu_x.append(sample_x_value(
+            item.get("timestamp"), sample_index, item.get("timestamp_ns"),
+            item.get("timestamp_iso")
+        ))
+        cpu_samples.append(sample_index)
+
+    parse_sample_range(sample_range, total_samples)
+    if not rows:
+        if window is not None and total_samples > 0:
+            raise SystemExit(
+                f"{path} has no summary samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
+        raise SystemExit(
+            f"{path} does not contain summary records. "
+            "Use summary JSON export, for example: armstat -S -f json -o summary.json"
+        )
+    if not samples:
+        if window is not None and total_samples > 0:
+            raise SystemExit(
+                f"{path} has no per-CPU samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
+        raise SystemExit(
+            f"{path} does not contain per-CPU JSON records. "
+            "Use CPU JSON export, for example: armstat --with-cpu -f json -o cpus.json"
+        )
+    return (
+        _finish_summary_series(
+            list(rows), list(summary_x), list(summary_samples),
+            summary_fields
+        ),
+        _finish_cpu_series(
+            list(samples), list(cpu_x), list(cpu_samples),
+            cpu_ids, cpu_fields
+        ),
     )
 
 
@@ -1774,14 +1882,15 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
                         cpu_filter: Optional[Iterable[int]] = None,
                         fields: Optional[Iterable[str]] = None,
                         *, start_time: Optional[object] = None,
-                        end_time: Optional[object] = None) -> CpuSeriesData:
+                        end_time: Optional[object] = None,
+                        last: Optional[int] = None) -> CpuSeriesData:
     bounds = parse_sample_range(sample_range)
     window = parse_time_window(start_time, end_time)
     selected_cpus = None if cpu_filter is None else set(cpu_filter)
     projection = FieldProjection(fields)
-    samples: List[Dict[int, Dict[str, object]]] = []
-    x_values: List[object] = []
-    sample_values: List[int] = []
+    samples = _sample_buffer(last)
+    x_values = _sample_buffer(last)
+    sample_values = _sample_buffer(last)
     cpu_ids: Set[int] = set()
 
     with _open_csv_export(
@@ -1818,7 +1927,110 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
         raise SystemExit(f"{path} does not contain per-CPU rows.")
 
     return _finish_cpu_series(
-        samples, x_values, sample_values, available_fields=available_fields
+        list(samples), list(x_values), list(sample_values),
+        available_fields=available_fields
+    )
+
+
+def load_csv_combined(path: Path, sample_range: Optional[str] = None,
+                      *, start_time: Optional[object] = None,
+                      end_time: Optional[object] = None,
+                      last: Optional[int] = None
+                      ) -> Tuple[SeriesData, CpuSeriesData]:
+    """Load summary and CPU sections from one mixed CSV pass."""
+    bounds = parse_sample_range(sample_range)
+    window = parse_time_window(start_time, end_time)
+    summary_projection = FieldProjection(None)
+    cpu_projection = FieldProjection(None)
+    rows = _sample_buffer(last)
+    summary_x = _sample_buffer(last)
+    summary_samples = _sample_buffer(last)
+    samples = _sample_buffer(last)
+    cpu_x = _sample_buffer(last)
+    cpu_samples = _sample_buffer(last)
+
+    with _open_csv_export(
+        path, "combined",
+        {"schema_version", "interval", "Scope", "CPU"},
+        "armstat -f csv -o export.csv",
+    ) as (reader, fieldnames):
+        is_mixed_scope = "Scope" in fieldnames and "CPU" in fieldnames
+        summary_columns = csv_metric_columns(
+            fieldnames, is_mixed_scope, "summary", summary_projection
+        )
+        cpu_columns = csv_metric_columns(
+            fieldnames, is_mixed_scope, "cpu", cpu_projection
+        )
+        summary_fields = {
+            canonical for _key, canonical in csv_metric_columns(
+                fieldnames, is_mixed_scope, "summary", FieldProjection(None)
+            )
+        }
+        cpu_fields = {
+            canonical for _key, canonical in csv_metric_columns(
+                fieldnames, is_mixed_scope, "cpu", FieldProjection(None)
+            )
+        }
+        collector = _CsvCpuSampleCollector(
+            path, bounds, window, None,
+            samples, cpu_x, cpu_samples,
+        )
+        summary_index = 0
+        for item in reader:
+            validate_csv_row_shape(item, path, reader.line_num)
+            if item.get("Scope") == "SUM":
+                summary_index += 1
+                validate_interval_number(
+                    item.get("interval"), summary_index, path
+                )
+                validate_schema_version(item.get("schema_version"), path)
+                if not sample_is_selected(summary_index, bounds):
+                    continue
+                if not _sample_in_window(
+                    path, summary_index, item.get("timestamp"),
+                    item.get("timestamp_ns"), item.get("timestamp_iso"),
+                    window,
+                ):
+                    continue
+                row = {
+                    canonical: item[key]
+                    for key, canonical in summary_columns
+                }
+                _record_summary_sample(
+                    rows, summary_x, summary_samples, row, item,
+                    summary_index,
+                )
+            elif item.get("Scope") == "CPU":
+                collector.process_row(
+                    item, reader.line_num, is_mixed_scope, cpu_columns
+                )
+        collector.flush()
+
+    parse_sample_range(sample_range, summary_index)
+    parse_sample_range(sample_range, collector.sample_index)
+    if not rows:
+        if window is not None and summary_index > 0:
+            raise SystemExit(
+                f"{path} has no summary samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
+        raise SystemExit(f"{path} does not contain summary rows.")
+    if not samples:
+        if window is not None and collector.sample_index > 0:
+            raise SystemExit(
+                f"{path} has no per-CPU samples in the requested time window "
+                "(--start-time/--end-time)."
+            )
+        raise SystemExit(f"{path} does not contain per-CPU rows.")
+    return (
+        _finish_summary_series(
+            list(rows), list(summary_x), list(summary_samples),
+            summary_fields
+        ),
+        _finish_cpu_series(
+            list(samples), list(cpu_x), list(cpu_samples),
+            available_fields=cpu_fields
+        ),
     )
 
 
@@ -1827,7 +2039,8 @@ def load_cpu_series(path: Path, sample_range: Optional[str] = None,
                     fields: Optional[Iterable[str]] = None,
                     *, start_time: Optional[object] = None,
                     end_time: Optional[object] = None,
-                    recover_tail: bool = False) -> CpuSeriesData:
+                    recover_tail: bool = False,
+                    last: Optional[int] = None) -> CpuSeriesData:
     return _dispatch_export(
         path,
         "CPU",
@@ -1835,10 +2048,33 @@ def load_cpu_series(path: Path, sample_range: Optional[str] = None,
         lambda ndjson, recover: load_json_cpu_series(
             path, sample_range, cpu_filter, fields,
             start_time=start_time, end_time=end_time,
-            ndjson=ndjson, recover_tail=recover,
+            ndjson=ndjson, recover_tail=recover, last=last,
         ),
         lambda: load_csv_cpu_series(
             path, sample_range, cpu_filter, fields,
+            start_time=start_time, end_time=end_time, last=last,
+        ),
+    )
+
+
+def load_combined_series(path: Path, sample_range: Optional[str] = None,
+                         *, start_time: Optional[object] = None,
+                         end_time: Optional[object] = None,
+                         recover_tail: bool = False,
+                         last: Optional[int] = None
+                         ) -> Tuple[SeriesData, CpuSeriesData]:
+    """Load both scopes from one export, sharing a JSON/NDJSON parse."""
+    return _dispatch_export(
+        path,
+        "combined",
+        recover_tail,
+        lambda ndjson, recover: load_json_combined(
+            path, sample_range,
             start_time=start_time, end_time=end_time,
+            ndjson=ndjson, recover_tail=recover, last=last,
+        ),
+        lambda: load_csv_combined(
+            path, sample_range,
+            start_time=start_time, end_time=end_time, last=last,
         ),
     )

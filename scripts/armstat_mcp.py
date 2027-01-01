@@ -68,6 +68,10 @@ def _server_version() -> str:
     for candidate in (
         Path(__file__).resolve().parent.parent / "VERSION",
         Path(__file__).resolve().parent / "VERSION",
+        Path(__file__).resolve().parent.parent / "share" / "armstat" /
+        "VERSION",
+        Path(__file__).resolve().parent.parent / "share" / "doc" / "armstat" /
+        "VERSION",
     ):
         try:
             text = candidate.read_text(encoding="utf-8").strip()

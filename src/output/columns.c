@@ -22,6 +22,7 @@
 #include "cpufreq.h"
 #include "cpuidle.h"
 #include "power.h"
+#include "label_sanitize.h"
 
 #define ARRAY_SIZE(arr) ((int)(sizeof(arr) / sizeof((arr)[0])))
 
@@ -65,10 +66,10 @@ static char idle_state_usage_labels[8][24] = {
 };
 /* Summary temperature text labels follow discovered sensor labels. */
 static char summary_temp_labels[MAX_TEMP_SENSORS][32] = {
-	"temp1", "temp2", "temp3", "temp4",
-	"temp5", "temp6", "temp7", "temp8",
-	"temp9", "temp10", "temp11", "temp12",
-	"temp13", "temp14", "temp15", "temp16"
+	"Temp1", "Temp2", "Temp3", "Temp4",
+	"Temp5", "Temp6", "Temp7", "Temp8",
+	"Temp9", "Temp10", "Temp11", "Temp12",
+	"Temp13", "Temp14", "Temp15", "Temp16"
 };
 /* Power labels follow hwmon power1_label when present, else power1..power6. */
 static char power_labels[MAX_POWER_METERS][32] = {
@@ -735,33 +736,52 @@ static int summary_temp_label_in_use(int index, const char *label)
 	return 0;
 }
 
+static int label_matches_field_id(const char *label)
+{
+	for (int i = 0; i < NUM_FIELDS; i++) {
+		if (all_fields[i].id &&
+		    strcmp(all_fields[i].id, label) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int summary_temp_static_label_used_elsewhere(int index,
+						    const char *label)
+{
+	char candidate[32];
+
+	for (int i = 0; i < MAX_TEMP_SENSORS; i++) {
+		if (i == index)
+			continue;
+		snprintf(candidate, sizeof(candidate), "Temp%d", i + 1);
+		if (strcmp(candidate, label) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 static void update_summary_temp_label(int index)
 {
 	char candidate[32];
 	char unique[32];
 	const char *label = get_temp_sensor_label(index);
-	size_t out = 0;
+	int fallback = get_temp_sensor_label_is_fallback(index);
 	int suffix = 1;
 
-	if (!label || !*label) {
-		snprintf(candidate, sizeof(candidate), "temp%d", index + 1);
+	if (!label || !*label || fallback) {
+		snprintf(candidate, sizeof(candidate), "Temp%d", index + 1);
 	} else {
-		for (const unsigned char *p = (const unsigned char *)label;
-		     *p && out + 1 < sizeof(candidate); p++) {
-			unsigned char c = *p;
-
-			if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t')
-				c = '_';
-			candidate[out++] = (char)c;
-		}
-		candidate[out] = '\0';
-		if (!out)
-			snprintf(candidate, sizeof(candidate), "temp%d",
+		sanitize_summary_label(label, candidate, sizeof(candidate));
+		if (!candidate[0])
+			snprintf(candidate, sizeof(candidate), "Temp%d",
 				 index + 1);
 	}
 
 	snprintf(unique, sizeof(unique), "%s", candidate);
-	while (summary_temp_label_in_use(index, unique)) {
+	while (summary_temp_label_in_use(index, unique) ||
+	       label_matches_field_id(unique) ||
+	       summary_temp_static_label_used_elsewhere(index, unique)) {
 		suffix++;
 		snprintf(unique, sizeof(unique), "%.*s#%d",
 			 (int)sizeof(unique) - 14, candidate, suffix);
@@ -786,33 +806,40 @@ static int power_label_in_use(int index, const char *label)
 	return 0;
 }
 
+static int power_static_label_used_elsewhere(int index, const char *label)
+{
+	char candidate[32];
+
+	for (int i = 0; i < MAX_POWER_METERS; i++) {
+		if (i == index)
+			continue;
+		snprintf(candidate, sizeof(candidate), "power%d", i + 1);
+		if (strcmp(candidate, label) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 static void update_power_field_label(int index)
 {
 	char candidate[32];
 	char unique[32];
 	const char *label = get_power_meter_label(index);
-	size_t out = 0;
 	int suffix = 1;
 
 	if (!label || !*label) {
 		snprintf(candidate, sizeof(candidate), "power%d", index + 1);
 	} else {
-		for (const unsigned char *p = (const unsigned char *)label;
-		     *p && out + 1 < sizeof(candidate); p++) {
-			unsigned char c = *p;
-
-			if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t')
-				c = '_';
-			candidate[out++] = (char)c;
-		}
-		candidate[out] = '\0';
-		if (!out)
+		sanitize_summary_label(label, candidate, sizeof(candidate));
+		if (!candidate[0])
 			snprintf(candidate, sizeof(candidate), "power%d",
 				 index + 1);
 	}
 
 	snprintf(unique, sizeof(unique), "%s", candidate);
-	while (power_label_in_use(index, unique)) {
+	while (power_label_in_use(index, unique) ||
+	       label_matches_field_id(unique) ||
+	       power_static_label_used_elsewhere(index, unique)) {
 		suffix++;
 		snprintf(unique, sizeof(unique), "%.*s#%d",
 			 (int)sizeof(unique) - 14, candidate, suffix);

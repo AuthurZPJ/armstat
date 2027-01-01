@@ -1083,8 +1083,8 @@ static void test_list_json_metadata_counts(void)
 	assert(strstr(output, "\"json_path\": \"summary.power05\"") != NULL);
 	assert(strstr(output, "\"id\": \"temp0\"") != NULL);
 	assert(strstr(output, "\"id\": \"temp15\"") != NULL);
-	assert(strstr(output, "\"label\": \"temp1\"") != NULL);
-	assert(strstr(output, "\"label\": \"temp16\"") != NULL);
+	assert(strstr(output, "\"label\": \"Temp1\"") != NULL);
+	assert(strstr(output, "\"label\": \"Temp16\"") != NULL);
 	assert(strstr(output, "\"json_path\": \"summary.temp0\"") != NULL);
 	assert(strstr(output, "\"json_path\": \"summary.temp15\"") != NULL);
 	assert(count_output_matches(output, "\"groups\": [\"temp\"]") == 16);

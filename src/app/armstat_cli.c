@@ -186,13 +186,14 @@ static void set_numa_columns(int enable)
 }
 
 /*
- * Uncore UID fields are selected through field overrides (the group has its
- * own FIELD_GROUP_UNCORE mask), so the coarse frequency flag must not be
- * toggled here: -H uncore must leave CPU/summary frequency columns alone.
+ * Uncore UID fields are selected through field overrides. Enabling the group
+ * also requests frequency collection, matching the real selection resolver;
+ * hiding it leaves the coarse flag alone so -H uncore keeps Freq columns.
  */
 static void enable_uncore_group(int enable)
 {
-	(void)enable;
+	if (enable)
+		enable_freq(1);
 }
 
 static void apply_all_columns(int enable);
@@ -237,7 +238,7 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_POWER, enable_power, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{"temp", {"temp"},
-	 "Summary temperature sensor fields (up to 16 discovered sensors; labels follow sensor labels or temp1..temp16).",
+	 "Summary temperature sensor fields (up to 16 discovered sensors; labels follow sensor labels or Temp1..Temp16).",
 	 FIELD_GROUP_TEMP, enable_temp, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{NULL, {"pmu"},
@@ -2290,7 +2291,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 
 static int selected_ipc_fields(void)
 {
-	struct field_desc *fields[64];
+	struct field_desc *fields[MAX_FIELDS];
 	int count;
 
 	for (int scope = FIELD_SCOPE_SYSTEM; scope <= FIELD_SCOPE_CPU; scope++) {

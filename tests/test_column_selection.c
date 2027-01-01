@@ -14,6 +14,7 @@
 #include "armstat_cli.h"
 #include "formatter.h"
 #include "formatter_section.h"
+#include "label_sanitize.h"
 
 static int cli_argc(char **argv);
 static struct armstat_options parse_cli_args(int argc, char **argv);
@@ -268,11 +269,11 @@ static void test_show_exact_field_whitelists_only_that_field(void)
 	assert(!field_is_hidden_by_override(
 		(int)(require_field("uncore01") - fields)));
 
-	/* The group and its alias whitelist all UID fields without touching freq. */
+	/* The group and its alias whitelist all UID fields and request freq. */
 	for (unsigned int i = 0; i < ARRAY_SIZE(aliases); i++) {
 		clear_columns();
 		assert(parse_column_option(aliases[i], 1) == 0);
-		assert(show_freq == 0);
+		assert(show_freq == 1);
 		assert(show_cpu == 0);
 		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
 		assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
@@ -371,7 +372,7 @@ static void test_temp_and_idle_field_metadata(void)
 		struct field_desc *field;
 
 		snprintf(id, sizeof(id), "temp%d", slot);
-		snprintf(label, sizeof(label), "temp%d", slot + 1);
+		snprintf(label, sizeof(label), "Temp%d", slot + 1);
 		snprintf(json, sizeof(json), "temp%d", slot);
 		field = require_field(id);
 		assert(field->scope == FIELD_SCOPE_SYSTEM);
@@ -1489,9 +1490,31 @@ static void test_declarative_cli_selection_semantics(void)
 				       empty_views[i]);
 }
 
+static void test_label_sanitization(void)
+{
+	char out[32];
+	char long_label[48];
+
+	sanitize_summary_label("board", out, sizeof(out));
+	assert(strcmp(out, "board") == 0);
+	sanitize_summary_label("PSU B\t1\n", out, sizeof(out));
+	assert(strcmp(out, "PSU_B_1_") == 0);
+	sanitize_summary_label(NULL, out, sizeof(out));
+	assert(out[0] == '\0');
+	sanitize_summary_label("", out, sizeof(out));
+	assert(out[0] == '\0');
+	sanitize_summary_label("x", out, 1);
+	assert(out[0] == '\0');
+	memset(long_label, 'x', sizeof(long_label) - 1);
+	long_label[sizeof(long_label) - 1] = '\0';
+	sanitize_summary_label(long_label, out, sizeof(out));
+	assert(strlen(out) == 31);
+}
+
 int main(void)
 {
 	test_field_registry_keys_are_unique();
+	test_label_sanitization();
 	test_default_columns_are_common_sum();
 	test_hide_exact_field_keeps_group_alive();
 	test_show_exact_field_whitelists_only_that_field();

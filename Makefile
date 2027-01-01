@@ -184,6 +184,7 @@ install: $(TARGET)
 		scripts/plot_validation.py scripts/plot_cli.py \
 		scripts/plot_render.py scripts/armstat_loader.py \
 		scripts/plot_sum.py scripts/plot_cpu.py scripts/plot_report.py \
+		scripts/generate_schemas.py scripts/armstat_mcp.py \
 		$(ARMSTAT_DATA_DIR)
 	install -d $(ARMSTAT_DATA_DIR)/schemas
 	install -m 644 schemas/*.json schemas/README.md \
@@ -196,6 +197,12 @@ install: $(TARGET)
 	install -d $(DESTDIR)$(PREFIX)/share/doc/armstat/docs
 	install -m 644 $(DOC_DIR)/REFERENCE.md $(DOC_DIR)/REFERENCE.zh-CN.md \
 		$(DESTDIR)$(PREFIX)/share/doc/armstat/docs
+	# Keep installed documentation links resolvable without duplicating files.
+	ln -sfn ../../armstat/schemas \
+		$(DESTDIR)$(PREFIX)/share/doc/armstat/schemas
+	ln -sfn ../../armstat \
+		$(DESTDIR)$(PREFIX)/share/doc/armstat/scripts
+	ln -sfn ../doc/armstat/docs $(ARMSTAT_DATA_DIR)/docs
 
 .PHONY: schemas schema-check
 schemas: $(TARGET)
@@ -225,6 +232,8 @@ test: $(TARGET) $(TEST_BINS)
 	$(BUILD_OUTPUT)/tests/test_runtime_smoke
 	$(BUILD_OUTPUT)/tests/test_pmu_diagnostics
 	$(BUILD_OUTPUT)/tests/test_probe_output
+	ARMSTAT_PROBE_TEST_BIN=$(BUILD_OUTPUT)/tests/test_probe_output \
+		PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_probe_schema.py
 	$(BUILD_OUTPUT)/tests/test_temperature
 	ARMSTAT_TEST_BIN=$(BUILD_OUTPUT)/tests/test_runtime_smoke \
 		PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_text_terminal.py

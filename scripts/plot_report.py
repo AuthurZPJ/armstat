@@ -14,7 +14,9 @@ import base64
 import csv
 import html
 import json
+import os
 import shlex
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -38,7 +40,7 @@ from armstat_loader import (  # noqa: E402
     SeriesData,
     detect_export_format,
     iter_json_samples,
-    keep_last_samples,
+    load_combined_series,
 )
 from plot_cli import (  # noqa: E402
     add_help_alias,
@@ -337,11 +339,15 @@ def _load_json_file(path: Path, kind: str) -> Dict[str, object]:
     try:
         with path.open("r", encoding="utf-8") as handle:
             payload = json.load(handle)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise SystemExit(f"Could not read {kind} '{path}': {exc}") from exc
     except json.JSONDecodeError as exc:
         raise SystemExit(
             f"{kind.capitalize()} '{path}' is not valid JSON: {exc}"
+        ) from exc
+    except RecursionError as exc:
+        raise SystemExit(
+            f"{kind.capitalize()} '{path}' is too deeply nested to parse."
         ) from exc
     if not isinstance(payload, dict):
         raise SystemExit(f"{kind.capitalize()} '{path}' must be a JSON object.")
@@ -349,19 +355,16 @@ def _load_json_file(path: Path, kind: str) -> Dict[str, object]:
 
 
 def _missing_scope(message: str, kind: str) -> bool:
+    """Match only whole-export scope errors, not per-sample structure errors."""
     if kind == "summary":
         needles = (
             "does not contain summary records",
             "does not contain summary rows",
-            "does not contain a summary object",
         )
     else:
         needles = (
-            "does not contain a cpus array",
-            "does not contain any CPU rows",
             "does not contain per-CPU JSON records",
             "does not contain per-CPU rows",
-            "does not contain per-CPU samples",
         )
     return any(needle in message for needle in needles)
 
@@ -374,12 +377,13 @@ def _load_summary(path: Path, args) -> Optional[SeriesData]:
             start_time=args.start_time,
             end_time=args.end_time,
             recover_tail=args.recover_tail,
+            last=args.last,
         )
     except SystemExit as exc:
         if _missing_scope(str(exc), "summary"):
             return None
         raise
-    return keep_last_samples(series, args.last)
+    return series
 
 
 def _load_cpu(path: Path, args) -> Optional[CpuSeriesData]:
@@ -390,55 +394,134 @@ def _load_cpu(path: Path, args) -> Optional[CpuSeriesData]:
             start_time=args.start_time,
             end_time=args.end_time,
             recover_tail=args.recover_tail,
+            last=args.last,
         )
     except SystemExit as exc:
         if _missing_scope(str(exc), "cpu"):
             return None
         raise
-    return keep_last_samples(series, args.last)
+    return series
+
+
+def _load_combined(path: Path, args
+                   ) -> Tuple[SeriesData, CpuSeriesData]:
+    summary, cpu = load_combined_series(
+        path,
+        args.sample_range,
+        start_time=args.start_time,
+        end_time=args.end_time,
+        recover_tail=args.recover_tail,
+        last=args.last,
+    )
+    return summary, cpu
 
 
 def _detect_scope(path: Path) -> Tuple[bool, bool]:
-    export_format = detect_export_format(path)
+    try:
+        export_format = detect_export_format(path)
+    except SystemExit:
+        raise
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise SystemExit(f"Could not read {path}: {exc}") from exc
     if export_format == "csv":
         try:
             with path.open("r", encoding="utf-8", newline="") as handle:
                 reader = csv.DictReader(handle)
                 header = reader.fieldnames or []
-        except OSError as exc:
+        except (OSError, UnicodeError, csv.Error) as exc:
             raise SystemExit(f"Could not read {path}: {exc}") from exc
         cpu_present = "CPU" in header
         summary_present = "Scope" in header or not cpu_present
         return summary_present, cpu_present
 
-    item: object = None
-    if export_format == "ndjson":
-        try:
+    summary_present = False
+    cpu_present = False
+    found = False
+    try:
+        if export_format == "ndjson":
             with path.open("r", encoding="utf-8") as handle:
                 for line in handle:
-                    if line.strip():
-                        try:
-                            item = json.loads(line)
-                        except json.JSONDecodeError as exc:
-                            raise SystemExit(
-                                f"{path}: invalid NDJSON record: {exc}"
-                            ) from exc
+                    if not line.strip():
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise SystemExit(
+                            f"{path}: invalid NDJSON record: {exc}"
+                        ) from exc
+                    found = True
+                    if not isinstance(item, dict):
+                        raise SystemExit(
+                            f"{path} sample is not a JSON object."
+                        )
+                    summary_present = summary_present or isinstance(
+                        item.get("summary"), dict
+                    )
+                    cpu_present = cpu_present or isinstance(
+                        item.get("cpus"), list
+                    )
+                    if summary_present and cpu_present:
                         break
-        except OSError as exc:
-            raise SystemExit(f"Could not read {path}: {exc}") from exc
-        if item is None:
-            raise SystemExit(f"{path} contains no samples.")
-    else:
-        item = next(iter(iter_json_samples(path)), None)
-        if item is None:
-            raise SystemExit(f"{path} contains no samples.")
+        else:
+            for item in iter_json_samples(path):
+                found = True
+                if not isinstance(item, dict):
+                    raise SystemExit(
+                        f"{path} sample is not a JSON object."
+                    )
+                summary_present = summary_present or isinstance(
+                    item.get("summary"), dict
+                )
+                cpu_present = cpu_present or isinstance(
+                    item.get("cpus"), list
+                )
+                if summary_present and cpu_present:
+                    break
+    except SystemExit:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError, csv.Error,
+            RecursionError) as exc:
+        raise SystemExit(f"Could not read {path}: {exc}") from exc
+    if not found:
+        raise SystemExit(f"{path} contains no samples.")
+    return summary_present, cpu_present
 
-    if not isinstance(item, dict):
-        raise SystemExit(f"{path} sample is not a JSON object.")
-    return (
-        isinstance(item.get("summary"), dict),
-        isinstance(item.get("cpus"), list),
-    )
+
+_BUNDLE_CAPTURE_SUFFIXES = (".json", ".ndjson", ".csv")
+
+
+def _bundle_capture_candidate(bundle: Path, name: str) -> Optional[Path]:
+    """Resolve a manifest capture name while keeping it inside the bundle."""
+    if Path(name).is_absolute():
+        raise SystemExit(
+            f"{bundle / 'manifest.json'} capture.file must be relative to "
+            "the bundle directory."
+        )
+    try:
+        root = bundle.resolve()
+        candidate = (bundle / name).resolve()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"Invalid bundle capture path {name!r}: {exc}"
+        ) from exc
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise SystemExit(
+            f"{bundle / 'manifest.json'} capture.file escapes the bundle "
+            f"directory: {name!r}."
+        ) from exc
+    if not candidate.exists():
+        return None
+    if not candidate.is_file():
+        raise SystemExit(
+            f"Bundle capture path is not a regular file: {name!r}."
+        )
+    if candidate.suffix.lower() not in _BUNDLE_CAPTURE_SUFFIXES:
+        raise SystemExit(
+            f"Bundle capture path must be JSON, NDJSON, or CSV: {name!r}."
+        )
+    return candidate
 
 
 def _load_bundle(
@@ -480,13 +563,15 @@ def _load_bundle(
         capture = manifest.get("capture")
         name = capture.get("file") if isinstance(capture, dict) else None
         if isinstance(name, str) and name:
-            candidate = bundle / name
-            if candidate.exists():
-                capture_path = candidate
+            capture_path = _bundle_capture_candidate(bundle, name)
     if capture_path is None:
         for name in ("capture.json", "capture.ndjson", "capture.csv"):
             candidate = bundle / name
             if candidate.exists():
+                if not candidate.is_file():
+                    raise SystemExit(
+                        f"Bundle capture path is not a regular file: {name!r}."
+                    )
                 capture_path = candidate
                 break
     if capture_path is None:
@@ -519,6 +604,15 @@ def _load_bundle(
     return capture_path, manifest, probe, version_text, warnings
 
 
+def _validate_probe_payload(probe: Dict[str, object], source: Path) -> None:
+    version = probe.get("probe_schema_version")
+    if version is not None and version != 2:
+        raise SystemExit(
+            f"{source} uses unsupported probe_schema_version={version!r}; "
+            "this report expects probe schema 2."
+        )
+
+
 def _load_inputs(args) -> LoadedInputs:
     loaded = LoadedInputs()
     input_paths = [Path(value) for value in args.inputs]
@@ -540,10 +634,26 @@ def _load_inputs(args) -> LoadedInputs:
         loaded.warnings.extend(warnings)
         loaded.sources.append(("bundle", bundle))
         loaded.sources.append(("capture", capture_path))
+        for scope, name in (
+            ("manifest", "manifest.json"),
+            ("bundle probe", "probe.json"),
+            ("bundle version", "version.txt"),
+        ):
+            sidecar = bundle / name
+            if sidecar.is_file():
+                loaded.sources.append((scope, sidecar))
+        if loaded.probe is not None:
+            _validate_probe_payload(loaded.probe, bundle / "probe.json")
         summary_present, cpu_present = _detect_scope(capture_path)
-        if summary_present:
+        if summary_present and cpu_present:
+            loaded.summary_series, loaded.cpu_series = _load_combined(
+                capture_path, args
+            )
+            loaded.sources.append(("summary", capture_path))
+            loaded.sources.append(("CPU", capture_path))
+        elif summary_present:
             loaded.summary_series = _load_summary(capture_path, args)
-        if cpu_present:
+        elif cpu_present:
             loaded.cpu_series = _load_cpu(capture_path, args)
     else:
         for path in input_paths:
@@ -554,7 +664,20 @@ def _load_inputs(args) -> LoadedInputs:
                 raise SystemExit(
                     f"{path} does not contain summary or CPU data."
                 )
-            if summary_present:
+            if summary_present and cpu_present:
+                if (loaded.summary_series is not None or
+                        loaded.cpu_series is not None):
+                    raise SystemExit(
+                        "armstat-plot report currently supports one summary "
+                        "export and one CPU export; comparison reports "
+                        "are not supported yet."
+                    )
+                loaded.summary_series, loaded.cpu_series = _load_combined(
+                    path, args
+                )
+                loaded.sources.append(("summary", path))
+                loaded.sources.append(("CPU", path))
+            elif summary_present:
                 series = _load_summary(path, args)
                 if series is not None:
                     if loaded.summary_series is not None:
@@ -565,7 +688,7 @@ def _load_inputs(args) -> LoadedInputs:
                         )
                     loaded.summary_series = series
                     loaded.sources.append(("summary", path))
-            if cpu_present:
+            elif cpu_present:
                 series = _load_cpu(path, args)
                 if series is not None:
                     if loaded.cpu_series is not None:
@@ -582,6 +705,7 @@ def _load_inputs(args) -> LoadedInputs:
         if not probe_path.exists():
             raise SystemExit(f"Probe JSON not found: {probe_path}")
         loaded.probe = _load_json_file(probe_path, "probe")
+        _validate_probe_payload(loaded.probe, probe_path)
         loaded.sources.append(("probe", probe_path))
 
     if loaded.summary_series is None and loaded.cpu_series is None:
@@ -620,7 +744,8 @@ def _samples_text(loaded: LoadedInputs) -> str:
 
 def _inputs_text(loaded: LoadedInputs) -> str:
     if loaded.bundle_dir is not None:
-        return f"bundle {loaded.bundle_dir.name}/"
+        name = loaded.bundle_dir.resolve().name or "."
+        return f"bundle {name}/"
     grouped: List[str] = []
     seen: List[Path] = []
     for path in [path for _scope, path in loaded.sources]:
@@ -901,7 +1026,10 @@ def _cpu_cards(
     table_fields: Sequence[str],
     primary_field: str,
     stats_by_cpu: Dict[int, Dict[str, Dict[str, object]]],
+    *,
+    metric_cpu_ids: Optional[Sequence[int]] = None,
 ) -> List[Tuple[str, str, str]]:
+    metric_ids = list(cpu_ids if metric_cpu_ids is None else metric_cpu_ids)
     cards: List[Tuple[str, str, str]] = [
         (
             "CPUs",
@@ -929,7 +1057,7 @@ def _cpu_cards(
             continue
         finite_values = [
             value
-            for cpu_id in cpu_ids
+            for cpu_id in metric_ids
             for value in plot_cpu.extract_series(
                 series.samples, cpu_id, field
             )
@@ -997,6 +1125,19 @@ def _cpu_table(
     return _table_html(headers, rows)
 
 
+def _cpu_units_note(chart_fields: Sequence[str],
+                    table_fields: Sequence[str]) -> str:
+    shown = set(chart_fields) | set(table_fields)
+    parts: List[str] = []
+    if "freq" in shown:
+        parts.append("Freq in MHz")
+    if "ipc" in shown:
+        parts.append("IPC in instructions/cycle")
+    if not parts:
+        return ""
+    return f'<p class="chart-note">{_escape("; ".join(parts) + ".")}</p>'
+
+
 def _build_cpu_section(
     series: CpuSeriesData,
     cpu_filter: Optional[str],
@@ -1004,14 +1145,14 @@ def _build_cpu_section(
 ) -> ReportSection:
     warnings: List[str] = []
     selected_cpu_ids = plot_cpu.select_cpu_ids(series, cpu_filter)
-    fields, skipped = plot_cpu.build_cpu_overview(series)
+    fields, skipped = plot_cpu.build_cpu_overview(series, selected_cpu_ids)
     if skipped:
         warnings.append(
             "CPU overview skipped unavailable field(s): "
             + ", ".join(skipped) + "."
         )
-    primary_field = (
-        "busy_percent" if "busy_percent" in fields else fields[0]
+    primary_field = plot_cpu.choose_cpu_overview_primary(
+        series, selected_cpu_ids, fields
     )
     data_cpu_ids, skipped_cpu_ids = plot_cpu.filter_cpu_ids_with_data(
         series, selected_cpu_ids, primary_field
@@ -1042,31 +1183,54 @@ def _build_cpu_section(
             "max",
         )
         top_note = (
-            f" (top {len(chart_cpu_ids)} of {len(selected_cpu_ids)} CPUs "
+            f" (top {len(chart_cpu_ids)} of {len(data_cpu_ids)} CPUs "
             f"by max {field_display_label(primary_field)})"
+        )
+    chart_fields = [
+        field for field in fields
+        if plot_cpu.entity_has_field_data(series, chart_cpu_ids, field)
+    ]
+    dropped_chart_fields = [
+        field for field in fields if field not in chart_fields
+    ]
+    if dropped_chart_fields:
+        warnings.append(
+            "CPU chart skipped field(s) with no numeric data for the chart "
+            "CPUs: "
+            + ", ".join(field_display_label(field)
+                        for field in dropped_chart_fields)
+            + "."
+        )
+    if not chart_fields:
+        raise SystemExit(
+            "No CPU overview field has numeric data for the chart CPUs."
         )
     chart_title = f"{CPU_TITLE}{top_note}"
     data_uri = _svg_data_uri(
         lambda output_path: plot_cpu.plot_cpu_series(
             series,
             chart_cpu_ids,
-            fields[0],
-            fields[1] if len(fields) > 1 else None,
+            chart_fields[0],
+            chart_fields[1] if len(chart_fields) > 1 else None,
             output_path,
             chart_title,
             smooth,
-            extra_fields=fields[2:],
+            extra_fields=chart_fields[2:],
         )
     )
 
     table_fields = [
-        field for field in CPU_TABLE_FIELDS if field in fields
+        field for field in CPU_TABLE_FIELDS
+        if field in fields and plot_cpu.entity_has_field_data(
+            series, data_cpu_ids, field
+        )
     ]
     stats_by_cpu = _cpu_field_stats(
         series, data_cpu_ids, table_fields
     )
     cards = _cpu_cards(
-        series, data_cpu_ids, table_fields, primary_field, stats_by_cpu
+        series, data_cpu_ids, table_fields, primary_field, stats_by_cpu,
+        metric_cpu_ids=chart_cpu_ids,
     )
     if cpu_filter is not None:
         note = (
@@ -1079,7 +1243,7 @@ def _build_cpu_section(
     elif top_note:
         note = (
             f"Charts show the top {len(chart_cpu_ids)} of "
-            f"{len(selected_cpu_ids)} CPUs by max "
+            f"{len(data_cpu_ids)} CPUs by max "
             f"{field_display_label(primary_field)}; the table lists all "
             f"{len(data_cpu_ids)} CPUs with data for that field."
         )
@@ -1097,10 +1261,7 @@ def _build_cpu_section(
         + _cpu_table(
             series, data_cpu_ids, table_fields, primary_field, stats_by_cpu
         )
-        + (
-            '<p class="chart-note">Freq in MHz; IPC in instructions/cycle.</p>'
-            if ("freq" in table_fields or "ipc" in table_fields) else ""
-        )
+        + _cpu_units_note(chart_fields, table_fields)
         + "</section>"
     )
     return ReportSection(html=html_text, cards=cards, warnings=warnings)
@@ -1159,6 +1320,96 @@ def _probe_items(probe: Dict[str, object]) -> List[Tuple[str, object]]:
             items.append(("cpufreq available", cpufreq.get("available")))
         if cpufreq.get("driver"):
             items.append(("cpufreq driver", cpufreq.get("driver")))
+    busy_source = probe.get("busy_source")
+    if isinstance(busy_source, dict):
+        for label, key in (
+            ("Busy source requested", "requested"),
+            ("Busy source effective", "effective"),
+        ):
+            value = busy_source.get(key)
+            if value is not None:
+                items.append((label, value))
+    if probe.get("nohz_full_cpus") is not None:
+        items.append(("nohz_full CPUs", probe.get("nohz_full_cpus")))
+    uncore = probe.get("uncore_frequency")
+    if isinstance(uncore, dict):
+        for label, key in (
+            ("Uncore supported", "supported"),
+            ("Uncore candidates", "candidate_count"),
+            ("Uncore device", "device"),
+            ("Uncore MHz", "mhz"),
+        ):
+            value = uncore.get(key)
+            if value is not None:
+                items.append((label, value))
+        devices = uncore.get("devices")
+        if isinstance(devices, list) and devices:
+            parts = []
+            for device in devices:
+                if not isinstance(device, dict):
+                    continue
+                uid = device.get("uid")
+                name = device.get("device")
+                mhz = device.get("mhz")
+                if uid is None or name is None:
+                    continue
+                parts.append(
+                    f"{uid}:{name}"
+                    + (f" ({mhz} MHz)" if mhz is not None else "")
+                )
+            if parts:
+                items.append(("Uncore devices", ", ".join(parts)))
+    power = probe.get("package_power")
+    if isinstance(power, dict):
+        for label, key in (
+            ("Power available", "available"),
+            ("Power candidates", "candidate_count"),
+            ("Power mW", "mw"),
+            ("Power source", "source"),
+        ):
+            value = power.get(key)
+            if value is not None:
+                items.append((label, value))
+        meters = power.get("meters")
+        if isinstance(meters, list) and meters:
+            parts = []
+            for meter in meters:
+                if not isinstance(meter, dict):
+                    continue
+                index = meter.get("index")
+                label = meter.get("label")
+                mw = meter.get("mw")
+                if index is None or label is None:
+                    continue
+                parts.append(
+                    f"{index}:{label}"
+                    + (f" ({mw} mW)" if mw is not None else "")
+                )
+            if parts:
+                items.append(("Power meters", ", ".join(parts)))
+    temperature = probe.get("temperature")
+    if isinstance(temperature, dict):
+        for label, key in (
+            ("Temperature policy", "policy"),
+            ("Temperature sensors", "sensor_count"),
+            ("Per-core power", "per_core_power"),
+        ):
+            value = temperature.get(key)
+            if value is not None:
+                items.append((label, value))
+        sensors = temperature.get("sensors")
+        if isinstance(sensors, list) and sensors:
+            parts = []
+            for sensor in sensors:
+                if not isinstance(sensor, dict):
+                    continue
+                slot = sensor.get("slot")
+                label = sensor.get("label")
+                if slot is None or label is None:
+                    continue
+                parts.append(f"{slot}:{label}")
+            if parts:
+                items.append(("Temperature labels", ", ".join(parts)))
     pmu = probe.get("pmu")
     if isinstance(pmu, dict):
         for label, key in (
@@ -1213,7 +1464,11 @@ def _manifest_items(manifest: Dict[str, object]) -> List[Tuple[str, object]]:
 
 def _provenance_html(loaded: LoadedInputs, args) -> str:
     source_rows = [
-        (scope, path.name if scope != "bundle" else f"{path.name}/")
+        (
+            scope,
+            path.name if scope != "bundle"
+            else f"{path.resolve().name or '.'}/",
+        )
         for scope, path in loaded.sources
     ]
     applied: List[Tuple[str, object]] = [
@@ -1252,16 +1507,47 @@ def _provenance_html(loaded: LoadedInputs, args) -> str:
 
 
 def _build_report_html(loaded: LoadedInputs, args) -> str:
-    title = args.title or "armstat report"
-    summary_section = (
-        _build_summary_section(loaded.summary_series, args.smooth)
-        if loaded.summary_series is not None else None
-    )
-    cpu_section = (
-        _build_cpu_section(loaded.cpu_series, args.cpu, args.smooth)
-        if loaded.cpu_series is not None else None
-    )
-    warnings = list(loaded.warnings)
+    title = args.title or "armstat-plot report"
+    section_warnings: List[str] = []
+    summary_section: Optional[ReportSection] = None
+    cpu_section: Optional[ReportSection] = None
+    if loaded.summary_series is not None:
+        try:
+            summary_section = _build_summary_section(
+                loaded.summary_series, args.smooth
+            )
+        except SystemExit as exc:
+            message = str(exc)
+            if "does not contain any numeric data for the summary overview" \
+                    not in message:
+                raise
+            section_warnings.append(
+                "Summary section skipped: the export has no numeric data "
+                "for the default summary overview fields (Freq/Uncore, "
+                "Power, Temp, IPC, Busy%)."
+            )
+    if loaded.cpu_series is not None:
+        try:
+            cpu_section = _build_cpu_section(
+                loaded.cpu_series, args.cpu, args.smooth
+            )
+        except SystemExit as exc:
+            message = str(exc)
+            if "does not contain any numeric data for the CPU overview" \
+                    not in message:
+                raise
+            section_warnings.append(
+                "CPU section skipped: the export has no numeric data for "
+                "the default CPU overview fields (Freq, Busy%, IPC)."
+            )
+    if summary_section is None and cpu_section is None:
+        raise SystemExit(
+            "The report has no numeric data for its default overview "
+            "fields. Summary needs one of Freq/Uncore, Power, Temp, IPC, "
+            "or Busy%; CPU needs one of Freq, Busy%, or IPC. Use an export "
+            "containing those fields; report has no field-selection option."
+        )
+    warnings = list(loaded.warnings) + section_warnings
     for section in (summary_section, cpu_section):
         if section is not None:
             warnings.extend(section.warnings)
@@ -1336,7 +1622,7 @@ def _build_report_html(loaded: LoadedInputs, args) -> str:
         "</head>\n"
         "<body>\n"
         "<header>\n"
-        '<p class="eyebrow">armstat report</p>\n'
+        '<p class="eyebrow">armstat-plot report</p>\n'
         f"<h1>{_escape(title)}</h1>\n"
         f'<p class="subtitle">{_escape(_inputs_text(loaded))} · '
         f"{_escape(_window_text(loaded))}</p>\n"
@@ -1360,8 +1646,8 @@ def _build_report_html(loaded: LoadedInputs, args) -> str:
 
 def _default_output_path(args, loaded: LoadedInputs) -> Path:
     if loaded.bundle_dir is not None:
-        base = loaded.bundle_dir.parent / f"{loaded.bundle_dir.name}__report.html"
-        return base
+        resolved = loaded.bundle_dir.resolve()
+        return resolved.parent / f"{resolved.name or 'bundle'}__report.html"
     first = Path(args.inputs[0])
     stem = first.stem or "armstat-plot-report"
     return first.parent / f"{stem}__report.html"
@@ -1392,12 +1678,14 @@ def parse_args() -> argparse.Namespace:
             "\n"
             "Report contents:\n"
             "  Header metadata, key metric cards, Summary Overview chart and\n"
-            "  statistics (including available uncore UID fields and power\n"
-            "  fields), CPU Overview\n"
+            "  statistics (including available uncore UID fields, power\n"
+            "  fields, and temperature slots), CPU Overview\n"
             "  chart and per-CPU table, warnings, and provenance. CPU charts\n"
             "  show the top 8 CPUs by max of the primary\n"
             "  overview field when no -c/--cpu selection is given and more than\n"
-            "  8 CPUs are available; the table lists all selected CPUs.\n"
+            "  8 CPUs are available; the table lists all selected CPUs. A\n"
+            "  summary or CPU section without any default overview field is\n"
+            "  skipped with a warning.\n"
             "\n"
             "Option conventions:\n"
             "  Long options ignore case and treat '-' and '_' as equivalent.\n"
@@ -1454,6 +1742,87 @@ def parse_args() -> argparse.Namespace:
     return parse_plot_args(parser)
 
 
+def _report_source_paths(loaded: LoadedInputs, args) -> List[Path]:
+    paths = [Path(value) for value in args.inputs]
+    paths.extend(path for _scope, path in loaded.sources)
+    if loaded.bundle_dir is not None:
+        for name in ("manifest.json", "probe.json", "version.txt",
+                     "fields.json"):
+            candidate = loaded.bundle_dir / name
+            if candidate.exists():
+                paths.append(candidate)
+    if args.probe_json:
+        paths.append(Path(args.probe_json))
+    return paths
+
+
+def _validate_report_output(output_path: Path, loaded: LoadedInputs,
+                            args) -> None:
+    try:
+        resolved_output = output_path.resolve()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"Invalid report output path '{output_path}': {exc}"
+        ) from exc
+    if output_path.is_dir():
+        raise SystemExit(
+            f"Report output path is a directory: '{output_path}'."
+        )
+    for source in _report_source_paths(loaded, args):
+        try:
+            resolved_source = source.resolve()
+        except (OSError, ValueError):
+            continue
+        if resolved_output == resolved_source:
+            raise SystemExit(
+                f"Refusing to overwrite report input/source '{source}' "
+                "with the HTML report; choose a different -o path."
+            )
+    if loaded.bundle_dir is not None:
+        for name in (
+            "manifest.json", "probe.json", "version.txt", "fields.json",
+            "capture.json", "capture.ndjson", "capture.csv",
+        ):
+            reserved = (loaded.bundle_dir / name).resolve()
+            if resolved_output == reserved:
+                raise SystemExit(
+                    f"Refusing to write the report over bundle metadata "
+                    f"path '{loaded.bundle_dir / name}'."
+                )
+
+
+def _write_report_atomic(output_path: Path, text: str) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        output_mode = stat.S_IMODE(output_path.stat().st_mode)
+    except FileNotFoundError:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        output_mode = 0o666 & ~current_umask
+
+    temporary_name: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            delete=False,
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+        ) as temporary:
+            temporary_name = temporary.name
+            temporary.write(text)
+        os.chmod(temporary_name, output_mode)
+        os.replace(temporary_name, output_path)
+        temporary_name = None
+    finally:
+        if temporary_name is not None:
+            try:
+                os.unlink(temporary_name)
+            except FileNotFoundError:
+                pass
+
+
 def main() -> int:
     args = parse_args()
     loaded = _load_inputs(args)
@@ -1465,9 +1834,9 @@ def main() -> int:
     )
     if output_path.suffix == "":
         output_path = output_path.with_suffix(".html")
+    _validate_report_output(output_path, loaded, args)
     try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(report, encoding="utf-8")
+        _write_report_atomic(output_path, report)
     except OSError as exc:
         raise SystemExit(f"Could not write report '{output_path}': {exc}") from exc
     print(f"wrote {output_path}")

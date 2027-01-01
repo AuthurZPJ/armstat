@@ -64,7 +64,7 @@ static int fd_budget_ready;
 static unsigned int selected_frequency_fields(void)
 {
 	unsigned int mask = 0;
-	struct field_desc *fields[64];
+	struct field_desc *fields[MAX_FIELDS];
 	int count;
 
 	if (diagnostic_counter_collection)

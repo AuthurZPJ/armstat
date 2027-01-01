@@ -86,6 +86,7 @@ int fixture_get_temp_sensor_count(void);
 unsigned int fixture_get_temp_slot_mask(void);
 const char *fixture_get_temp_policy_name(void);
 const char *fixture_get_temp_sensor_label(int slot);
+int fixture_get_temp_sensor_label_is_fallback(int slot);
 const char *fixture_get_temp_sensor_path(int slot);
 const char *fixture_get_temp_sensor_source(int slot);
 int fixture_get_power_meter_count(void);
@@ -106,6 +107,7 @@ int fixture_read_power_meter_mw(int index, long long *power_mw);
 #define get_temp_slot_mask fixture_get_temp_slot_mask
 #define get_temp_policy_name fixture_get_temp_policy_name
 #define get_temp_sensor_label fixture_get_temp_sensor_label
+#define get_temp_sensor_label_is_fallback fixture_get_temp_sensor_label_is_fallback
 #define get_temp_sensor_path fixture_get_temp_sensor_path
 #define get_temp_sensor_source fixture_get_temp_sensor_source
 #define get_power_meter_count fixture_get_power_meter_count
@@ -133,6 +135,7 @@ int fixture_read_power_meter_mw(int index, long long *power_mw);
 #undef get_temp_slot_mask
 #undef get_temp_policy_name
 #undef get_temp_sensor_label
+#undef get_temp_sensor_label_is_fallback
 #undef get_temp_sensor_path
 #undef get_temp_sensor_source
 #undef get_power_meter_count
@@ -410,6 +413,10 @@ static void test_sensor_cap_and_invalid_reading(void)
 	assert(strcmp(fixture_get_temp_sensor_label(4), "temp3") == 0);
 	assert(strcmp(fixture_get_temp_sensor_label(5), "temp100") == 0);
 	assert(strcmp(fixture_get_temp_sensor_label(15), "temp110") == 0);
+	assert(!fixture_get_temp_sensor_label_is_fallback(2));
+	assert(!fixture_get_temp_sensor_label_is_fallback(3));
+	assert(fixture_get_temp_sensor_label_is_fallback(4));
+	assert(fixture_get_temp_sensor_label_is_fallback(15));
 	fixture_close_power_sensor_subsystem();
 }
 
@@ -511,9 +518,33 @@ static void test_power_meter_paths_labels_candidates_and_reads(void)
 	assert(fixture_get_power_meter_candidate_path(0) == NULL);
 }
 
+static void test_sensor_init_preserves_stdin(void)
+{
+	int saved_stdin = dup(STDIN_FILENO);
+	int null_fd = open("/dev/null", O_RDONLY);
+
+	assert(null_fd >= 0);
+	assert(dup2(null_fd, STDIN_FILENO) >= 0);
+	close(null_fd);
+	assert(fcntl(STDIN_FILENO, F_GETFD) >= 0);
+
+	assert(fixture_init_power_sensor_subsystem() == 0);
+	assert(fcntl(STDIN_FILENO, F_GETFD) >= 0);
+	fixture_close_power_sensor_subsystem();
+	assert(fcntl(STDIN_FILENO, F_GETFD) >= 0);
+
+	if (saved_stdin >= 0) {
+		assert(dup2(saved_stdin, STDIN_FILENO) >= 0);
+		close(saved_stdin);
+	} else {
+		close(STDIN_FILENO);
+	}
+}
+
 int main(void)
 {
 	setup_tree();
+	test_sensor_init_preserves_stdin();
 	test_default_sensors_policy_decoupled_from_numa();
 	test_sensor_cap_and_invalid_reading();
 	test_power_meter_paths_labels_candidates_and_reads();

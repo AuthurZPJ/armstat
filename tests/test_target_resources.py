@@ -415,6 +415,24 @@ class InventoryTests(unittest.TestCase):
                 cur_freq_target(base, "hisi04f1:02"),
             })
 
+    def test_uncore_keyword_boundaries_avoid_unrelated_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "nanoc": True,
+                "nocfoo": True,
+                "gpu_noc": True,
+                "ccix0": True,
+                "noc0": True,
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 3)
+            self.assertEqual(result["counts"]["uncore"], 3)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "ccix0"),
+                cur_freq_target(base, "gpu_noc"),
+                cur_freq_target(base, "noc0"),
+            })
+
     def test_uncore_legacy_keywords_fill_remaining_uid_slots(self):
         with tempfile.TemporaryDirectory() as directory:
             base, proc = make_uncore_system(directory, {
@@ -502,6 +520,23 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(len(targets), 4)
             self.assertTrue(targets <= {
                 cur_freq_target(base, name) for name in devices
+            })
+
+    def test_uncore_hisi_uid_survives_more_than_sixteen_legacy_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            devices = {
+                f"A_uncore{index:02d}": True for index in range(16)
+            }
+            devices["HISI04F1:02"] = True
+            base, proc = make_uncore_system(directory, devices)
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 17)
+            self.assertEqual(result["counts"]["uncore"], 4)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "HISI04F1:02"),
+                cur_freq_target(base, "A_uncore00"),
+                cur_freq_target(base, "A_uncore01"),
+                cur_freq_target(base, "A_uncore02"),
             })
 
     def test_power_meters_direct_and_device_paths_use_numeric_hwmon_order(self):

@@ -465,8 +465,23 @@ static void test_temperature_sensor_list_holds_sixteen_slots(void)
 	free(json);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	if (argc == 2) {
+		struct probe_report report;
+		FILE *out;
+		char *json;
+
+		fill_full_report(&report);
+		json = capture_output(probe_report_print_json, &report);
+		out = fopen(argv[1], "w");
+		assert(out != NULL);
+		assert(fputs(json, out) >= 0);
+		assert(fclose(out) == 0);
+		free(json);
+		return 0;
+	}
+	assert(argc == 1);
 	test_full_text_output();
 	test_full_json_output();
 	test_unavailable_json_and_text();

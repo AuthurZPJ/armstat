@@ -755,9 +755,11 @@ def temp_expected_labels(sensors):
     """Mirror power_sensor.c discovery labels, including #N deduplication."""
     used = []
     expected = []
+    fallbacks = []
     for sensor in sensors:
         source = sensor["source"]
         path = sensor["path"]
+        fallback = False
         if source == "thermal_zone":
             match = re.fullmatch(
                 r"/sys/class/thermal/thermal_zone(\d+)/temp", path)
@@ -776,6 +778,7 @@ def temp_expected_labels(sensors):
                 f"/sys/class/hwmon/hwmon{chip}/temp{channel}_label", 64)
             if not label:
                 label = f"temp{channel}".encode("ascii")
+                fallback = True
         else:
             raise AssertionError((source, path))
         unique = label[:159]
@@ -785,9 +788,11 @@ def temp_expected_labels(sensors):
             unique = (label[:146] + b"#" + str(suffix).encode("ascii"))[:159]
         used.append(unique)
         expected.append(unique)
-    return expected
+        fallbacks.append(fallback)
+    return expected, fallbacks
 
-expected_temp_labels = temp_expected_labels(temperature_sensors)
+expected_temp_labels, _ = temp_expected_labels(
+    temperature_sensors)
 for sensor, expected in zip(temperature_sensors, expected_temp_labels):
     assert sensor["label"].encode("utf-8") == expected, \
         (sensor, expected, expected_temp_labels)
@@ -1019,28 +1024,77 @@ PY
 
 python3 - "$armstat_bin" "$tmp_dir/probe.json" "$sample_interval" <<'PY'
 import json
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 binary, probe_path, interval = sys.argv[1:]
 with open(probe_path, encoding="utf-8") as stream:
     probe = json.load(stream)
 
-def header_labels(labels, prefix, unit):
-    """Mirror columns.c label sanitization, 31-byte truncation, and #N dedup."""
+def temp_fallback_flags(sensors):
+    flags = []
+    for sensor in sensors:
+        fallback = False
+        if sensor["source"] == "hwmon":
+            match = re.fullmatch(
+                r"/sys/class/hwmon/hwmon(\d+)/temp(\d+)_input",
+                sensor["path"])
+            if match:
+                chip, channel = match.groups()
+                try:
+                    data = Path(
+                        f"/sys/class/hwmon/hwmon{chip}/"
+                        f"temp{channel}_label"
+                    ).read_bytes()[:63]
+                except OSError:
+                    data = b""
+                if b"\n" in data:
+                    data = data.split(b"\n", 1)[0]
+                fallback = not data.strip(b" \t\n\r\v\f")
+        flags.append(fallback)
+    return flags
+
+def header_labels(labels, prefix, unit, fallbacks=None):
+    """Mirror columns.c label sanitization, fallback, ID/static-label safety."""
+    if prefix == "temp":
+        reserved = (
+            [f"temp{slot}".encode("ascii") for slot in range(16)] +
+            [f"Temp{slot + 1}".encode("ascii") for slot in range(16)]
+        )
+    elif prefix == "power":
+        reserved = (
+            [f"power{slot:02d}".encode("ascii") for slot in range(6)] +
+            [f"power{slot + 1}".encode("ascii") for slot in range(6)]
+        )
+    else:
+        reserved = []
     expected = []
     for index, label in enumerate(labels):
-        candidate = bytearray()
-        for byte in label.encode("utf-8"):
-            if byte < 0x20 or byte == 0x7f or byte in (0x20, 0x09):
-                byte = 0x5f
-            if len(candidate) + 1 >= 32:
-                break
-            candidate.append(byte)
-        candidate = bytes(candidate) or f"{prefix}{index + 1}".encode("ascii")
+        if fallbacks and index < len(fallbacks) and fallbacks[index]:
+            candidate = f"Temp{index + 1}".encode("ascii")
+        else:
+            sanitized = bytearray()
+            for byte in label.encode("utf-8"):
+                if byte < 0x20 or byte == 0x7f or byte in (0x20, 0x09):
+                    byte = 0x5f
+                if len(sanitized) + 1 >= 32:
+                    break
+                sanitized.append(byte)
+            candidate = bytes(sanitized) or (
+                f"{prefix}{index + 1}".encode("ascii")
+            )
+        own_static = (
+            f"Temp{index + 1}".encode("ascii")
+            if prefix == "temp"
+            else f"power{index + 1}".encode("ascii")
+        )
         unique = candidate
         suffix = 1
-        while unique in expected:
+        while unique in expected or (
+            unique in reserved and unique != own_static
+        ):
             suffix += 1
             unique = candidate[:18] + b"#" + str(suffix).encode("ascii")
         expected.append(unique)
@@ -1059,7 +1113,8 @@ def text_header(args):
 sensors = probe["temperature"]["sensors"]
 if sensors:
     expected = header_labels([sensor["label"] for sensor in sensors],
-                             "temp", "degC")
+                             "temp", "degC",
+                             temp_fallback_flags(sensors))
     for args in (["-S", "-s", "temp"], ["-s", "temp"]):
         header = text_header(args)
         tokens = header.split()
@@ -1166,7 +1221,7 @@ assert groups["temp"]["row_group"] == "none"
 assert groups["temp"]["included_in_all"] is True
 assert groups["temp"]["opt_in"] is False
 assert "up to 16 discovered sensors" in groups["temp"]["description"]
-assert "temp1..temp16" in groups["temp"]["description"]
+assert "Temp1..Temp16" in groups["temp"]["description"]
 assert groups["uncore"]["aliases"] == ["uncore", "uncore_freq"]
 assert groups["uncore"]["field_group"] == "uncore"
 assert groups["uncore"]["row_group"] == "none"
@@ -1227,7 +1282,7 @@ for slot in range(16):
     assert field["scope"] == "summary"
     assert field["type"] == "number"
     assert field["unit"] == "degC"
-    assert field["label"] == f"temp{slot + 1}"
+    assert field["label"] == f"Temp{slot + 1}"
     assert field["json_key"] == f"temp{slot}"
     assert field["json_path"] == f"summary.temp{slot}"
     assert field["groups"] == ["temp"]
@@ -2521,7 +2576,7 @@ grep -Fx '  temp' "$tmp_dir/list-option-output.txt" >/dev/null
 temp_slot=0
 while [ "$temp_slot" -lt 16 ]; do
 	temp_id="temp$temp_slot"
-	temp_text="temp$((temp_slot + 1))"
+	temp_text="Temp$((temp_slot + 1))"
 	grep -E "^  \* $temp_id .*text=$temp_text .*groups=temp$" \
 		"$tmp_dir/list-option-output.txt" >/dev/null
 	temp_slot=$((temp_slot + 1))

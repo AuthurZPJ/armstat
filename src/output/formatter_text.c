@@ -32,7 +32,7 @@ static int narrow_terminal_noted;
 
 #define TEXT_COLUMN_GAP 2
 #define TEXT_ROW_KEY_WIDTH 5
-#define TEXT_MAX_CPU_FIELDS 64
+#define TEXT_MAX_CPU_FIELDS MAX_FIELDS
 #define TEXT_VALUE_BUF_LEN 128
 #define TEXT_TIMESTAMP_WIDTH 29
 

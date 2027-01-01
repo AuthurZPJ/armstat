@@ -429,6 +429,9 @@ def main() -> int:
             many_legends["labels"] = [
                 text.get_text() for text in fig.legends[0].get_texts()
             ]
+            many_legends["colors"] = [
+                line.get_color() for line in fig.axes[0].lines
+            ]
             many_legends["ylabels"] = [
                 axis.get_ylabel() for axis in fig.axes
             ]
@@ -448,6 +451,13 @@ def main() -> int:
         assert many_legends["labels"] == [
             f"Temp{index + 1}" for index in range(16)
         ]
+        assert len(many_legends["colors"]) == 16
+        assert len(set(many_legends["colors"])) == 16
+        plt, _mdates = load_plotting_modules()
+        expected_tab10 = [
+            plt.get_cmap("tab10")(index) for index in range(10)
+        ]
+        assert list(many_legends["colors"][:10]) == expected_tab10
         assert many_legends["ylabels"] == ["Value (degC)"]
         assert many_legends["title"] == "Temp"
 

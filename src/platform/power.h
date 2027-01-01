@@ -43,6 +43,8 @@ unsigned int get_temp_slot_mask(void);
 /* The only discovery mode is labeled sensors; this reports "sensors". */
 const char *get_temp_policy_name(void);
 const char *get_temp_sensor_label(int slot);
+/* True when the raw label is a synthesized hwmon tempM fallback. */
+int get_temp_sensor_label_is_fallback(int slot);
 const char *get_temp_sensor_path(int slot);
 const char *get_temp_sensor_source(int slot);
 int get_power_meter_count(void);

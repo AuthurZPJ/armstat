@@ -95,11 +95,36 @@ test -r "$stage_dir/usr/share/doc/armstat/README.md"
 test -r "$stage_dir/usr/share/doc/armstat/README.zh-CN.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.zh-CN.md"
+python3 - "$stage_dir" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+stage = Path(sys.argv[1])
+documents = [
+    stage / "usr/share/doc/armstat/README.md",
+    stage / "usr/share/doc/armstat/README.zh-CN.md",
+    stage / "usr/share/doc/armstat/docs/REFERENCE.md",
+    stage / "usr/share/doc/armstat/docs/REFERENCE.zh-CN.md",
+    stage / "usr/share/armstat/schemas/README.md",
+]
+link_re = re.compile(r"\]\(([^)]+)\)")
+for document in documents:
+    text = document.read_text(encoding="utf-8")
+    for raw_target in link_re.findall(text):
+        target = raw_target.split("#", 1)[0].strip()
+        if not target or "://" in target or target.startswith("mailto:"):
+            continue
+        resolved = (document.parent / target).resolve()
+        assert resolved.exists(), (document, raw_target, resolved)
+PY
 "$stage_dir/usr/bin/armstat-plot" --help >/dev/null
 "$stage_dir/usr/bin/armstat-plot" summary --help >/dev/null
 "$stage_dir/usr/bin/armstat-plot" cpu --help >/dev/null
 "$stage_dir/usr/bin/armstat-plot" report --help >/dev/null
 "$stage_dir/usr/bin/armstat-mcp" --self-test >/dev/null
+test "$("$stage_dir/usr/bin/armstat-mcp" --version)" = \
+	"armstat-mcp $(sed -n '1p' "$src_dir/VERSION")"
 
 MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 	DESTDIR="$stage_dir" PREFIX=/usr uninstall

@@ -884,6 +884,16 @@ static void test_uncore_uid_parsing_slots_and_reads(void)
 	int uid = -1;
 	int fd = mkstemp(path);
 
+	/* Long keywords match substrings; short tokens require boundaries. */
+	assert(devfreq_name_looks_like_uncore("uncore0"));
+	assert(devfreq_name_looks_like_uncore("gpu_noc"));
+	assert(devfreq_name_looks_like_uncore("noc0"));
+	assert(devfreq_name_looks_like_uncore("ccix0"));
+	assert(devfreq_name_looks_like_uncore("interconnect3"));
+	assert(!devfreq_name_looks_like_uncore("nanoc"));
+	assert(!devfreq_name_looks_like_uncore("nocfoo"));
+	assert(!devfreq_name_looks_like_uncore("soc_gpu"));
+
 	assert(fd >= 0);
 	assert(write(fd, "1800000000\n", 11) == 11);
 
@@ -918,11 +928,12 @@ static void test_uncore_uid_parsing_slots_and_reads(void)
 	assert(fixture_backend_read_uncore_freq(0, &value) < 0);
 
 	/* HISI04F1 devices own their UID slot; invalid slots are ignored. */
-	assign_uncore_slot(0, "HISI04F1:00");
-	assign_uncore_slot(3, "HISI04F1:03");
-	assign_uncore_slot(1, NULL);
-	assign_uncore_slot(-1, "ignored");
-	assign_uncore_slot(MAX_UNCORE_FREQS, "ignored");
+	assign_uncore_slot_at(0, "HISI04F1:00", "/sys/class/devfreq");
+	assign_uncore_slot_at(3, "HISI04F1:03", "/sys/class/devfreq");
+	assign_uncore_slot_at(1, NULL, "/sys/class/devfreq");
+	assign_uncore_slot_at(-1, "ignored", "/sys/class/devfreq");
+	assign_uncore_slot_at(MAX_UNCORE_FREQS, "ignored",
+			      "/sys/class/devfreq");
 	assert(fixture_backend_has_uncore_freq_support());
 	assert(fixture_backend_has_uncore_freq_uid(0));
 	assert(!fixture_backend_has_uncore_freq_uid(1));
@@ -936,7 +947,7 @@ static void test_uncore_uid_parsing_slots_and_reads(void)
 		      "HISI04F1:00") == 0);
 
 	/* Reads are keyed by UID; slot 1 points at the synthetic cur_freq file. */
-	assign_uncore_slot(1, "synthetic");
+	assign_uncore_slot_at(1, "synthetic", "/sys/class/devfreq");
 	copy_cstring(uncore_freq_path[1], sizeof(uncore_freq_path[1]), path);
 	copy_cstring(uncore_freq_path[0], sizeof(uncore_freq_path[0]),
 		     "/nonexistent/armstat-uncore-00");
@@ -954,6 +965,111 @@ static void test_uncore_uid_parsing_slots_and_reads(void)
 	memset(uncore_freq_path, 0, sizeof(uncore_freq_path));
 	assert(close(fd) == 0);
 	assert(unlink(path) == 0);
+}
+
+static void make_uncore_device(const char *root, const char *name,
+			       int with_cur_freq)
+{
+	char dir[512];
+	char path[512];
+	int fd;
+
+	snprintf(dir, sizeof(dir), "%s/%s", root, name);
+	assert(mkdir(dir, 0700) == 0);
+	if (!with_cur_freq)
+		return;
+	snprintf(path, sizeof(path), "%s/cur_freq", dir);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	assert(fd >= 0);
+	assert(write(fd, "1800000000\n", 11) == 11);
+	assert(close(fd) == 0);
+}
+
+static void remove_uncore_device(const char *root, const char *name,
+				 int with_cur_freq)
+{
+	char path[512];
+
+	if (with_cur_freq) {
+		snprintf(path, sizeof(path), "%s/%s/cur_freq", root, name);
+		assert(unlink(path) == 0);
+	}
+	snprintf(path, sizeof(path), "%s/%s", root, name);
+	assert(rmdir(path) == 0);
+}
+
+static void test_uncore_discovery_fixture(void)
+{
+	static const char *const devices[] = {
+		"HISI04F1:00", "HISI04F1:02", "HISI04F1:04",
+		"FABRIC1", "gpu_noc", "uncore0",
+		"nanoc", "nocfoo", "no_cur",
+	};
+	char root[] = "/tmp/armstat-uncore-discover-XXXXXX";
+	unsigned long long value = 0;
+
+	assert(mkdtemp(root) != NULL);
+	for (size_t i = 0; i < ARRAY_SIZE(devices); i++)
+		make_uncore_device(root, devices[i],
+				   strcmp(devices[i], "no_cur") != 0);
+
+	assert(discover_uncore_freq_source_at(root) == 0);
+	assert(uncore_freq_candidate_count == 6);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(0),
+		      "HISI04F1:00") == 0);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(1),
+		      "FABRIC1") == 0);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(2),
+		      "HISI04F1:02") == 0);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(3),
+		      "gpu_noc") == 0);
+	assert(fixture_backend_get_uncore_freq_device_name_uid(4) == NULL);
+	for (int i = 0; i < 6; i++) {
+		static const char *const expected[] = {
+			"FABRIC1", "HISI04F1:00", "HISI04F1:02",
+			"HISI04F1:04", "gpu_noc", "uncore0",
+		};
+
+		assert(strcmp(fixture_backend_get_uncore_freq_candidate_device(i),
+			      expected[i]) == 0);
+	}
+	assert(fixture_backend_read_uncore_freq(0, &value) == 0);
+	assert(value == 1800000000ULL);
+
+	reset_uncore_freq_caches();
+	assert(uncore_freq_fd_count == 0);
+	memset(uncore_freq_available, 0, sizeof(uncore_freq_available));
+	memset(uncore_freq_path, 0, sizeof(uncore_freq_path));
+	memset(uncore_freq_device, 0, sizeof(uncore_freq_device));
+	uncore_freq_candidate_count = 0;
+	memset(uncore_freq_candidate_devices, 0,
+	       sizeof(uncore_freq_candidate_devices));
+
+	for (size_t i = 0; i < ARRAY_SIZE(devices); i++)
+		remove_uncore_device(root, devices[i],
+				     strcmp(devices[i], "no_cur") != 0);
+	assert(rmdir(root) == 0);
+}
+
+static void test_close_cpufreq_preserves_stdin(void)
+{
+	int saved_stdin = dup(STDIN_FILENO);
+	int null_fd = open("/dev/null", O_RDONLY);
+
+	assert(null_fd >= 0);
+	assert(dup2(null_fd, STDIN_FILENO) >= 0);
+	close(null_fd);
+	assert(fcntl(STDIN_FILENO, F_GETFD) >= 0);
+
+	close_cpufreq();
+	assert(fcntl(STDIN_FILENO, F_GETFD) >= 0);
+
+	if (saved_stdin >= 0) {
+		assert(dup2(saved_stdin, STDIN_FILENO) >= 0);
+		close(saved_stdin);
+	} else {
+		close(STDIN_FILENO);
+	}
 }
 
 static void test_counter_missing_permission_backoff_and_reset(void)
@@ -1062,7 +1178,9 @@ int main(void)
 	test_counter_missing_permission_backoff_and_reset();
 	test_counter_cached_ephemeral_recovery_and_cloexec();
 	test_fd_budget_reserves_runtime_space();
+	test_close_cpufreq_preserves_stdin();
+	test_uncore_discovery_fixture();
 	cleanup_cpu_inventory();
-	puts("sample collection tests: 12 cases passed");
+	puts("sample collection tests: 15 cases passed");
 	return 0;
 }

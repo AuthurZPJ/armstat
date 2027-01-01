@@ -47,6 +47,7 @@ struct temp_info {
 	char label[TEMP_LABEL_LEN];
 	char source[TEMP_SOURCE_LEN];
 	int present;
+	int label_is_fallback;
 	int fd;
 };
 
@@ -59,6 +60,7 @@ static struct temp_info temp_sensors[MAX_TEMP_SENSORS];
 static int temp_slot_count;
 static int temp_sensor_count;
 static unsigned int temp_slot_mask;
+static int sensor_fds_initialized;
 
 /* ============================================================================
  * SENSOR DISCOVERY
@@ -79,8 +81,22 @@ static void trim_label(char *text)
 		memmove(text, start, (size_t)(end - start) + 1);
 }
 
+static void initialize_sensor_fds(void)
+{
+	if (sensor_fds_initialized)
+		return;
+
+	for (int i = 0; i < MAX_POWER_METERS; i++)
+		power_meters[i].fd = -1;
+	for (int i = 0; i < MAX_TEMP_SENSORS; i++)
+		temp_sensors[i].fd = -1;
+	sensor_fds_initialized = 1;
+}
+
 static void reset_sensor_state(void)
 {
+	initialize_sensor_fds();
+
 	for (int i = 0; i < MAX_POWER_METERS; i++) {
 		if (power_meters[i].fd >= 0)
 			close(power_meters[i].fd);
@@ -432,7 +448,7 @@ static int temp_label_in_use(const char *label)
 }
 
 static void store_temp_sensor(int slot, const char *path, const char *label,
-			      const char *source)
+			      const char *source, int label_is_fallback)
 {
 	struct temp_info *sensor;
 	char unique[TEMP_LABEL_LEN];
@@ -454,6 +470,7 @@ static void store_temp_sensor(int slot, const char *path, const char *label,
 	copy_cstring(sensor->label, sizeof(sensor->label), unique);
 	copy_cstring(sensor->source, sizeof(sensor->source), source);
 	sensor->present = 1;
+	sensor->label_is_fallback = label_is_fallback;
 	sensor->fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (slot + 1 > temp_slot_count)
 		temp_slot_count = slot + 1;
@@ -482,7 +499,7 @@ static void discover_generic_temp_sensors(void)
 			 "/sys/class/thermal/thermal_zone%d/type", ids[i]);
 		if (!read_temp_text(type_path, label, sizeof(label)))
 			snprintf(label, sizeof(label), "thermal_zone%d", ids[i]);
-		store_temp_sensor(slot++, temp_path, label, "thermal_zone");
+		store_temp_sensor(slot++, temp_path, label, "thermal_zone", 0);
 	}
 	free(ids);
 	ids = NULL;
@@ -513,11 +530,15 @@ static void discover_generic_temp_sensors(void)
 				 "/sys/class/hwmon/hwmon%d/temp%d_label",
 				 ids[i], channels[channel]);
 			if (!read_temp_text(label_path, sensor_label,
-					    sizeof(sensor_label)))
+					    sizeof(sensor_label))) {
 				snprintf(sensor_label, sizeof(sensor_label),
 					 "temp%d", channels[channel]);
-			store_temp_sensor(slot++, temp_path, sensor_label,
-					  "hwmon");
+				store_temp_sensor(slot++, temp_path, sensor_label,
+						  "hwmon", 1);
+			} else {
+				store_temp_sensor(slot++, temp_path, sensor_label,
+						  "hwmon", 0);
+			}
 		}
 		free(channels);
 	}
@@ -580,6 +601,13 @@ const char *get_temp_sensor_label(int slot)
 	const struct temp_info *sensor = get_temp_slot(slot);
 
 	return sensor ? sensor->label : NULL;
+}
+
+int get_temp_sensor_label_is_fallback(int slot)
+{
+	const struct temp_info *sensor = get_temp_slot(slot);
+
+	return sensor ? sensor->label_is_fallback : 0;
 }
 
 const char *get_temp_sensor_path(int slot)

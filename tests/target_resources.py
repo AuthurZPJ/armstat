@@ -14,8 +14,8 @@ import time
 MAX_CPUS = 1024
 VISIBLE_IDLE_STATES = 8
 UNCORE_UID_SLOTS = 4
-UNCORE_CANDIDATE_LIMIT = 16
-UNCORE_KEYWORDS = ("uncore", "interconnect", "fabric", "noc", "cci", "ccn", "cmn")
+UNCORE_KEYWORDS = ("uncore", "interconnect", "fabric", "ccix")
+UNCORE_TOKEN_KEYWORDS = ("noc", "cci", "ccn", "cmn")
 POWER_METER_LIMIT = 6
 POWER_METER_NAME = "power_meter"
 POWER_METER_FILE = "power1_average"
@@ -71,6 +71,26 @@ def hisi_uncore_uid(name):
     return int(suffix, 16)
 
 
+def uncore_keyword_match(name):
+    """Mirror cpufreq.c keyword matching, including short-token boundaries."""
+    lower = name.lower()
+    if any(word in lower for word in UNCORE_KEYWORDS):
+        return True
+    for word in UNCORE_TOKEN_KEYWORDS:
+        start = 0
+        while True:
+            position = lower.find(word, start)
+            if position < 0:
+                break
+            before_ok = position == 0 or not lower[position - 1].isalnum()
+            after = position + len(word)
+            after_ok = after == len(lower) or not lower[after].isalpha()
+            if before_ok and after_ok:
+                return True
+            start = position + len(word)
+    return False
+
+
 def discover_uncore(root):
     """Mirror cpufreq.c uncore devfreq discovery and UID slot assignment."""
     candidates = []
@@ -80,15 +100,13 @@ def discover_uncore(root):
         if name.startswith("."):
             continue
         uid = hisi_uncore_uid(name)
-        if uid is None and not any(word in name.lower()
-                                   for word in UNCORE_KEYWORDS):
+        if uid is None and not uncore_keyword_match(name):
             continue
         target = device / "cur_freq"
         if existing_target(target) is None:
             continue
         candidate_count += 1
-        if len(candidates) < UNCORE_CANDIDATE_LIMIT:
-            candidates.append((name, uid, target))
+        candidates.append((name, uid, target))
     candidates.sort(key=lambda candidate: candidate[0])
     slots = [None] * UNCORE_UID_SLOTS
     for _, uid, target in candidates:

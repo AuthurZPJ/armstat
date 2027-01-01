@@ -63,10 +63,10 @@ int read_cpu_boost(int tracked_idx, int *boost);
  */
 int read_uncore_freq(int uid, unsigned long long *freq_hz);
 
-/* Whether any readable uncore devfreq source was discovered. */
+/* Whether any uncore devfreq cur_freq path was discovered (read may fail). */
 int has_uncore_freq_support(void);
 
-/* Whether UID slot @uid has a readable devfreq cur_freq source. */
+/* Whether UID slot @uid has a discovered devfreq cur_freq path. */
 int has_uncore_freq_uid(int uid);
 
 /* Return the device name for UID @uid, or NULL if unavailable. */

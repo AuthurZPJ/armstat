@@ -1646,6 +1646,14 @@ class PlotLoaderTests(unittest.TestCase):
             legacy_series = plot_sum.load_summary_series(legacy_json)
             self.assertIn("mem_bw", legacy_series.numeric_fields)
             self.assertEqual(
+                armstat_loader.resolve_field_name(
+                    "mem_bw",
+                    armstat_loader.field_candidates(legacy_series),
+                    kind="summary",
+                ),
+                "mem_bw",
+            )
+            self.assertEqual(
                 plot_sum.build_summary_overview(legacy_series),
                 ([["freq"], ["power00"], ["busy_percent"]],
                  ["Temp", "IPC"]),
@@ -2282,6 +2290,130 @@ class PlotLoaderTests(unittest.TestCase):
             [{0: {"freq": 2.0}}, {0: {"freq": 3.0}}],
         )
         self.assertEqual(trimmed_cpu.cpu_ids, [0])
+
+    def test_combined_loader_matches_separate_loaders(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            records = []
+            for index in range(1, 4):
+                records.append({
+                    "schema_version": 9,
+                    "interval": index,
+                    "duration_us": 1_000_000,
+                    "timestamp": 1_774_665_600 + index,
+                    "timestamp_ns": (1_774_665_600 + index) * 1_000_000_000,
+                    "summary": {
+                        "freq": 2_200.0 + index,
+                        "busy_percent": 20.0 + index,
+                    },
+                    "cpus": [{
+                        "cpu": 0,
+                        "package": 0,
+                        "core": 0,
+                        "node": 0,
+                        "freq": 2_000.0 + index,
+                        "busy_percent": 10.0 + index,
+                    }],
+                })
+            json_path = root / "combined.json"
+            json_path.write_text(json.dumps(records), encoding="utf-8")
+            ndjson_path = root / "combined.ndjson"
+            ndjson_path.write_text(
+                "".join(json.dumps(record) + "\n" for record in records),
+                encoding="utf-8",
+            )
+            for path, sample_range in (
+                (json_path, None),
+                (json_path, "2:3"),
+                (ndjson_path, None),
+                (ndjson_path, "2:3"),
+            ):
+                with self.subTest(path=path.name, sample_range=sample_range):
+                    combined_summary, combined_cpu = (
+                        armstat_loader.load_combined_series(
+                            path, sample_range
+                        )
+                    )
+                    summary = armstat_loader.load_summary_series(
+                        path, sample_range
+                    )
+                    cpu = armstat_loader.load_cpu_series(
+                        path, sample_range
+                    )
+                    self.assertEqual(combined_summary, summary)
+                    self.assertEqual(combined_cpu, cpu)
+
+            csv_path = root / "combined.csv"
+            csv_lines = [
+                "schema_version,interval,duration_us,timestamp,timestamp_ns,"
+                "Scope,CPU,Package,summary.freq,summary.busy_percent,"
+                "cpu.freq,cpu.busy_percent"
+            ]
+            for index in range(1, 4):
+                timestamp = 1_774_665_600 + index
+                csv_lines.append(
+                    f"9,{index},1000000,{timestamp},"
+                    f"{timestamp * 1_000_000_000},SUM,,,"
+                    f"{2_200.0 + index},{20.0 + index},,"
+                )
+                csv_lines.append(
+                    f"9,{index},1000000,{timestamp},"
+                    f"{timestamp * 1_000_000_000},CPU,0,0,,,"
+                    f"{2_000.0 + index},{10.0 + index}"
+                )
+            csv_path.write_text(
+                "\n".join(csv_lines) + "\n", encoding="utf-8"
+            )
+            for sample_range in (None, "2:3"):
+                with self.subTest(path=csv_path.name,
+                                  sample_range=sample_range):
+                    combined_summary, combined_cpu = (
+                        armstat_loader.load_combined_series(
+                            csv_path, sample_range
+                        )
+                    )
+                    summary = armstat_loader.load_summary_series(
+                        csv_path, sample_range
+                    )
+                    cpu = armstat_loader.load_cpu_series(
+                        csv_path, sample_range
+                    )
+                    self.assertEqual(combined_summary, summary)
+                    self.assertEqual(combined_cpu, cpu)
+
+            for path in (json_path, ndjson_path, csv_path):
+                for sample_range in (None, "2:3"):
+                    with self.subTest(last_path=path.name,
+                                      sample_range=sample_range):
+                        summary = armstat_loader.load_summary_series(
+                            path, sample_range
+                        )
+                        cpu = armstat_loader.load_cpu_series(
+                            path, sample_range
+                        )
+                        trimmed_summary = (
+                            armstat_loader.load_summary_series(
+                                path, sample_range, last=2
+                            )
+                        )
+                        trimmed_cpu = armstat_loader.load_cpu_series(
+                            path, sample_range, last=2
+                        )
+                        self.assertEqual(
+                            trimmed_summary,
+                            armstat_loader.keep_last_samples(summary, 2),
+                        )
+                        self.assertEqual(
+                            trimmed_cpu,
+                            armstat_loader.keep_last_samples(cpu, 2),
+                        )
+                        combined_summary, combined_cpu = (
+                            armstat_loader.load_combined_series(
+                                path, sample_range, last=2
+                            )
+                        )
+                        self.assertEqual(combined_summary, trimmed_summary)
+                        self.assertEqual(combined_cpu, trimmed_cpu)
 
 
 class PlotBehaviorRegressionTests(unittest.TestCase):
@@ -3204,6 +3336,46 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 args[5],
                 "CPU Hotspot (top 8 of 10 CPUs by max)",
             )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(hotspot_path), "--preset", "hotspot",
+                 "-c", "0-9"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[1], list(range(10)))
+            self.assertIn(
+                "top 10 of 10 CPUs", render.call_args.args[5]
+            )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(hotspot_path), "--preset", "hotspot",
+                 "--group-by", "core"],
+                "plot_group_series",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(len(render.call_args.args[1]), 10)
+
+            partial_path = self.write_json(
+                root, "partial-cpu.json",
+                self.cpu_export([
+                    {"cpu": 0, "package": 0, "core": 0, "node": 0,
+                     "freq": 2000.0, "ipc": 1.0},
+                    {"cpu": 1, "package": 0, "core": 1, "node": 0,
+                     "ipc": 2.0},
+                ]),
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(partial_path), "-c", "core"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[1], [0, 1])
+            self.assertEqual(render.call_args.args[2], "freq")
+            self.assertEqual(render.call_args.args[3], "ipc")
             self.assertNotIn("Warning", stderr)
 
     def test_no_numeric_field_error_lists_presets_and_help_epilogs(self):
@@ -3311,6 +3483,22 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             SystemExit, r"numeric topology field\(s\) node"
         ):
             plot_cpu.build_cpu_groups(series(["freq"]), [0], "node")
+
+        partial_topology = plot_cpu.CpuSeriesData(
+            x_values=[1], x_label="sample",
+            samples=[{
+                0: {"freq": 1.0, "package": 0, "core": 0, "node": 0},
+                1: {"freq": 2.0, "package": 0, "node": 0},
+            }],
+            cpu_ids=[0, 1],
+            numeric_fields=["freq", "package", "core", "node"],
+        )
+        with self.assertRaisesRegex(
+            SystemExit, r"missing for CPU\(s\) 1"
+        ):
+            plot_cpu.build_cpu_groups(
+                partial_topology, [0, 1], "core"
+            )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -3788,6 +3976,29 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             self.assertEqual(exc.code, 2)
             self.assertIn("unrecognized arguments: --max-cpus", cli_stderr)
             self.assertFalse(render.called)
+
+    def test_summary_comparison_warns_above_line_limit(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            values = {f"temp{slot}": 40.0 + slot for slot in range(16)}
+            first = self.write_json(root, "first.json", [{
+                "schema_version": 9, "interval": 1,
+                "timestamp": self.BASE, "summary": values,
+            }])
+            second = self.write_json(root, "second.json", [{
+                "schema_version": 9, "interval": 1,
+                "timestamp": self.BASE + 1, "summary": values,
+            }])
+            exc, render, _stdout, stderr = self.run_main(
+                plot_sum,
+                [str(first), str(second), "--preset", "temp",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsNone(exc)
+            self.assertTrue(render.called)
+            self.assertIn("Warning: this comparison can draw up to 32 lines",
+                          stderr)
 
     def test_cpu_comparison_limits(self):
         rows = [

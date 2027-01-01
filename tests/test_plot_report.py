@@ -121,9 +121,42 @@ def probe_payload():
             "scaling_cur_freq": True,
             "source": "sysfs",
         },
-        "uncore_frequency": {"supported": False},
-        "package_power": {"supported": False},
-        "temperature": {"supported": True},
+        "uncore_frequency": {
+            "supported": True,
+            "device": "HISI04F1:00",
+            "mhz": 1200.0,
+            "candidate_count": 2,
+            "candidates": ["HISI04F1:00", "HISI04F1:02"],
+            "devices": [
+                {"uid": "00", "device": "HISI04F1:00", "mhz": 1200.0},
+                {"uid": "02", "device": "HISI04F1:02", "mhz": None},
+            ],
+        },
+        "package_power": {
+            "available": True,
+            "mw": 1000,
+            "source": "/sys/class/hwmon/hwmon0/power1_average",
+            "candidate_count": 1,
+            "candidates": ["/sys/class/hwmon/hwmon0/power1_average"],
+            "meters": [{
+                "index": 0,
+                "label": "PSU A",
+                "source": "/sys/class/hwmon/hwmon0/power1_average",
+                "mw": 1000,
+            }],
+        },
+        "temperature": {
+            "policy": "sensors",
+            "sensor_count": 1,
+            "per_core_power": False,
+            "sensors": [{
+                "slot": 0,
+                "label": "board",
+                "source": "hwmon",
+                "path": "/sys/class/hwmon/hwmon0/temp1_input",
+                "value_mc": 45000,
+            }],
+        },
         "pmu": {
             "no_perf": False,
             "cycles": True,
@@ -164,6 +197,7 @@ def main() -> int:
             "--probe-json",
             "--last",
             "-c, --cpu",
+            "temperature slots",
             "Option conventions:",
         ):
             assert phrase in help_result.stdout, phrase
@@ -176,7 +210,8 @@ def main() -> int:
         text = report_path.read_text(encoding="utf-8")
         for phrase in (
             "<!DOCTYPE html>",
-            "<title>armstat report</title>",
+            "<title>armstat-plot report</title>",
+            '<p class="eyebrow">armstat-plot report</p>',
             "Summary overview",
             "CPU overview",
             "Per-CPU statistics",
@@ -338,6 +373,10 @@ def main() -> int:
         for phrase in (
             "arm-node-01", "Neoverse-V2", "6.8.0-test", "9.9.9",
             "2 socket(s)", "2 NUMA node(s)",
+            "Uncore devices", "HISI04F1:00",
+            "Power meters", "PSU A",
+            "Temperature labels", "0:board",
+            "Busy source effective", "procstat",
         ):
             assert phrase in probe_text, phrase
         assert "memory_bandwidth" not in probe_text
@@ -405,6 +444,8 @@ def main() -> int:
             "9.9.9",
             "armstat --bundle evidence --with-cpu -f ndjson",
             "capture.ndjson",
+            "probe.json",
+            "version.txt",
             "id=\"summary\"",
             "id=\"cpu\"",
         ):
@@ -442,6 +483,302 @@ def main() -> int:
         ])
         assert result.returncode != 0
         assert "comparison reports" in result.stderr
+
+        # Bundle capture paths must stay inside the bundle and be regular
+        # JSON/NDJSON/CSV files.
+        outside = write_json(root / "outside.json", summary_samples(1))
+        escape_bundle = root / "escape-bundle"
+        escape_bundle.mkdir()
+        write_json(escape_bundle / "manifest.json", {
+            "manifest_schema_version": 1,
+            "capture": {"file": "../outside.json"},
+        })
+        escape_html = root / "escape.html"
+        result = run_report([
+            str(escape_bundle), "-o", str(escape_html),
+        ])
+        assert result.returncode != 0
+        assert "escapes the bundle" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not escape_html.exists()
+
+        dot_bundle = root / "dot-bundle"
+        dot_bundle.mkdir()
+        write_json(dot_bundle / "manifest.json", {
+            "manifest_schema_version": 1,
+            "capture": {"file": "."},
+        })
+        result = run_report([
+            str(dot_bundle), "-o", str(root / "dot.html"),
+        ])
+        assert result.returncode != 0
+        assert "not a regular file" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        absolute_bundle = root / "absolute-bundle"
+        absolute_bundle.mkdir()
+        write_json(absolute_bundle / "manifest.json", {
+            "manifest_schema_version": 1,
+            "capture": {"file": str(outside)},
+        })
+        result = run_report([
+            str(absolute_bundle), "-o", str(root / "absolute.html"),
+        ])
+        assert result.returncode != 0
+        assert "must be relative" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        link_bundle = root / "link-bundle"
+        link_bundle.mkdir()
+        os.symlink(outside, link_bundle / "capture-link.json")
+        write_json(link_bundle / "manifest.json", {
+            "manifest_schema_version": 1,
+            "capture": {"file": "capture-link.json"},
+        })
+        result = run_report([
+            str(link_bundle), "-o", str(root / "link.html"),
+        ])
+        assert result.returncode != 0
+        assert "escapes the bundle" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        # Corrupt or non-UTF-8 inputs fail concisely, without tracebacks.
+        bad_json = root / "bad.json"
+        bad_json.write_text('[{"summary": {"freq": 1', encoding="utf-8")
+        result = run_report([str(bad_json), "-o", str(root / "bad.html")])
+        assert result.returncode != 0
+        assert "Could not read" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        bad_utf = root / "bad-utf.json"
+        bad_utf.write_bytes(
+            b'[{"schema_version": 9, "interval": 1, "timestamp": 1, '
+            b'"summary": {"freq": 1}, "x": "\xff"}]'
+        )
+        result = run_report([str(bad_utf), "-o", str(root / "bad-utf.html")])
+        assert result.returncode != 0
+        assert "Could not read" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        bad_manifest_bundle = root / "bad-manifest-bundle"
+        bad_manifest_bundle.mkdir()
+        (bad_manifest_bundle / "manifest.json").write_bytes(b'{"x": "\xff"}')
+        (bad_manifest_bundle / "capture.json").write_text(
+            json.dumps(summary_samples(1)), encoding="utf-8"
+        )
+        result = run_report([
+            str(bad_manifest_bundle), "-o", str(root / "bad-manifest.html"),
+        ])
+        assert result.returncode != 0
+        assert "Traceback" not in result.stderr
+
+        bad_probe = root / "bad-probe.json"
+        bad_probe.write_bytes(b'{"x": "\xff"}')
+        result = run_report([
+            str(summary_path), "--probe-json", str(bad_probe),
+            "-o", str(root / "bad-probe.html"),
+        ])
+        assert result.returncode != 0
+        assert "Traceback" not in result.stderr
+
+        # Mixed per-sample scope is rejected instead of silently dropping a
+        # section.
+        mixed_summary = root / "mixed-summary.ndjson"
+        first_both = summary_samples(1)[0]
+        first_both["cpus"] = cpu_samples(1, 1)[0]["cpus"]
+        cpu_only = cpu_samples(1, 1)[0]
+        mixed_summary.write_text(
+            json.dumps(first_both) + "\n" + json.dumps(cpu_only) + "\n",
+            encoding="utf-8",
+        )
+        result = run_report([
+            str(mixed_summary), "-o", str(root / "mixed-summary.html"),
+        ])
+        assert result.returncode != 0
+        assert "does not contain a summary object" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert not (root / "mixed-summary.html").exists()
+
+        mixed_cpu = root / "mixed-cpu.ndjson"
+        mixed_cpu.write_text(
+            json.dumps(cpu_only) + "\n" + json.dumps(first_both) + "\n",
+            encoding="utf-8",
+        )
+        result = run_report([
+            str(mixed_cpu), "-o", str(root / "mixed-cpu.html"),
+        ])
+        assert result.returncode != 0
+        assert "Traceback" not in result.stderr
+
+        empty_cpus = root / "empty-cpus.ndjson"
+        empty_record = summary_samples(1)[0]
+        empty_record["interval"] = 2
+        empty_record["timestamp"] = BASE + 2
+        empty_record["timestamp_ns"] = (BASE + 2) * 1_000_000_000
+        empty_record["cpus"] = []
+        empty_cpus.write_text(
+            json.dumps(first_both) + "\n" + json.dumps(empty_record) + "\n",
+            encoding="utf-8",
+        )
+        result = run_report([
+            str(empty_cpus), "-o", str(root / "empty-cpus.html"),
+        ])
+        assert result.returncode != 0
+        assert "does not contain any CPU rows" in result.stderr
+        assert "Traceback" not in result.stderr
+
+        # Output may not overwrite any input or evidence source.
+        summary_before = summary_path.read_text(encoding="utf-8")
+        result = run_report([
+            str(summary_path), "-o", str(summary_path),
+        ])
+        assert result.returncode != 0
+        assert "Refusing to overwrite" in result.stderr
+        assert summary_path.read_text(encoding="utf-8") == summary_before
+
+        capture_before = (bundle / "capture.ndjson").read_text(encoding="utf-8")
+        result = run_report([
+            str(bundle), "-o", str(bundle / "capture.ndjson"),
+        ])
+        assert result.returncode != 0
+        assert "Refusing to overwrite" in result.stderr
+        assert (bundle / "capture.ndjson").read_text(
+            encoding="utf-8"
+        ) == capture_before
+
+        # CPU overview fields are selected from the CPUs actually requested.
+        partial_cpu = write_json(root / "partial-cpu.json", [{
+            "schema_version": 9,
+            "interval": 1,
+            "timestamp": BASE + 1,
+            "cpus": [
+                {"cpu": 0, "package": 0, "core": 0, "node": 0,
+                 "freq": 2000.0, "ipc": 1.0},
+                {"cpu": 1, "package": 0, "core": 1, "node": 0,
+                 "freq": None, "ipc": 2.0},
+            ],
+        }])
+        partial_html = root / "partial-cpu.html"
+        result = run_report([
+            str(partial_cpu), "-c", "1", "-o", str(partial_html),
+        ])
+        assert result.returncode == 0, result.stderr
+        partial_text = partial_html.read_text(encoding="utf-8")
+        assert "CPU 1" in partial_text
+        assert "IPC" in partial_text
+        assert "Freq, Busy%" in partial_text
+
+        sparse_freq = root / "sparse-freq.json"
+        sparse_cpus = []
+        for cpu in range(10):
+            row = {
+                "cpu": cpu,
+                "package": cpu // 2,
+                "core": cpu,
+                "node": cpu // 4,
+                "busy_percent": 10.0 + cpu,
+            }
+            if cpu < 2:
+                row["freq"] = 2000.0 + cpu
+            sparse_cpus.append(row)
+        write_json(sparse_freq, [{
+            "schema_version": 9,
+            "interval": 1,
+            "timestamp": BASE + 1,
+            "cpus": sparse_cpus,
+        }])
+        sparse_freq_html = root / "sparse-freq.html"
+        result = run_report([
+            str(sparse_freq), "-o", str(sparse_freq_html),
+        ])
+        assert result.returncode == 0, result.stderr
+        sparse_text = sparse_freq_html.read_text(encoding="utf-8")
+        assert "CPU chart skipped field(s) with no numeric data" in sparse_text
+        assert "Freq (MHz) avg</span>" not in sparse_text
+
+        # A section without default overview fields is skipped with a
+        # warning when another section is reportable.
+        sysstat_summary = write_json(root / "sysstat-summary.json", [{
+            "schema_version": 9,
+            "interval": 1,
+            "timestamp": BASE + 1,
+            "summary": {
+                "ctx_switches": 10,
+                "interrupts": 20,
+                "soft_interrupts": 30,
+            },
+        }])
+        sysstat_cpu = write_json(root / "sysstat-cpu.json", cpu_samples(1, 1))
+        combined_html = root / "sysstat-combined.html"
+        result = run_report([
+            str(sysstat_summary), str(sysstat_cpu),
+            "-o", str(combined_html),
+        ])
+        assert result.returncode == 0, result.stderr
+        combined_text = combined_html.read_text(encoding="utf-8")
+        assert "Summary section skipped" in combined_text
+        assert 'id="summary"' not in combined_text
+        assert 'id="cpu"' in combined_text
+
+        irq_cpu = write_json(root / "irq-cpu.json", [{
+            "schema_version": 9,
+            "interval": 1,
+            "timestamp": BASE + 1,
+            "cpus": [{
+                "cpu": 0, "package": 0, "core": 0, "node": 0, "irq": 5,
+            }],
+        }])
+        irq_combined_html = root / "irq-combined.html"
+        result = run_report([
+            str(summary_path), str(irq_cpu),
+            "-o", str(irq_combined_html),
+        ])
+        assert result.returncode == 0, result.stderr
+        irq_text = irq_combined_html.read_text(encoding="utf-8")
+        assert "CPU section skipped" in irq_text
+        assert 'id="summary"' in irq_text
+        assert 'id="cpu"' not in irq_text
+
+        result = run_report([
+            str(sysstat_summary), "-o", str(root / "sysstat-only.html"),
+        ])
+        assert result.returncode != 0
+        assert "default overview fields" in result.stderr
+        assert "--preset" not in result.stderr
+        assert "--y" not in result.stderr
+
+        # A probe schema other than 2 is rejected.
+        bad_version_probe = write_json(root / "bad-version-probe.json", {
+            "probe_schema_version": 1,
+        })
+        result = run_report([
+            str(summary_path), "--probe-json", str(bad_version_probe),
+            "-o", str(root / "bad-version.html"),
+        ])
+        assert result.returncode != 0
+        assert "unsupported probe_schema_version" in result.stderr
+
+        # Running against "." inside a bundle writes the report next to the
+        # bundle, not as "__report.html" inside it.
+        cwd_bundle = root / "cwd-bundle"
+        cwd_bundle.mkdir()
+        write_json(cwd_bundle / "manifest.json", {
+            "manifest_schema_version": 1,
+            "capture": {"file": "capture.json"},
+        })
+        write_json(cwd_bundle / "capture.json", summary_samples(1))
+        environment = os.environ.copy()
+        environment["MPLBACKEND"] = "Agg"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "."],
+            cwd=cwd_bundle,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        assert (root / "cwd-bundle__report.html").exists()
+        assert not (cwd_bundle / "__report.html").exists()
 
     print("plot report tests: PASS")
     return 0

@@ -83,9 +83,13 @@ static struct sysfs_counter_cache uncore_freq_cache[MAX_UNCORE_FREQS];
 static struct sysfs_counter_cache global_boost_cache = { .fd = -1 };
 static int uncore_freq_fd_count;
 static int uncore_freq_available[MAX_UNCORE_FREQS];
+static int uncore_freq_caches_ready;
 static int global_boost_read;
 static int global_boost_status;
 static unsigned long long global_boost_value;
+
+static void ensure_uncore_freq_caches_ready(void);
+static void reset_uncore_freq_caches(void);
 
 void cpufreq_begin_sample(void)
 {
@@ -242,14 +246,18 @@ static void lowercase_cstring(char *dst, size_t dst_size, const char *src)
 
 static int devfreq_name_looks_like_uncore(const char *name)
 {
-	static const char *const keywords[] = {
-		"uncore",
-		"interconnect",
-		"fabric",
-		"noc",
-		"cci",
-		"ccn",
-		"cmn",
+	static const struct {
+		const char *word;
+		int token_boundary;
+	} keywords[] = {
+		{ "uncore", 0 },
+		{ "interconnect", 0 },
+		{ "fabric", 0 },
+		{ "ccix", 0 },
+		{ "noc", 1 },
+		{ "cci", 1 },
+		{ "ccn", 1 },
+		{ "cmn", 1 },
 	};
 	char lower_name[CPUFREQ_NAME_LEN];
 
@@ -258,8 +266,21 @@ static int devfreq_name_looks_like_uncore(const char *name)
 
 	lowercase_cstring(lower_name, sizeof(lower_name), name);
 	for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
-		if (strstr(lower_name, keywords[i]))
-			return 1;
+		const char *word = keywords[i].word;
+		size_t word_len = strlen(word);
+		const char *match = lower_name;
+
+		while ((match = strstr(match, word)) != NULL) {
+			int before_ok = match == lower_name ||
+				!isalnum((unsigned char)match[-1]);
+			int after_ok = !match[word_len] ||
+				!isalpha((unsigned char)match[word_len]);
+
+			if (!keywords[i].token_boundary ||
+			    (before_ok && after_ok))
+				return 1;
+			match += word_len;
+		}
 	}
 
 	return 0;
@@ -301,7 +322,13 @@ static int compare_uncore_candidates(const void *left, const void *right)
 	return strcmp(a->name, b->name);
 }
 
-static void assign_uncore_slot(int slot, const char *device)
+static int compare_uncore_candidate_names(const void *left, const void *right)
+{
+	return strcmp((const char *)left, (const char *)right);
+}
+
+static void assign_uncore_slot_at(int slot, const char *device,
+				  const char *devfreq_root)
 {
 	if (slot < 0 || slot >= MAX_UNCORE_FREQS || !device || !*device)
 		return;
@@ -309,14 +336,15 @@ static void assign_uncore_slot(int slot, const char *device)
 	copy_cstring(uncore_freq_device[slot],
 		     sizeof(uncore_freq_device[slot]), device);
 	snprintf(uncore_freq_path[slot], sizeof(uncore_freq_path[slot]),
-		 "/sys/class/devfreq/%s/cur_freq", device);
+		 "%s/%s/cur_freq", devfreq_root, device);
 	uncore_freq_available[slot] = 1;
 }
 
-static int discover_uncore_freq_source(void)
+static int discover_uncore_freq_source_at(const char *devfreq_root)
 {
-	struct uncore_devfreq_candidate candidates[CPUFREQ_MAX_CANDIDATES];
+	struct uncore_devfreq_candidate *candidates = NULL;
 	int stored = 0;
+	int capacity = 0;
 	DIR *dir;
 	struct dirent *entry;
 	char path[CPUFREQ_SYSFS_PATH_LEN];
@@ -328,10 +356,9 @@ static int discover_uncore_freq_source(void)
 	memset(uncore_freq_path, 0, sizeof(uncore_freq_path));
 	memset(uncore_freq_device, 0, sizeof(uncore_freq_device));
 	memset(uncore_freq_available, 0, sizeof(uncore_freq_available));
-	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
-		sysfs_counter_init(&uncore_freq_cache[i]);
+	reset_uncore_freq_caches();
 
-	dir = opendir("/sys/class/devfreq");
+	dir = opendir(devfreq_root);
 	if (!dir)
 		return -1;
 
@@ -342,9 +369,8 @@ static int discover_uncore_freq_source(void)
 		if (entry->d_name[0] == '.')
 			continue;
 
-		snprintf(path, sizeof(path),
-			 "/sys/class/devfreq/%s/cur_freq",
-			 entry->d_name);
+		snprintf(path, sizeof(path), "%s/%s/cur_freq",
+			 devfreq_root, entry->d_name);
 		if (!sysfs_path_exists(path))
 			continue;
 
@@ -352,26 +378,33 @@ static int discover_uncore_freq_source(void)
 		if (!is_hisi && !devfreq_name_looks_like_uncore(entry->d_name))
 			continue;
 
-		if (stored < CPUFREQ_MAX_CANDIDATES) {
-			copy_cstring(candidates[stored].name,
-				     sizeof(candidates[stored].name),
-				     entry->d_name);
-			candidates[stored].hisi_uid = is_hisi ? hisi_uid : -1;
-			stored++;
+		if (stored == capacity) {
+			int new_capacity = capacity ? capacity * 2 : 16;
+			struct uncore_devfreq_candidate *resized = realloc(
+				candidates, (size_t)new_capacity *
+					    sizeof(*candidates));
+
+			if (!resized)
+				break;
+			candidates = resized;
+			capacity = new_capacity;
 		}
+		copy_cstring(candidates[stored].name,
+			     sizeof(candidates[stored].name),
+			     entry->d_name);
+		candidates[stored].hisi_uid = is_hisi ? hisi_uid : -1;
+		stored++;
 		uncore_freq_candidate_count++;
 	}
 
 	closedir(dir);
-	if (stored <= 0)
+	if (stored <= 0) {
+		free(candidates);
 		return -1;
+	}
 
 	qsort(candidates, (size_t)stored, sizeof(candidates[0]),
 	      compare_uncore_candidates);
-	for (int i = 0; i < stored; i++)
-		copy_cstring(uncore_freq_candidate_devices[i],
-			     sizeof(uncore_freq_candidate_devices[i]),
-			     candidates[i].name);
 
 	/* HISI04F1:<uid> devices own their UID slot first. */
 	for (int i = 0; i < stored; i++) {
@@ -379,7 +412,8 @@ static int discover_uncore_freq_source(void)
 
 		if (uid >= 0 && uid < MAX_UNCORE_FREQS &&
 		    !uncore_freq_available[uid])
-			assign_uncore_slot(uid, candidates[i].name);
+			assign_uncore_slot_at(uid, candidates[i].name,
+					      devfreq_root);
 	}
 
 	/* Legacy keyword matches fill remaining slots in sorted name order. */
@@ -396,14 +430,68 @@ static int discover_uncore_freq_source(void)
 			}
 		}
 		if (slot >= 0)
-			assign_uncore_slot(slot, candidates[i].name);
+			assign_uncore_slot_at(slot, candidates[i].name,
+					      devfreq_root);
 	}
+
+	/*
+	 * Probe candidates are capped at 16, but must include every device
+	 * exposed in a UID slot even when >16 legacy names sort ahead of it.
+	 */
+	int candidate_slots = 0;
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		const char *name;
+		int duplicate = 0;
+
+		if (!uncore_freq_available[uid])
+			continue;
+		name = uncore_freq_device[uid];
+		for (int i = 0; i < candidate_slots; i++) {
+			if (strcmp(uncore_freq_candidate_devices[i], name) == 0) {
+				duplicate = 1;
+				break;
+			}
+		}
+		if (duplicate || candidate_slots >= CPUFREQ_MAX_CANDIDATES)
+			continue;
+		copy_cstring(uncore_freq_candidate_devices[candidate_slots],
+			     sizeof(uncore_freq_candidate_devices[candidate_slots]),
+			     name);
+		candidate_slots++;
+	}
+	for (int i = 0; i < stored && candidate_slots < CPUFREQ_MAX_CANDIDATES;
+	     i++) {
+		int duplicate = 0;
+
+		for (int j = 0; j < candidate_slots; j++) {
+			if (strcmp(uncore_freq_candidate_devices[j],
+				   candidates[i].name) == 0) {
+				duplicate = 1;
+				break;
+			}
+		}
+		if (duplicate)
+			continue;
+		copy_cstring(uncore_freq_candidate_devices[candidate_slots],
+			     sizeof(uncore_freq_candidate_devices[candidate_slots]),
+			     candidates[i].name);
+		candidate_slots++;
+	}
+	qsort(uncore_freq_candidate_devices, (size_t)candidate_slots,
+	      sizeof(uncore_freq_candidate_devices[0]),
+	      compare_uncore_candidate_names);
 
 	for (int i = 0; i < MAX_UNCORE_FREQS; i++) {
 		if (uncore_freq_available[i])
 			found = 1;
 	}
+	free(candidates);
 	return found ? 0 : -1;
+}
+
+static int discover_uncore_freq_source(void)
+{
+	return discover_uncore_freq_source_at("/sys/class/devfreq");
 }
 
 int get_uncore_freq_candidate_count(void)
@@ -589,6 +677,28 @@ int read_cpu_boost(int tracked_idx, int *boost)
 	return -1;
 }
 
+/*
+ * The cache array is zero-initialized, so initialize fd fields to -1 before
+ * any failure-path close.  Re-discovery closes old descriptors first.
+ */
+static void ensure_uncore_freq_caches_ready(void)
+{
+	if (uncore_freq_caches_ready)
+		return;
+
+	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
+		sysfs_counter_init(&uncore_freq_cache[i]);
+	uncore_freq_caches_ready = 1;
+}
+
+static void reset_uncore_freq_caches(void)
+{
+	ensure_uncore_freq_caches_ready();
+	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
+		sysfs_counter_close(&uncore_freq_cache[i],
+				    &uncore_freq_fd_count);
+}
+
 int read_uncore_freq(int uid, unsigned long long *freq_hz)
 {
 	unsigned long long value = 0;
@@ -679,8 +789,7 @@ int init_cpufreq(void)
 	memset(uncore_freq_candidate_devices, 0,
 	       sizeof(uncore_freq_candidate_devices));
 	memset(uncore_freq_available, 0, sizeof(uncore_freq_available));
-	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
-		sysfs_counter_init(&uncore_freq_cache[i]);
+	ensure_uncore_freq_caches_ready();
 	sysfs_counter_init(&global_boost_cache);
 	uncore_freq_fd_count = 0;
 	cpufreq_begin_sample();
@@ -717,6 +826,7 @@ void close_cpufreq(void)
 	cur_freq_fd_open_count = 0;
 	cur_freq_fd_cap = 0;
 
+	ensure_uncore_freq_caches_ready();
 	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
 		sysfs_counter_close(&uncore_freq_cache[i], &uncore_freq_fd_count);
 	sysfs_counter_close(&global_boost_cache, NULL);

@@ -12,7 +12,7 @@
 #include "formatter.h"
 
 #define MACHINE_SCHEMA_VERSION 9
-#define MACHINE_FIELD_CAPACITY 64
+#define MACHINE_FIELD_CAPACITY MAX_FIELDS
 
 unsigned long long machine_record_timestamp_ns(
 	const struct interval_record *rec);

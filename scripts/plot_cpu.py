@@ -33,7 +33,6 @@ for _module_dir in reversed(_MODULE_DIRS):
 from armstat_loader import (  # noqa: E402
     CpuSeriesData,
     field_candidates,
-    keep_last_samples,
     load_cpu_series,
     resolve_common_field,
     resolve_field_name,
@@ -413,11 +412,13 @@ def build_cpu_groups(series: CpuSeriesData,
         raise SystemExit(f"Unsupported --group-by value '{group_by}'.")
 
     groups: Dict[object, List[int]] = {}
+    missing: List[int] = []
     for cpu_id in cpu_ids:
         group_values = tuple(
             get_cpu_group_value(series, cpu_id, field) for field in group_fields
         )
         if any(value is None for value in group_values):
+            missing.append(cpu_id)
             continue
         group_value: object = (
             group_values[0] if len(group_values) == 1 else group_values
@@ -433,6 +434,14 @@ def build_cpu_groups(series: CpuSeriesData,
             f"The export needs numeric topology field(s) {required}. "
             "Capture with 'armstat --with-cpu' or '-a' so CPU rows include "
             "topology."
+        )
+    if missing:
+        raise SystemExit(
+            f"Cannot apply --group-by {group_by}: topology field(s) "
+            f"{'/'.join(group_fields)} are missing for CPU(s) "
+            f"{format_bounded_list(missing)}. Capture with "
+            "'armstat --with-cpu' or '-a' so CPU rows include topology, "
+            "or pass explicit CPU IDs with -c/--cpu."
         )
 
     return groups, group_label
@@ -765,15 +774,22 @@ def list_cpus(series: CpuSeriesData) -> None:
     print("  " + ",".join(str(cpu) for cpu in series.cpu_ids))
 
 
-def build_cpu_overview(series: CpuSeriesData
+def build_cpu_overview(series: CpuSeriesData,
+                       cpu_ids: Optional[Sequence[int]] = None
                        ) -> Tuple[List[str], List[str]]:
-    """Return default CPU overview fields and labels of skipped fields."""
+    """Return default CPU overview fields and labels of skipped fields.
+
+    When *cpu_ids* is supplied, field availability is evaluated only for
+    those CPUs so a selection such as ``-c core`` or report ``-c`` does not
+    inherit overview fields that only other CPUs provide.
+    """
     available = set(field_candidates(series))
+    target_cpu_ids = list(series.cpu_ids if cpu_ids is None else cpu_ids)
     fields: List[str] = []
     skipped: List[str] = []
     for field, label in CPU_OVERVIEW_FIELDS:
         if field in available and entity_has_field_data(
-            series, series.cpu_ids, field
+            series, target_cpu_ids, field
         ):
             fields.append(field)
         else:
@@ -785,6 +801,29 @@ def build_cpu_overview(series: CpuSeriesData
             "or --list-fields."
         )
     return fields, skipped
+
+
+def choose_cpu_overview_primary(series: CpuSeriesData,
+                                cpu_ids: Sequence[int],
+                                fields: Sequence[str]) -> str:
+    """Choose the overview primary field with the widest CPU coverage."""
+    if not fields:
+        raise SystemExit("No CPU overview fields are available.")
+    target_ids = list(cpu_ids)
+    coverage = {
+        field: sum(
+            1 for cpu_id in target_ids
+            if entity_has_field_data(series, [cpu_id], field)
+        )
+        for field in fields
+    }
+    best = max(coverage.values())
+    if "busy_percent" in fields and coverage["busy_percent"] == best:
+        return "busy_percent"
+    for field in fields:
+        if coverage[field] == best:
+            return field
+    return fields[0]
 
 
 def format_group_name(group_label: str, group_value: object, *,
@@ -859,6 +898,7 @@ def plot_cpu_series(series: CpuSeriesData,
                 ),
                 color=color_map(index % 20),
                 linewidth=1.8,
+                linestyle=comparison_line_style(index // 20),
             )
         axis.set_ylabel(field_axis_label([field], raw_labels=raw_labels))
         panel_handles.append(handles)
@@ -978,6 +1018,7 @@ def plot_group_series(series: CpuSeriesData,
                 ),
                 color=color_map(index % 20),
                 linewidth=1.8,
+                linestyle=comparison_line_style(index // 20),
             )
         axis.set_ylabel(field_axis_label([field], raw_labels=raw_labels))
         panel_handles.append(handles)
@@ -1047,7 +1088,7 @@ Extensions (optional):
   --stats                  Print min/avg/max/p95 + peak and a top-N ranking.
   --raw-labels             Restore raw machine field IDs (advanced).
   --preset hotspot         CPU Busy%+Freq panels, top 8 by max (single input;
-                           --top/-c/--cpu override the default selection).
+                           --top/-c/--cpu/--group-by override the default selection).
   Multiple INPUTs          Compare captures: strict fields, default elapsed
                            alignment (--align wall for absolute time), one
                            --label per input, at most 4 inputs x 8 CPUs.
@@ -1214,13 +1255,11 @@ def _load_projection_options(args):
 
 def _load_series(args, input_paths, cpu_filter, fields):
     return [
-        keep_last_samples(
-            load_cpu_series(
-                path, args.sample_range, cpu_filter=cpu_filter, fields=fields,
-                start_time=args.start_time, end_time=args.end_time,
-                recover_tail=args.recover_tail,
-            ),
-            getattr(args, "last", None),
+        load_cpu_series(
+            path, args.sample_range, cpu_filter=cpu_filter, fields=fields,
+            start_time=args.start_time, end_time=args.end_time,
+            recover_tail=args.recover_tail,
+            last=getattr(args, "last", None),
         )
         for path in input_paths
     ]
@@ -1706,15 +1745,15 @@ def _run_single_mode(args, input_paths, labels, series):
     overview = not args.preset and not requested
 
     if overview:
-        fields, skipped = build_cpu_overview(series)
+        fields, skipped = build_cpu_overview(series, cpu_ids)
         if skipped:
             print(
                 "Warning: default CPU overview skipped unavailable fields: "
                 + ", ".join(skipped) + ".",
                 file=sys.stderr,
             )
-        primary_field = (
-            "busy_percent" if "busy_percent" in fields else fields[0]
+        primary_field = choose_cpu_overview_primary(
+            series, cpu_ids, fields
         )
         args.overview = True
         args.overview_primary = primary_field
@@ -1836,7 +1875,12 @@ def _run_single_mode(args, input_paths, labels, series):
             )
             default_title = f"CPU Overview{group_suffix}{note}"
 
-    if not overview and args.rank_by != "avg" and args.top is None:
+    if (
+        not overview
+        and args.preset != "hotspot"
+        and args.rank_by != "avg"
+        and args.top is None
+    ):
         raise SystemExit(
             "--rank-by is only meaningful together with --top."
         )
@@ -1896,7 +1940,12 @@ def main() -> int:
             str(cpu) for cpu in
             select_representative_cpu_ids(series, filter_keyword)
         )
-    if args.preset == "hotspot" and args.top is None:
+    if (
+        args.preset == "hotspot"
+        and args.top is None
+        and args.cpu_filter is None
+        and args.group_by is None
+    ):
         args.top = DEFAULT_CPU_PLOT_LIMIT
     validate_common_plot_options(args)
     if args.group_by is None and args.aggregate != "avg":

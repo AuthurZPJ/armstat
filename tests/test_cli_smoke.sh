@@ -153,7 +153,7 @@ for slot in range(16):
     assert field["scope"] == "summary"
     assert field["type"] == "number"
     assert field["unit"] == "degC"
-    assert field["label"] == f"temp{slot + 1}"
+    assert field["label"] == f"Temp{slot + 1}"
     assert field["json_key"] == f"temp{slot}"
     assert field["json_path"] == f"summary.temp{slot}"
     assert field["groups"] == ["temp"]
@@ -297,8 +297,8 @@ grep -F -- "Exact fields (* = default common; stable ID" "$tmp_dir/list.txt" >/d
 grep -F -- "summary_freq_mhz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "temp0" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "temp15" "$tmp_dir/list.txt" >/dev/null
-grep -F -- "text=temp1" "$tmp_dir/list.txt" >/dev/null
-grep -F -- "text=temp16" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=Temp1" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=Temp16" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups=temp" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "total_busy_percent" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "any_busy_min_percent" "$tmp_dir/list.txt" >/dev/null
@@ -372,7 +372,7 @@ assert any(line.startswith("    total_busy_percent ") for line in rows)
 assert any(line.startswith("    cpu_irq ") for line in rows)
 for slot in range(16):
     line, = [row for row in rows if row.startswith(f"  * temp{slot} ")]
-    assert f"text=temp{slot + 1}" in line, line
+    assert f"text=Temp{slot + 1}" in line, line
     assert f"json=temp{slot}" in line, line
     assert "groups=temp" in line, line
 ids = [row.split()[1] for row in rows]

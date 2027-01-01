@@ -31,7 +31,6 @@ for _module_dir in reversed(_MODULE_DIRS):
 from armstat_loader import (  # noqa: E402
     SeriesData,
     field_candidates,
-    keep_last_samples,
     load_summary_series,
     resolve_common_field,
     resolve_field_name,
@@ -82,8 +81,9 @@ PRESET_NAMES = (
 )
 PRESET_TEMP_FIELDS = TEMP_FIELDS
 SUMMARY_OVERVIEW_FIELDS = (
-    "freq", *UNCORE_FIELDS, *POWER_FIELDS, "temp", "ipc", "busy_percent",
+    "freq", *UNCORE_FIELDS, *POWER_FIELDS, *TEMP_FIELDS, "ipc", "busy_percent",
 )
+SUMMARY_LINE_WARNING_LIMIT = 24
 PRESET_FIELDS = {
     "freq": ["freq", *UNCORE_FIELDS],
     "power": list(POWER_FIELDS),
@@ -114,6 +114,20 @@ PRESET_CAPTURE_HINTS = {
         "-a/--all when those fields are not in the default view)."
     ),
 }
+
+# Summary panels can show up to 16 temperature slots. tab20's even entries
+# are the ten tab10 colors, so keep those first for up to ten series and
+# append the lighter tab20 variants for slots 11-20.
+SUMMARY_COLOR_ORDER = (
+    0, 2, 4, 6, 8, 10, 12, 14, 16, 18,
+    1, 3, 5, 7, 9, 11, 13, 15, 17, 19,
+)
+
+
+def summary_color_cycle(plt) -> List[object]:
+    """Return a dark-first tab20 palette (tab10 colors first)."""
+    color_map = plt.get_cmap("tab20")
+    return [color_map(index) for index in SUMMARY_COLOR_ORDER]
 
 
 def extract_series(rows: List[Dict[str, object]], field: str) -> List[float]:
@@ -322,6 +336,19 @@ def summary_panels_metric_label(panels: Sequence[Sequence[str]],
     return "__".join(safe_parts)
 
 
+def _warn_if_many_summary_lines(panels: Sequence[Sequence[str]],
+                                input_count: int) -> None:
+    lines = sum(len(panel) for panel in panels) * input_count
+    if lines <= SUMMARY_LINE_WARNING_LIMIT:
+        return
+    print(
+        f"Warning: this comparison can draw up to {lines} lines "
+        f"({input_count} input(s) × {sum(len(panel) for panel in panels)} "
+        "field(s)); narrow with --y/--y1..--y10 or split the comparison.",
+        file=sys.stderr,
+    )
+
+
 def summary_metric_label(left_fields: Sequence[str],
                          right_fields: Sequence[str],
                          preset: Optional[str] = None) -> str:
@@ -392,7 +419,7 @@ def plot_summary_panels(
     plt, mdates, fig, axes = new_panel_axes(
         series.x_label, len(fields_by_panel)
     )
-    color_map = plt.get_cmap("tab10")
+    color_cycle = summary_color_cycle(plt)
     panel_handles, panel_labels = [], []
     for axis, fields in zip(axes, fields_by_panel):
         handles, labels = [], []
@@ -403,7 +430,7 @@ def plot_summary_panels(
                 label=summary_series_display_label(
                     input_label, field, raw_labels=raw_labels
                 ),
-                color=color_map(index % color_map.N),
+                color=color_cycle[index % len(color_cycle)],
                 linewidth=2,
             )
         axis.set_ylabel(field_axis_label(fields, raw_labels=raw_labels))
@@ -460,7 +487,7 @@ def plot_summary_comparison_panels(
     plt, mdates, fig, axes = new_panel_axes(
         x_label, len(fields_by_panel)
     )
-    color_map = plt.get_cmap("tab10")
+    color_cycle = summary_color_cycle(plt)
     panel_handles, panel_labels = [], []
     for axis, fields in zip(axes, fields_by_panel):
         handles, legend_labels = [], []
@@ -476,7 +503,7 @@ def plot_summary_comparison_panels(
                     label=summary_series_display_label(
                         input_label, field, raw_labels=raw_labels
                     ),
-                    color=color_map(field_index % color_map.N),
+                    color=color_cycle[field_index % len(color_cycle)],
                     linewidth=2,
                     linestyle=comparison_line_style(input_index),
                 )
@@ -621,13 +648,11 @@ def _load_fields(args):
 
 def _load_series(args, input_paths, fields):
     return [
-        keep_last_samples(
-            load_summary_series(
-                path, args.sample_range, fields=fields,
-                start_time=args.start_time, end_time=args.end_time,
-                recover_tail=args.recover_tail,
-            ),
-            getattr(args, "last", None),
+        load_summary_series(
+            path, args.sample_range, fields=fields,
+            start_time=args.start_time, end_time=args.end_time,
+            recover_tail=args.recover_tail,
+            last=getattr(args, "last", None),
         )
         for path in input_paths
     ]
@@ -856,6 +881,8 @@ def main() -> int:
     output_path = _resolve_output_path(
         args, multiple_inputs, input_paths, labels, panels
     )
+    if multiple_inputs:
+        _warn_if_many_summary_lines(panels, len(series_list))
     _render_summary(
         args, multiple_inputs, series_list, labels, input_paths,
         panels, default_title, output_path,
