@@ -340,14 +340,38 @@ static void assign_uncore_slot_at(int slot, const char *device,
 	uncore_freq_available[slot] = 1;
 }
 
+static int uncore_devfreq_entry_matches(const char *devfreq_root,
+					const char *name, int *hisi_uid)
+{
+	char path[CPUFREQ_SYSFS_PATH_LEN];
+	int uid = -1;
+
+	if (!name || name[0] == '.')
+		return 0;
+	snprintf(path, sizeof(path), "%s/%s/cur_freq",
+		 devfreq_root, name);
+	if (!sysfs_path_exists(path))
+		return 0;
+	if (parse_hisi_uncore_uid(name, &uid)) {
+		if (hisi_uid)
+			*hisi_uid = uid;
+		return 1;
+	}
+	if (devfreq_name_looks_like_uncore(name)) {
+		if (hisi_uid)
+			*hisi_uid = -1;
+		return 1;
+	}
+	return 0;
+}
+
 static int discover_uncore_freq_source_at(const char *devfreq_root)
 {
 	struct uncore_devfreq_candidate *candidates = NULL;
-	int stored = 0;
-	int capacity = 0;
 	DIR *dir;
 	struct dirent *entry;
-	char path[CPUFREQ_SYSFS_PATH_LEN];
+	int stored = 0;
+	int total = 0;
 	int found = 0;
 
 	uncore_freq_candidate_count = 0;
@@ -363,41 +387,35 @@ static int discover_uncore_freq_source_at(const char *devfreq_root)
 		return -1;
 
 	while ((entry = readdir(dir)) != NULL) {
+		if (uncore_devfreq_entry_matches(devfreq_root,
+						 entry->d_name, NULL))
+			total++;
+	}
+	if (total <= 0) {
+		closedir(dir);
+		return -1;
+	}
+	candidates = calloc((size_t)total, sizeof(*candidates));
+	if (!candidates) {
+		closedir(dir);
+		return -1;
+	}
+	rewinddir(dir);
+	while ((entry = readdir(dir)) != NULL && stored < total) {
 		int hisi_uid = -1;
-		int is_hisi;
 
-		if (entry->d_name[0] == '.')
+		if (!uncore_devfreq_entry_matches(devfreq_root,
+						  entry->d_name, &hisi_uid))
 			continue;
-
-		snprintf(path, sizeof(path), "%s/%s/cur_freq",
-			 devfreq_root, entry->d_name);
-		if (!sysfs_path_exists(path))
-			continue;
-
-		is_hisi = parse_hisi_uncore_uid(entry->d_name, &hisi_uid);
-		if (!is_hisi && !devfreq_name_looks_like_uncore(entry->d_name))
-			continue;
-
-		if (stored == capacity) {
-			int new_capacity = capacity ? capacity * 2 : 16;
-			struct uncore_devfreq_candidate *resized = realloc(
-				candidates, (size_t)new_capacity *
-					    sizeof(*candidates));
-
-			if (!resized)
-				break;
-			candidates = resized;
-			capacity = new_capacity;
-		}
 		copy_cstring(candidates[stored].name,
 			     sizeof(candidates[stored].name),
 			     entry->d_name);
-		candidates[stored].hisi_uid = is_hisi ? hisi_uid : -1;
+		candidates[stored].hisi_uid = hisi_uid;
 		stored++;
-		uncore_freq_candidate_count++;
 	}
-
 	closedir(dir);
+	uncore_freq_candidate_count = total;
+
 	if (stored > 0) {
 		qsort(candidates, (size_t)stored, sizeof(candidates[0]),
 		      compare_uncore_candidates);
