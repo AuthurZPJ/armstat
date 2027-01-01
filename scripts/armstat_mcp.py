@@ -851,7 +851,8 @@ _SHOW_SCHEMA = {
     "minItems": 1,
     "description": (
         "Show only these column groups or stable field IDs, for example "
-        "\"cpu,freq\" or [\"cpu\", \"freq\"] (CLI --show)."
+        "\"cpu,freq\" or [\"cpu\", \"freq\"] (CLI --show; repeated/tokens form "
+        "one union, and -H/--hide always subtracts last)."
     ),
 }
 _HIDE_SCHEMA = {
@@ -860,7 +861,8 @@ _HIDE_SCHEMA = {
     "minItems": 1,
     "description": (
         "Hide these column groups or stable field IDs, for example "
-        "\"idle\" or [\"idle\", \"pmu\"] (CLI --hide)."
+        "\"idle\" or [\"idle\", \"pmu\"] (CLI --hide; always wins regardless "
+        "of option order, and hiding all fields leaves no output)."
     ),
 }
 _CPU_SCHEMA = {
@@ -868,8 +870,10 @@ _CPU_SCHEMA = {
     "items": {"type": ["integer", "string"]},
     "minItems": 1,
     "description": (
-        "Restrict to real CPU IDs, for example \"0,1,4-7\" or [0, 1, 4] "
-        "(CLI --cpu)."
+        "Restrict to real CPU IDs/ranges (for example \"0,1,4-7\" or "
+        "\"0..3\"), or use \"core\"/\"package\" for one representative CPU "
+        "per core/package; arrays such as [0, 1, 4] also work. This filters "
+        "sampling and CPU-derived SUM (CLI --cpu)."
     ),
 }
 _PMU_EVENTS_SCHEMA = {

@@ -18,7 +18,7 @@ int section_emit_package(void);
 
 /*
  * Whether the CPU identity column should be present so per-CPU rows stay
- * self-describing even when the cpu group is hidden.
+ * self-describing whenever CPU rows are emitted.
  */
 int section_emit_cpu_identity(void);
 
@@ -31,7 +31,7 @@ int section_emit_mixed_csv(void);
 /* Summary-mode state (set by -S). */
 int section_is_summary_mode(void);
 
-/* Default-summary-output state (enabled by default; also retained by -a/-s). */
+/* Default-summary-output state (enabled by default for any selected SUM fields). */
 int section_default_summary_output(void);
 
 /* Whether the configured mode can emit at least one meaningful data row. */

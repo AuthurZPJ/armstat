@@ -148,10 +148,12 @@ class InventoryTests(unittest.TestCase):
             proc.mkdir()
             (proc / "stat").touch()
             (proc / "schedstat").touch()
+            (proc / "interrupts").touch()
             result = resources.discover_inventory(base / "sys", proc)
             self.assertEqual(result["cpu_ids"], [0, 128, 1023])
             self.assertEqual(result["counts"]["frequency"], 3)
             self.assertEqual(result["counts"]["idle_time"], 5)
+            self.assertEqual(result["counts"]["proc"], 3)
             self.assertEqual(result["targets"][str((policy / "cpuinfo_cur_freq").resolve())], 3)
             self.assertFalse(any("usage" in target for target in result["targets"]))
             self.assertFalse(any("state8" in target or "state15" in target

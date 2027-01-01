@@ -94,6 +94,11 @@ static void test_cpu_or_pmu_rows_do_not_enable_package_output(void)
 	enable_cpu(0);
 	enable_pmu(1);
 	CHECK(show_package == 1);
+	/* Raw PMU no longer implies CPU rows; only an explicit CPU row switch does. */
+	CHECK(section_emit_cpu() == 0);
+	CHECK(section_emit_package() == 0);
+
+	enable_cpu(1);
 	CHECK(section_emit_cpu() == 1);
 	CHECK(section_emit_package() == 0);
 }

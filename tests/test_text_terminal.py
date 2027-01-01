@@ -266,7 +266,7 @@ class TextTerminalTests(unittest.TestCase):
     def test_cpu_filter_uses_only_tracked_fixture_rows(self):
         for selected in [0, 1]:
             for size in [None, (24, 120)]:
-                args = ["-P", "-a", "-c", str(selected)]
+                args = ["-P", "--with-cpu", "-c", str(selected)]
                 with self.subTest(cpu=selected, size=size), Fixture(2, args, size) as fixture:
                     for _ in range(2):
                         output = fixture.emit()

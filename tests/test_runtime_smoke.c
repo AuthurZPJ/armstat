@@ -432,6 +432,8 @@ static void test_invalid_interval_args_fail(void)
 	assert(parse_test_args_result(3, sub_microsecond_argv, &opts) < 0);
 }
 
+static struct armstat_options assert_cli_error(char **argv, const char *message);
+
 static void test_cpu_filter_parse_validation(void)
 {
 	struct armstat_options opts;
@@ -439,11 +441,41 @@ static void test_cpu_filter_parse_validation(void)
 	char *reverse_argv[] = {"armstat", "-c", "3-1", NULL};
 	char *empty_argv[] = {"armstat", "-c", "0,,2", NULL};
 	char *valid_argv[] = {"armstat", "-c", "0,2-3", NULL};
+	char *dots_argv[] = {"armstat", "-c", "0..3", NULL};
+	char *core_argv[] = {"armstat", "-c", "core", "--list", NULL};
+	char *package_argv[] = {"armstat", "-c", " package ", "--list", NULL};
+	char *case_keyword_argv[] = {"armstat", "-c", "CoRe", "--list", NULL};
+	char *mixed_argv[] = {"armstat", "-c", "core,package", NULL};
+	char *mixed_id_argv[] = {"armstat", "-c", "0,core", NULL};
+	char *triple_dot_argv[] = {"armstat", "-c", "0...3", NULL};
+	char *double_dash_argv[] = {"armstat", "-c", "0-1-3", NULL};
+	char *double_dots_argv[] = {"armstat", "-c", "0..3..5", NULL};
+	char *mixed_sep_argv[] = {"armstat", "-c", "0..3-5", NULL};
+	char *trailing_dots_argv[] = {"armstat", "-c", "0..", NULL};
 
-	assert(parse_test_args_result(3, bad_argv, &opts) < 0);
-	assert(parse_test_args_result(3, reverse_argv, &opts) < 0);
-	assert(parse_test_args_result(3, empty_argv, &opts) < 0);
+	assert_cli_error(bad_argv, "invalid --cpu id 'bad'");
+	assert_cli_error(bad_argv, "Next: use real CPU IDs or ranges");
+	assert_cli_error(reverse_argv, "invalid --cpu range '3-1'");
+	assert_cli_error(reverse_argv, "Next: use start <= end");
+	assert_cli_error(empty_argv, "--cpu requires a non-empty CPU list");
+	assert_cli_error(empty_argv, "Next: pass real CPU IDs or ranges");
+	assert_cli_error(mixed_argv, "--cpu keyword 'core' must be used alone");
+	assert_cli_error(mixed_argv, "Next: use core or package alone");
+	assert_cli_error(mixed_id_argv, "must be used alone");
+	assert_cli_error(triple_dot_argv, "invalid --cpu range '0...3'");
+	assert_cli_error(triple_dot_argv, "Next: use start <= end");
+	assert_cli_error(double_dash_argv, "invalid --cpu range '0-1-3'");
+	assert_cli_error(double_dash_argv, "Next: use a single start-end or start..end");
+	assert_cli_error(double_dots_argv, "invalid --cpu range '0..3..5'");
+	assert_cli_error(mixed_sep_argv, "invalid --cpu range '0..3-5'");
+	assert_cli_error(trailing_dots_argv, "invalid --cpu range '0..'");
+
 	assert(parse_test_args_result(3, valid_argv, &opts) == 0);
+	assert(parse_test_args_result(3, dots_argv, &opts) == 0);
+	assert(parse_test_args_result(4, core_argv, &opts) == 0);
+	assert(parse_test_args_result(4, package_argv, &opts) == 0);
+	assert(parse_test_args_result(4, case_keyword_argv, &opts) == 0);
+	set_cpu_inventory_filter(NULL);
 }
 
 static void test_column_list_parse_validation(void)
@@ -451,9 +483,15 @@ static void test_column_list_parse_validation(void)
 	struct armstat_options opts;
 	char *empty_middle[] = {"armstat", "-s", "freq,,idle", NULL};
 	char *empty_trailing[] = {"armstat", "-H", "power,", NULL};
+	char *unknown_show[] = {"armstat", "-s", "not-a-field", NULL};
+	char *unknown_hide[] = {"armstat", "-H", "not-a-group", NULL};
 
 	assert(parse_test_args_result(3, empty_middle, &opts) < 0);
 	assert(parse_test_args_result(3, empty_trailing, &opts) < 0);
+	assert_cli_error(unknown_show, "unknown column group/field 'not-a-field'");
+	assert_cli_error(unknown_show, "Next: run 'armstat --list'");
+	assert_cli_error(unknown_hide, "unknown column group/field 'not-a-group'");
+	assert_cli_error(unknown_hide, "Next: run 'armstat --list'");
 }
 
 static void test_pmu_event_parse_validation(void)
@@ -559,28 +597,34 @@ static struct armstat_options assert_cli_error(char **argv, const char *message)
 	return args.opts;
 }
 
-static void test_canonical_long_options_replace_old_spellings(void)
+static void test_long_option_aliases_and_error_messages(void)
 {
 	char *canonical[] = {
 		"armstat", "--num_iterations", "9", "--header_iterations", "2",
 		"--Summary", "--Joules", "--out", "selected-output", "--no-perf", NULL,
 	};
 	char *old[][4] = {
-		{"armstat", "--num-iterations", "1", NULL},
-		{"armstat", "--header-iterations", "1", NULL},
-		{"armstat", "--summary", NULL},
-		{"armstat", "--joules", NULL},
-		{"armstat", "--output", "output", NULL},
 		{"armstat", "--export", "output", NULL},
-		{"armstat", "--dump", NULL},
 		{"armstat", "-O", "output", NULL},
-		{"armstat", "--all", NULL},
 	};
 	char *dump[] = {"armstat", "--Dump", NULL};
+	char *dump_short[] = {"armstat", "--dump", NULL};
 	char *probe_before[] = {"armstat", "--probe", "-P", NULL};
 	char *probe_after[] = {"armstat", "-P", "--probe", NULL};
 	char *source[] = {"armstat", "-P", "--busy-source", "task-clock", NULL};
+	char *source_alias[] = {"armstat", "-P", "--busy_source", "task-clock", NULL};
 	char *with_cpu[] = {"armstat", "--with-cpu", NULL};
+	char *with_cpu_alias[] = {"armstat", "--with_cpu", NULL};
+	char *all_alias[] = {"armstat", "--all", NULL};
+	char *no_headers[] = {"armstat", "--no-headers", "--list", NULL};
+	char *no_headers_alias[] = {"armstat", "--no_headers", "--list", NULL};
+	char *pmu_events_alias[] = {"armstat", "--pmu_events", "cycles", NULL};
+	char *help_after_all[] = {"armstat", "--all", "--help", NULL};
+	char *hyphen_aliases[] = {
+		"armstat", "--num-iterations", "7", "--header-iterations", "3",
+		"--summary", "--joules", "--output", "hyphen-output",
+		"--no_perf", "--busy_source", "procstat", NULL,
+	};
 	struct armstat_options opts = parse_test_args(test_argc(canonical), canonical);
 
 	assert(opts.iterations == 9 && opts.header_interval == 2);
@@ -590,17 +634,22 @@ static void test_canonical_long_options_replace_old_spellings(void)
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "energy_joules"));
 	assert(opts.command_argv == NULL);
 	for (int i = 0; i < ARRAY_SIZE(old); i++)
-		assert_cli_error(old[i],
-				 i == ARRAY_SIZE(old) - 1 ? "unrecognized option" : NULL);
+		assert_cli_error(old[i], "unrecognized option");
+	assert_cli_error(old[0], "Next: run 'armstat --help' for all options.");
+	assert_cli_error(old[1], "did you mean '-o'?");
 
 	/* This verifies raw-mode selection only; raw serialization has its own tests. */
 	opts = parse_test_args(test_argc(dump), dump);
+	assert(opts.dump_raw == 1 && opts.pmu_events == NULL && !opts.pmu_auto);
+	opts = parse_test_args(test_argc(dump_short), dump_short);
 	assert(opts.dump_raw == 1 && opts.pmu_events == NULL && !opts.pmu_auto);
 	opts = parse_test_args(test_argc(probe_before), probe_before);
 	assert(opts.probe_only == 1 && opts.no_perf == 1);
 	opts = parse_test_args(test_argc(probe_after), probe_after);
 	assert(opts.probe_only == 1 && opts.no_perf == 1);
 	opts = parse_test_args(test_argc(source), source);
+	assert(opts.no_perf == 1 && get_busy_source_mode() == BUSY_SOURCE_TASK_CLOCK);
+	opts = parse_test_args(test_argc(source_alias), source_alias);
 	assert(opts.no_perf == 1 && get_busy_source_mode() == BUSY_SOURCE_TASK_CLOCK);
 	opts = parse_test_args(test_argc(with_cpu), with_cpu);
 	assert(opts.summary_mode == 0 && opts.pmu_auto == 1);
@@ -609,6 +658,61 @@ static void test_canonical_long_options_replace_old_spellings(void)
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	opts = parse_test_args(test_argc(with_cpu_alias), with_cpu_alias);
+	assert(show_cpu == 1 && section_emit_package() == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
+
+	/* --all is now the full view (MemBW + package + CPU rows). */
+	opts = parse_test_args(test_argc(all_alias), all_alias);
+	assert(show_membw == 1 && show_package == 1 && show_cpu == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "idle_state_usage0"));
+	assert(section_emit_package() == 1);
+	/* Full view includes IPC; automatic IPC initializes without raw PMU columns. */
+	assert(show_pmu == 0);
+	assert(opts.pmu_auto == 1);
+	assert(strcmp(opts.pmu_events, "cycles,instructions") == 0);
+
+	opts = parse_test_args(test_argc(no_headers), no_headers);
+	assert(opts.quiet == 1 && opts.quiet_all == 1);
+	opts = parse_test_args(test_argc(no_headers_alias), no_headers_alias);
+	assert(opts.quiet == 1 && opts.quiet_all == 1);
+	opts = parse_test_args(test_argc(pmu_events_alias), pmu_events_alias);
+	assert(strcmp(opts.pmu_events, "cycles") == 0);
+	opts = parse_test_args(test_argc(hyphen_aliases), hyphen_aliases);
+	assert(opts.iterations == 7 && opts.header_interval == 3);
+	assert(opts.summary_mode == 1 && opts.no_perf == 1);
+	assert(strcmp(opts.output_file, "hyphen-output") == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "energy_joules"));
+	assert(get_busy_source_mode() == BUSY_SOURCE_PROCSTAT);
+
+	/* Rejected options stay short: no help dump on stdout. */
+	{
+		struct cli_error_args args = {
+			.argc = test_argc(old[0]),
+			.argv = old[0],
+		};
+		char *output = capture_stdout(emit_cli_parse, &args);
+
+		assert(args.result < 0);
+		assert(strstr(output, "Usage:") == NULL);
+		assert(strstr(output, "Common tasks:") == NULL);
+		free(output);
+	}
+
+	/* --help remains a successful early exit even after --all. */
+	{
+		struct cli_error_args args = {
+			.argc = test_argc(help_after_all),
+			.argv = help_after_all,
+		};
+		char *output = capture_stdout(emit_cli_parse, &args);
+
+		assert(args.result == 1);
+		assert(strstr(output, "Common tasks:") != NULL);
+		free(output);
+	}
 }
 
 static void test_no_perf_rejects_explicit_requests_in_both_orders(void)
@@ -624,6 +728,8 @@ static void test_no_perf_rejects_explicit_requests_in_both_orders(void)
 		{"-s", "ipc", "-a", NULL},
 		{"-I", "-H", "ipc,pmu", NULL},
 		{"-s", "ipc", "-H", "ipc", "-s", "freq", NULL},
+		{"-p", "cycles", "-H", "pmu", NULL},
+		{"-s", "pmu", "-H", "pmu", NULL},
 	};
 
 	for (int i = 0; i < ARRAY_SIZE(requests); i++) {
@@ -654,10 +760,16 @@ static void test_raw_dump_rejects_interval_and_perf_options(void)
 		{"-I", NULL},
 		{"-p", "cycles", NULL},
 		{"-s", "ipc", NULL},
+		{"-s", "pmu", NULL},
+		{"-s", "cpu_ipc", NULL},
 	};
 	char *valid[][6] = {
 		{"armstat", "-D", "-P", NULL},
 		{"armstat", "-D", "-s", "all", NULL},
+		{"armstat", "-D", "-a", NULL},
+		{"armstat", "-D", "--all", NULL},
+		{"armstat", "-D", "-H", "all", NULL},
+		{"armstat", "-D", "-S", "-s", "all", NULL},
 		{"armstat", "-D", "-N", "0", "-q", NULL},
 	};
 
@@ -875,6 +987,64 @@ static void test_list_counters_includes_full_pmu_catalog(void)
 	assert(strstr(output, "unit=MHz") != NULL);
 	assert(strstr(output, "unit=MiB/s") != NULL);
 	assert(strstr(output, "type=boolean") != NULL);
+	assert(strstr(output, "  * summary_freq_mhz") != NULL);
+	assert(strstr(output, "    pkg_id") != NULL);
+	assert(strstr(output, "* marks default/common fields") != NULL);
+	assert(strstr(output, "--cpu accepts real CPU IDs/ranges") != NULL);
+	assert(strstr(output,
+		      "-a/--all and -s all select all registered fields and package rows, including MemBW") != NULL);
+	free(output);
+}
+
+static void emit_list_json(void *arg)
+{
+	(void)arg;
+	list_counters_json_to(stdout);
+}
+
+static void test_list_json_metadata_counts(void)
+{
+	char *output;
+
+	reset_test_state();
+	output = capture_stdout(emit_list_json, NULL);
+	assert(strstr(output, "\"list_schema_version\": 2") != NULL);
+	assert(count_output_matches(output, "\"id\":") == 62);
+	assert(count_output_matches(output, "\"common\": true") == 35);
+	assert(count_output_matches(output, "\"common\": false") == 27);
+	assert(count_output_matches(output, "\"enables_cpu_rows\": true") == 10);
+	assert(count_output_matches(output, "\"enables_cpu_rows\": false") == 6);
+	assert(count_output_matches(output, "\"included_in_all\": true") == 14);
+	assert(count_output_matches(output, "\"included_in_all\": false") == 2);
+	assert(count_output_matches(output, "\"opt_in\": true") == 1);
+	assert(count_output_matches(output, "\"opt_in\": false") == 15);
+	assert(strstr(output, "Selections are declarative and order-independent") != NULL);
+	assert(strstr(output, "membw is included in all") != NULL);
+	assert(strstr(output, "--with-cpu adds common CPU fields") != NULL);
+	assert(strstr(output, "explicit -s pmu") != NULL);
+	free(output);
+}
+
+static void test_help_text_reflects_declarative_cli(void)
+{
+	char *help[] = {"armstat", "--help", NULL};
+	struct cli_error_args args = {
+		.argc = test_argc(help),
+		.argv = help,
+	};
+	char *output = capture_stdout(emit_cli_parse, &args);
+
+	assert(args.result == 1);
+	assert(strstr(output, "Common tasks:") != NULL);
+	assert(strstr(output, "Selection is declarative and order-independent:") != NULL);
+	assert(strstr(output, "-a, --all") != NULL);
+	assert(strstr(output, "--with-cpu") != NULL);
+	assert(strstr(output, "-H/--hide always subtracts") != NULL);
+	assert(strstr(output, "-c filters sampling resources and CPU-derived SUM") != NULL);
+	assert(strstr(output, "Short options are case-sensitive") != NULL);
+	assert(strstr(output, "Long options ignore case") != NULL);
+	assert(strstr(output, "Narrow terminal: -S -s freq") != NULL);
+	assert(strstr(output, "Migration: --all is now the full view") != NULL);
 	free(output);
 }
 
@@ -1007,7 +1177,7 @@ static char *capture_pmu_startup(const struct armstat_options *opts,
 static void test_automatic_ipc_success_preserves_selected_scopes(void)
 {
 	char *default_view[] = {"armstat", NULL};
-	char *live[] = {"armstat", "-a", NULL};
+	char *live[] = {"armstat", "--with-cpu", NULL};
 	char *full[] = {"armstat", "-s", "all", NULL};
 	char *cpu[] = {"armstat", "-s", "cpu", NULL};
 	char **views[] = {default_view, live, full, cpu};
@@ -1044,7 +1214,7 @@ static void test_automatic_ipc_success_preserves_selected_scopes(void)
 
 static void test_automatic_ipc_failure_hides_fields_and_clears_events(void)
 {
-	char *argv[] = {"armstat", "-a", NULL};
+	char *argv[] = {"armstat", "--with-cpu", NULL};
 	struct armstat_options opts = parse_test_args(2, argv);
 	int result;
 	char *diagnostics;
@@ -1090,9 +1260,12 @@ static void test_unselected_ipc_does_not_initialize_perf(void)
 	char *hidden[] = {"armstat", "-H", "ipc", NULL};
 	char *frequency[] = {"armstat", "-s", "freq", NULL};
 	char *hidden_cpu[] = {"armstat", "-s", "cpu", "-H", "ipc", NULL};
-	char *hidden_summary_cpu[] = {"armstat", "-S", "-s", "cpu", NULL};
-	char **views[] = {hidden, frequency, hidden_cpu, hidden_summary_cpu};
-	int counts[] = {3, 3, 5, 4};
+	char *hidden_summary[] = {"armstat", "-S", "-s", "power", NULL};
+	char *all_hidden_ipc[] = {"armstat", "-s", "all", "-H", "ipc", NULL};
+	char **views[] = {
+		hidden, frequency, hidden_cpu, hidden_summary, all_hidden_ipc,
+	};
+	int counts[] = {3, 3, 5, 4, 5};
 
 	for (int i = 0; i < ARRAY_SIZE(views); i++) {
 		struct armstat_options opts = parse_test_args(counts[i], views[i]);
@@ -1227,9 +1400,10 @@ static void test_explicit_ipc_event_merge_and_hide_order(void)
 	assert(strcmp(opts.pmu_events, "cycles, instructions , cache-misses ") == 0);
 	assert(show_pmu == 1 && opts.pmu_auto == 0);
 	opts = parse_test_args(4, restore);
-	assert(opts.ipc_requested == 1 && opts.pmu_auto == 0);
-	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
-	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
+	assert(opts.ipc_requested == 1 && opts.pmu_auto == 0 && show_pmu == 1);
+	/* -H ipc always wins: a later -I keeps raw PMU but does not restore IPC. */
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
 }
 
 static void test_custom_pmu_baseline_pair_enables_ipc(void)
@@ -1360,6 +1534,7 @@ static void test_cpu_scope_group_row_semantics(void)
 	char *freq[] = {"armstat", "-s", "freq", NULL};
 	char *idle[] = {"armstat", "-s", "idle", NULL};
 	char *ipc[] = {"armstat", "-s", "ipc", NULL};
+	char *pmu_group[] = {"armstat", "-s", "pmu", NULL};
 	char *all[] = {"armstat", "-s", "all", NULL};
 	char *freq_idle[] = {"armstat", "-s", "freq,idle", NULL};
 	char *cpu_freq[] = {"armstat", "-s", "cpu,freq", NULL};
@@ -1413,7 +1588,8 @@ static void test_cpu_scope_group_row_semantics(void)
 	output = capture_stdout(emit_json_record, &args);
 	assert(count_output_matches(output, "\"cpus\":") == 1);
 	assert(count_output_matches(output, "\"packages\":") == 1);
-	assert(count_output_matches(output, "\"mem_bw\":") == 0);
+	assert(count_output_matches(output, "\"mem_bw\":") == 1);
+	assert(strstr(output, "\"mem_bw\": 4096.00") != NULL);
 	assert(count_output_matches(output, "\"pmu\":") == 0);
 	assert(count_output_matches(output, "\"ctx_switches\":") == 1);
 	assert(count_output_matches(output, "\"interrupts\":") == 1);
@@ -1422,6 +1598,13 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
 	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
 	free(output);
+
+	/* -s pmu keeps raw PMU output and implies CPU rows. */
+	parse_test_args(3, pmu_group);
+	assert(show_pmu == 1 && show_cpu == 1 && section_emit_cpu() == 1);
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+	assert(section_has_output() == 1);
 
 	parse_test_args(3, freq_idle);
 	assert(show_cpu == 1 && show_freq == 1 && show_idle == 1);
@@ -1437,13 +1620,14 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"cpus\":") == 1);
 	free(output);
 
-	/* cpu,freq remains the union of the two groups' fields. */
+	/* cpu,freq is the union of freq fields and the CPU common shortcut. */
 	parse_test_args(3, cpu_freq);
 	assert(show_cpu == 1 && show_freq == 1);
 	reset_machine_state();
 	output = capture_stdout(emit_json_record, &args);
 	assert(count_output_matches(output, "\"freq\":") == 2);
-	assert(count_output_matches(output, "\"busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"busy_percent\":") == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(count_output_matches(output, "\"cpus\":") == 1);
 	assert(count_output_matches(output, "\"packages\":") == 0);
 	free(output);
@@ -1488,7 +1672,7 @@ static void test_cpu_scope_group_row_semantics(void)
 	free(output);
 }
 
-static void test_parse_summary_all_keeps_common_summary_only(void)
+static void test_parse_summary_all_selects_all_summary_fields(void)
 {
 	char *argv[] = {"armstat", "-S", "-a", NULL};
 	struct armstat_options opts = parse_test_args(3, argv);
@@ -1496,18 +1680,30 @@ static void test_parse_summary_all_keeps_common_summary_only(void)
 	assert(opts.summary_mode == 1);
 	assert(show_freq == 1);
 	assert(show_idle == 1);
+	assert(show_iowait == 1);
 	assert(show_power == 1);
 	assert(show_temp == 1);
-	assert(show_sysstat == 0);
-	assert(show_membw == 0);
-	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(show_sysstat == 1);
+	assert(show_membw == 1);
+	assert(show_energy == 1);
+	assert(show_idle_usage == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "energy_joules"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
+	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+	assert(!any_fields_enabled(FIELD_SCOPE_PACKAGE));
 	assert(show_pmu == 0);
 	assert(show_cpu == 0);
+	assert(show_package == 0);
 	assert(show_ipc == 1);
 	assert(opts.pmu_auto == 1);
+	assert(section_is_summary_mode() == 1);
+	assert(section_emit_cpu() == 0 && section_emit_package() == 0);
 }
 
 static void test_sysstat_group_rows_and_cpu_irq(void)
@@ -1630,7 +1826,7 @@ static void test_new_uncommon_fields_in_default_live_and_all_views(void)
 {
 	SINGLE_CPU_SERIALIZER_FIXTURE();
 	char *default_view[] = {"armstat", NULL};
-	char *live[] = {"armstat", "-a", NULL};
+	char *live[] = {"armstat", "--with-cpu", NULL};
 	char *idle[] = {"armstat", "-s", "idle", NULL};
 	char *all[] = {"armstat", "-s", "all", NULL};
 	char *hide_idle[] = {"armstat", "-s", "all", "-H", "idle", NULL};
@@ -1702,6 +1898,8 @@ static void test_new_uncommon_fields_in_default_live_and_all_views(void)
 	assert(count_output_matches(output, "\"interrupts\":") == 0);
 	assert(count_output_matches(output, "\"irq\":") == 0);
 	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	/* Hiding sysstat fields does not remove CPU rows. */
+	assert(count_output_matches(output, "\"cpus\":") == 1);
 	free(output);
 
 	parse_test_args(5, hide_cpu_irq);
@@ -1728,13 +1926,15 @@ static void test_parse_all_ipc_enables_default_pmu_pair(void)
 	assert(strcmp(opts.pmu_events, "cycles,instructions") == 0);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "min_freq_mhz"));
-	assert(section_emit_package() == 0);
+	assert(show_membw == 1);
+	assert(section_emit_package() == 1);
 	get_enabled_fields(FIELD_SCOPE_CPU, expected_cpu, &cpu_count);
 	get_enabled_fields(FIELD_SCOPE_SYSTEM, expected_sum, &sum_count);
 
@@ -1746,7 +1946,7 @@ static void test_parse_all_ipc_enables_default_pmu_pair(void)
 	get_enabled_fields(FIELD_SCOPE_SYSTEM, actual, &actual_count);
 	assert(actual_count == sum_count);
 	assert(memcmp(actual, expected_sum, sum_count * sizeof(*actual)) == 0);
-	assert(section_emit_package() == 0);
+	assert(section_emit_package() == 1);
 
 	parse_test_args(2, default_ipc);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "summary_freq_mhz"));
@@ -1832,7 +2032,7 @@ static void test_repeated_show_all_preserves_explicit_hides(void)
 	char *hide_power[] = {
 		"armstat", "-s", "all", "-H", "power", "-s", "all", NULL,
 	};
-	char *restore_power[] = {
+	char *reshow_power[] = {
 		"armstat", "-s", "all", "-H", "power", "-s", "all",
 		"-s", "power", NULL,
 	};
@@ -1848,14 +2048,14 @@ static void test_repeated_show_all_preserves_explicit_hides(void)
 	char *hide_cpu[] = {
 		"armstat", "-s", "all", "-H", "cpu", "-s", "all", NULL,
 	};
-	char *restore_cpu[] = {
+	char *reshow_cpu[] = {
 		"armstat", "-s", "all", "-H", "cpu", "-s", "all",
 		"-s", "cpu", NULL,
 	};
 	char *hide_pkg[] = {
 		"armstat", "-s", "all", "-H", "pkg", "-s", "all", NULL,
 	};
-	char *restore_pkg[] = {
+	char *reshow_pkg[] = {
 		"armstat", "-s", "all", "-H", "pkg", "-s", "all",
 		"-s", "pkg", NULL,
 	};
@@ -1865,13 +2065,16 @@ static void test_repeated_show_all_preserves_explicit_hides(void)
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 
-	parse_test_args(9, restore_power);
-	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
+	/* Hide always wins: later -s tokens do not undo an earlier -H. */
+	parse_test_args(9, reshow_power);
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 
 	parse_test_args(7, hide_ipc);
 	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
 
 	parse_test_args(7, hide_field);
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
@@ -1889,30 +2092,34 @@ static void test_repeated_show_all_preserves_explicit_hides(void)
 	assert(show_cpu == 0 && section_emit_cpu() == 0);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 
-	parse_test_args(9, restore_cpu);
-	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	parse_test_args(9, reshow_cpu);
+	assert(show_cpu == 0 && section_emit_cpu() == 0);
+	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 
 	parse_test_args(7, hide_pkg);
 	assert(show_package == 0 && section_emit_package() == 0);
 	assert(!scope_has_enabled_field(FIELD_SCOPE_PACKAGE, "pkg_id"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 
-	parse_test_args(9, restore_pkg);
-	assert(show_package == 1 && section_emit_package() == 1);
-	assert(scope_has_enabled_field(FIELD_SCOPE_PACKAGE, "pkg_id"));
+	parse_test_args(9, reshow_pkg);
+	assert(show_package == 0 && section_emit_package() == 0);
+	assert(!any_fields_enabled(FIELD_SCOPE_PACKAGE));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 }
 
 static void test_full_and_live_views_survive_repeated_show_options(void)
 {
 	char *full[] = {"armstat", "-s", "all", "-s", "freq", NULL};
 	char *hide_config[] = {"armstat", "-s", "all", "-H", "freq-config", "-s", "idle", NULL};
-	char *restore_freq[] = {"armstat", "-s", "all", "-H", "freq", "-s", "freq", NULL};
-	char *live[] = {"armstat", "-s", "freq", "-a", "-s", "idle", NULL};
+	char *reshow_freq[] = {"armstat", "-s", "all", "-H", "freq", "-s", "freq", NULL};
+	char *live[] = {"armstat", "-s", "freq", "--with-cpu", "-s", "idle", NULL};
 
 	parse_test_args(5, full);
 	assert(section_emit_package() == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
@@ -1926,19 +2133,20 @@ static void test_full_and_live_views_survive_repeated_show_options(void)
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "min_freq_mhz"));
 
-	parse_test_args(7, restore_freq);
+	parse_test_args(7, reshow_freq);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
-	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "summary_freq_mhz"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
 
 	parse_test_args(6, live);
 	assert(section_emit_package() == 0);
-	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "numa_node"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 	assert(show_idle_usage == 0);
 }
 
@@ -1953,7 +2161,7 @@ static void test_parse_probe_and_busy_source(void)
 
 static void test_live_and_full_selection_have_distinct_data_surfaces(void)
 {
-	char *live[] = {"armstat", "-a", NULL};
+	char *live[] = {"armstat", "--with-cpu", NULL};
 	char *full[] = {"armstat", "-s", "ALL", NULL};
 	char *core[] = {"armstat", "-s", "core", NULL};
 	char *node[] = {"armstat", "-s", "numa", NULL};
@@ -1976,6 +2184,7 @@ static void test_live_and_full_selection_have_distinct_data_surfaces(void)
 	assert(section_emit_package() == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "min_freq_mhz"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(show_idle_usage == 1);
 	assert(show_pmu == 0 && show_ipc == 1);
 
@@ -2054,17 +2263,24 @@ static void test_cpu_shortcut_retains_hidden_fields_and_independent_requests(voi
 	parse_test_args(4, expand);
 	assert(section_emit_default_summary() == 1);
 	assert(show_sysstat == 1);
+	assert(show_membw == 1 && show_idle_usage == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
-	assert(section_emit_package() == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_idle_percent"));
+	assert(section_emit_package() == 1);
 
+	/* Declarative union: -a/--all wins regardless of -s cpu order. */
 	parse_test_args(4, narrow);
-	assert(section_emit_default_summary() == 0);
-	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
+	assert(section_emit_default_summary() == 1);
+	assert(section_emit_package() == 1);
+	assert(show_membw == 1 && show_sysstat == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
 }
 
 static void test_cpu_filter_preserves_selected_scopes_in_all_serializers(void)
 {
-	char *live[] = {"armstat", "-a", "-c", "0", "-P", NULL};
+	char *live[] = {"armstat", "--with-cpu", "-c", "0", "-P", NULL};
 	char *full[] = {"armstat", "-s", "all", "-c", "0", "-P", NULL};
 	char *cpu[] = {"armstat", "-s", "cpu", "-c", "0", "-P", NULL};
 	char *package[] = {"armstat", "-s", "pkg", "-c", "0", "-P", NULL};
@@ -2157,7 +2373,14 @@ static void test_summary_json_serializer_emits_schema_and_summary_only(void)
 	assert(strstr(output, "\"duration_us\": 1000000") != NULL);
 	assert(strstr(output, "\"timestamp_ns\": 1774665600123456789") != NULL);
 	assert(strstr(output, ".123456789+00:00") != NULL);
-	assert(strstr(output, "\"ctx_switches\"") == NULL);
+	/* -S -a keeps every summary field (MemBW/sysstat/idle bounds included). */
+	assert(strstr(output, "\"ctx_switches\"") != NULL);
+	assert(strstr(output, "\"mem_bw\": 4096.00") != NULL);
+	assert(strstr(output, "\"idle_percent\": 99.00") != NULL);
+	assert(strstr(output, "\"total_busy_percent\": 2.00") != NULL);
+	assert(strstr(output, "\"any_busy_min_percent\": 2.00") != NULL);
+	assert(strstr(output, "\"any_busy_max_percent\": 2.00") != NULL);
+	assert(strstr(output, "\"energy\": 120.50") != NULL);
 	assert(strstr(output, "\"power\": 120000.00") != NULL);
 	assert(strstr(output, "\"busy_percent\": 1.00") != NULL);
 	assert(strstr(output, "\"summary\": {") != NULL);
@@ -2335,22 +2558,18 @@ static void test_selected_json_package_has_unique_package_key(void)
 static void test_empty_json_selection_has_no_dangling_comma(void)
 {
 	SINGLE_CPU_SERIALIZER_FIXTURE();
-	char *argv[] = {"armstat", "-f", "json", "-H", "all", NULL};
-	char *live_argv[] = {"armstat", "-f", "json", "-a", "-H", "all", NULL};
-	char **views[] = {argv, live_argv};
-	int counts[] = {5, 6};
 
-	for (int i = 0; i < ARRAY_SIZE(views); i++) {
-		parse_test_args(counts[i], views[i]);
-		reset_machine_state();
-		make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	/* -H all is now rejected by parse_args; exercise the empty serializer state directly. */
+	reset_test_state();
+	clear_columns();
+	reset_machine_state();
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
 
-		output = capture_stdout(emit_json_record, &args);
-		assert(strstr(output, "\"cpus\": [") == NULL);
-		assert(strstr(output, "\"summary\": {") == NULL);
-		assert(strstr(output, ",\n  }") == NULL);
-		free(output);
-	}
+	output = capture_stdout(emit_json_record, &args);
+	assert(strstr(output, "\"cpus\": [") == NULL);
+	assert(strstr(output, "\"summary\": {") == NULL);
+	assert(strstr(output, ",\n  }") == NULL);
+	free(output);
 }
 
 static void test_empty_json_stream_closes_as_empty_array(void)
@@ -2402,13 +2621,15 @@ static void test_ndjson_matches_json_with_one_complete_object_per_line(void)
 	char *ndjson;
 	char *argv[] = {"armstat", "-f", "ndjson", "-s", "all", NULL};
 	char *summary_argv[] = {"armstat", "-S", "-f", "ndjson", NULL};
-	char *empty_argv[] = {"armstat", "-f", "ndjson", "-H", "all", NULL};
+	char *freq_argv[] = {
+		"armstat", "-f", "ndjson", "-S", "-s", "freq", NULL,
+	};
 	char *cpu_argv[] = {"armstat", "-f", "ndjson", "-s",
 			   "cpu_busy_percent", NULL};
 	char *pmu_argv[] = {"armstat", "-S", "-f", "ndjson", "-p",
 			   "cycles", NULL};
-	char **views[] = {argv, summary_argv, empty_argv, cpu_argv, pmu_argv};
-	int counts[] = {5, 4, 5, 5, 6};
+	char **views[] = {argv, summary_argv, freq_argv, cpu_argv, pmu_argv};
+	int counts[] = {5, 4, 6, 5, 6};
 
 	for (int view = 0; view < ARRAY_SIZE(views); view++) {
 		opts = parse_test_args(counts[view], views[view]);
@@ -2667,44 +2888,28 @@ static void assert_cpu_common_order(int expect_ipc)
 	}
 }
 
-static void assert_no_enabled_fields(void)
-{
-	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
-	assert(!any_fields_enabled(FIELD_SCOPE_PACKAGE));
-	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
-}
-
 static void test_common_default_view_matrix(void)
 {
 	char *default_view[] = {"armstat", NULL};
 	char *summary_view[] = {"armstat", "-S", NULL};
-	char *live[] = {"armstat", "-a", NULL};
+	char *live[] = {"armstat", "--with-cpu", NULL};
 	char *cpu[] = {"armstat", "-s", "cpu", NULL};
 	char *cpu_joules[] = {"armstat", "-s", "cpu", "-J", NULL};
-	char *live_joules[] = {"armstat", "-a", "-J", NULL};
-	char *joules_live[] = {"armstat", "-J", "-a", NULL};
+	char *live_joules[] = {"armstat", "--with-cpu", "-J", NULL};
+	char *joules_live[] = {"armstat", "-J", "--with-cpu", NULL};
 	char *joules[] = {"armstat", "-J", NULL};
 	char *pmu[] = {"armstat", "-p", "cycles", NULL};
 	char *ipc[] = {"armstat", "-I", NULL};
 	char *no_perf[] = {"armstat", "-P", NULL};
-	char *no_perf_live[] = {"armstat", "-a", "-P", NULL};
-	char *hide_all[] = {"armstat", "-H", "all", NULL};
-	char *live_hide_all[] = {"armstat", "-a", "-H", "all", NULL};
-	char *hide_all_live[] = {"armstat", "-H", "all", "-a", NULL};
-	char *live_hide_cpu[] = {"armstat", "-a", "-H", "cpu", NULL};
-	char *live_hide_freq[] = {"armstat", "-a", "-H", "freq", NULL};
-	char *live_hide_idle[] = {"armstat", "-a", "-H", "idle", NULL};
-	char *live_hide_ipc[] = {"armstat", "-a", "-H", "ipc", NULL};
+	char *no_perf_live[] = {"armstat", "--with-cpu", "-P", NULL};
+	char *live_hide_cpu[] = {"armstat", "--with-cpu", "-H", "cpu", NULL};
+	char *live_hide_freq[] = {"armstat", "--with-cpu", "-H", "freq", NULL};
+	char *live_hide_idle[] = {"armstat", "--with-cpu", "-H", "idle", NULL};
+	char *live_hide_ipc[] = {"armstat", "--with-cpu", "-H", "ipc", NULL};
 	char *explicit_live[] = {"armstat", "-s", "mem_bw", "-a", NULL};
 	char *live_explicit[] = {"armstat", "-a", "-s", "mem_bw", NULL};
 	char *cpu_ipc[] = {"armstat", "-s", "cpu", "-I", NULL};
 	char *cpu_hide_energy[] = {"armstat", "-s", "cpu", "-J", "-H", "energy", NULL};
-	char *hide_all_joules[] = {"armstat", "-H", "all", "-J", NULL};
-	char *joules_hide_all[] = {"armstat", "-J", "-H", "all", NULL};
-	char *live_hide_all_joules[] = {"armstat", "-a", "-H", "all", "-J", NULL};
-	char *hide_all_live_joules[] = {"armstat", "-H", "all", "-a", "-J", NULL};
-	char *hide_all_ipc[] = {"armstat", "-H", "all", "-I", NULL};
-	char *hide_all_pmu[] = {"armstat", "-H", "all", "-p", "cycles", NULL};
 
 	parse_test_args(1, default_view);
 	assert_summary_common_order(1, 0);
@@ -2765,18 +2970,6 @@ static void test_common_default_view_matrix(void)
 	assert_summary_common_order(0, 0);
 	assert_cpu_common_order(0);
 
-	parse_test_args(3, hide_all);
-	assert_no_enabled_fields();
-	assert(section_has_output() == 0);
-
-	parse_test_args(4, live_hide_all);
-	assert_no_enabled_fields();
-	assert(section_has_output() == 0);
-
-	parse_test_args(4, hide_all_live);
-	assert_summary_common_order(1, 0);
-	assert_cpu_common_order(1);
-
 	parse_test_args(4, live_hide_cpu);
 	assert_summary_common_order(1, 0);
 	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
@@ -2803,20 +2996,22 @@ static void test_common_default_view_matrix(void)
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 
+	/* -a/--all with an explicit -s token is still the full view, in any order. */
 	parse_test_args(4, explicit_live);
-	assert(show_membw == 1);
-	assert(show_sysstat == 1);
+	assert(show_membw == 1 && show_sysstat == 1 && show_idle_usage == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	assert(section_emit_package() == 1);
 
 	parse_test_args(4, live_explicit);
-	assert(show_membw == 1);
+	assert(show_membw == 1 && show_sysstat == 1 && show_idle_usage == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
-	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
+	assert(section_emit_package() == 1);
 
 	parse_test_args(4, cpu_ipc);
 	assert_summary_common_order(1, 0);
@@ -2826,45 +3021,139 @@ static void test_common_default_view_matrix(void)
 	parse_test_args(6, cpu_hide_energy);
 	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
 	assert_cpu_common_order(1);
+}
 
-	parse_test_args(4, hide_all_joules);
-	assert_summary_common_order(0, 1);
-	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+static void test_hide_all_and_empty_selections_fail_parse(void)
+{
+	char *hide_all[] = {"armstat", "-H", "all", NULL};
+	char *a_hide_all[] = {"armstat", "-a", "-H", "all", NULL};
+	char *hide_all_a[] = {"armstat", "-H", "all", "-a", NULL};
+	char *all_hide_all[] = {"armstat", "-s", "all", "-H", "all", NULL};
+	char *hide_all_joules[] = {"armstat", "-H", "all", "-J", NULL};
+	char *joules_hide_all[] = {"armstat", "-J", "-H", "all", NULL};
+	char *hide_all_ipc[] = {"armstat", "-H", "all", "-I", NULL};
+	char *ipc_hide_all[] = {"armstat", "-I", "-H", "all", NULL};
+	char *hide_all_pmu[] = {"armstat", "-H", "all", "-p", "cycles", NULL};
+	char *pmu_hide_all[] = {
+		"armstat", "-p", "cycles", "-H", "all", NULL,
+	};
+	char *summary_cpu[] = {"armstat", "-S", "-s", "cpu", NULL};
+	char *summary_cpu_irq[] = {"armstat", "-S", "-s", "cpu_irq", NULL};
+	char *summary_pkg[] = {"armstat", "-S", "-s", "pkg", NULL};
+	char *pmu_hide_pmu[] = {"armstat", "-s", "pmu", "-H", "pmu", NULL};
+	char *ipc_hide_ipc[] = {"armstat", "-s", "ipc", "-H", "ipc", NULL};
+	char **empty_views[] = {
+		hide_all, a_hide_all, hide_all_a, all_hide_all,
+		hide_all_joules, joules_hide_all, hide_all_ipc, ipc_hide_all,
+		hide_all_pmu, pmu_hide_all, summary_cpu, summary_cpu_irq,
+		summary_pkg, pmu_hide_pmu, ipc_hide_ipc,
+	};
+	char *temp[] = {"armstat", "-s", "temp", NULL};
+	char *summary_temp[] = {"armstat", "-S", "-s", "temp", NULL};
+	char *uncore[] = {"armstat", "-s", "uncore_freq", NULL};
+	char *pkg_field[] = {"armstat", "-s", "pkg_freq_mhz", NULL};
+	char *dump_hide_all[] = {"armstat", "-D", "-H", "all", NULL};
+	char *probe_hide_all[] = {"armstat", "--probe", "-H", "all", NULL};
+	char *list_hide_all[] = {"armstat", "-l", "-H", "all", NULL};
+	struct armstat_options opts;
 
-	parse_test_args(4, joules_hide_all);
-	assert_no_enabled_fields();
-	assert(section_has_output() == 0);
+	for (unsigned int i = 0; i < ARRAY_SIZE(empty_views); i++) {
+		assert_cli_error(empty_views[i],
+				 "selected columns cannot produce data");
+	}
+	assert_cli_error(hide_all,
+			 "Next: run 'armstat --list' for field scopes");
 
-	parse_test_args(5, live_hide_all_joules);
-	assert_summary_common_order(0, 1);
-	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
-	assert(section_emit_cpu() == 0);
-	assert(section_has_output() == 1);
+	/* Parse-time empty-selection errors must not truncate an existing -o file. */
+	{
+		char path[] = "/tmp/armstat-hide-all.XXXXXX";
+		char *with_out[6] = {"armstat", "-H", "all", "-o", path, NULL};
+		char buffer[16];
+		FILE *file;
+		int fd = mkstemp(path);
 
-	parse_test_args(5, hide_all_live_joules);
-	assert_summary_common_order(1, 1);
-	assert_cpu_common_order(1);
+		assert(fd >= 0);
+		file = fdopen(fd, "w");
+		assert(file != NULL);
+		fputs("keep", file);
+		assert(fclose(file) == 0);
+		assert(parse_test_args_result(test_argc(with_out), with_out,
+					      &opts) < 0);
+		file = fopen(path, "r");
+		assert(file != NULL);
+		assert(fgets(buffer, sizeof(buffer), file) != NULL);
+		assert(strcmp(buffer, "keep") == 0);
+		assert(fclose(file) == 0);
+		assert(unlink(path) == 0);
+	}
 
-	parse_test_args(4, hide_all_ipc);
-	assert(show_pmu == 1);
-	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "summary_freq_mhz"));
-	assert(!any_fields_enabled(FIELD_SCOPE_PACKAGE));
-	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
-	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "package"));
+	/* Runtime discovery/availability gates belong to startup, not parse_args. */
+	assert(parse_test_args_result(test_argc(temp), temp, &opts) == 0);
+	assert(parse_test_args_result(test_argc(summary_temp), summary_temp,
+				      &opts) == 0);
+	assert(parse_test_args_result(test_argc(uncore), uncore, &opts) == 0);
+	assert(parse_test_args_result(test_argc(pkg_field), pkg_field, &opts) == 0);
 
-	parse_test_args(5, hide_all_pmu);
-	assert(show_pmu == 1);
-	assert_no_enabled_fields();
-	assert(section_emit_cpu() == 1);
-	assert(section_has_output() == 1);
+	/* Dump, probe, and list modes ignore column selection for empty-output checks. */
+	assert(parse_test_args_result(test_argc(dump_hide_all), dump_hide_all,
+				      &opts) == 0);
+	assert(parse_test_args_result(test_argc(probe_hide_all), probe_hide_all,
+				      &opts) == 0);
+	assert(parse_test_args_result(test_argc(list_hide_all), list_hide_all,
+				      &opts) == 0);
+}
+
+static void test_no_perf_with_broad_views_and_dump_modes(void)
+{
+	char *all_short[] = {"armstat", "-a", "-P", NULL};
+	char *all_long[] = {"armstat", "-s", "all", "-P", NULL};
+	char *with_cpu[] = {"armstat", "--with-cpu", "-P", NULL};
+	char *dump_all[] = {"armstat", "-D", "-a", NULL};
+	char *dump_no_perf[] = {"armstat", "-D", "-P", NULL};
+	struct armstat_options opts;
+
+	/* -P does not conflict with broad views; it only makes IPC unavailable. */
+	char **broad[] = {all_short, all_long, with_cpu};
+	for (unsigned int i = 0; i < ARRAY_SIZE(broad); i++) {
+		opts = parse_test_args(test_argc(broad[i]), broad[i]);
+		assert(opts.no_perf == 1);
+		assert(opts.pmu_auto == 0 && opts.pmu_events == NULL);
+		assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
+		assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
+		assert(show_pmu == 0);
+		assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+		assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
+		if (i < 2) {
+			assert(show_membw == 1 && show_package == 1);
+			assert(show_sysstat == 1 && show_idle_usage == 1);
+			assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+			assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
+			assert(section_emit_package() == 1);
+		} else {
+			assert(show_membw == 0);
+			assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+			assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+			assert(section_emit_package() == 0);
+		}
+	}
+
+	/* Dump ignores column selection, including -a and -P. */
+	opts = parse_test_args(test_argc(dump_all), dump_all);
+	assert(opts.dump_raw == 1 && opts.no_perf == 0);
+	assert(opts.pmu_auto == 0 && opts.pmu_events == NULL);
+	assert(show_membw == 1 && show_package == 1);
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
+
+	opts = parse_test_args(test_argc(dump_no_perf), dump_no_perf);
+	assert(opts.dump_raw == 1 && opts.no_perf == 1);
+	assert(opts.pmu_auto == 0 && opts.pmu_events == NULL);
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
 }
 
 static void test_default_live_and_full_text_views(void)
 {
 	SINGLE_CPU_SERIALIZER_FIXTURE();
-	char *live_argv[] = {"armstat", "-a", NULL};
+	char *live_argv[] = {"armstat", "--with-cpu", NULL};
 	char *full_argv[] = {"armstat", "-s", "all", NULL};
 
 	reset_test_state();
@@ -2909,11 +3198,11 @@ static void test_default_live_and_full_text_views(void)
 	free(output);
 }
 
-static void test_membw_opt_in_survives_selection_order_and_serialization(void)
+static void test_membw_views_and_hide_order(void)
 {
 	char *default_view[] = {"armstat", NULL};
 	char *summary[] = {"armstat", "-S", NULL};
-	char *live[] = {"armstat", "-a", NULL};
+	char *live[] = {"armstat", "--with-cpu", NULL};
 	char *full[] = {"armstat", "-s", "all", NULL};
 	char *summary_full[] = {"armstat", "-S", "-s", "all", NULL};
 	char *group[] = {"armstat", "-s", "membw", NULL};
@@ -2926,8 +3215,10 @@ static void test_membw_opt_in_survives_selection_order_and_serialization(void)
 	char *hidden[] = {"armstat", "-s", "all,membw", "-H", "membw", NULL};
 	char *hidden_then_full[] = {"armstat", "-s", "membw", "-H", "membw", "-s", "all", NULL};
 	char *hidden_then_freq[] = {"armstat", "-s", "all,membw", "-H", "membw", "-s", "freq", NULL};
-	char *explicit_then_live[] = {"armstat", "-s", "mem_bw", "-a", NULL};
-	char *hidden_then_live[] = {"armstat", "-s", "membw", "-H", "membw", "-a", NULL};
+	char *explicit_then_all[] = {"armstat", "-s", "mem_bw", "-a", NULL};
+	char *hidden_then_all[] = {"armstat", "-s", "membw", "-H", "membw", "-a", NULL};
+	char *all_hide_membw[] = {"armstat", "-a", "-H", "membw", NULL};
+	char *hide_membw_all[] = {"armstat", "-H", "membw", "-a", NULL};
 	struct {
 		char **argv;
 		int argc;
@@ -2937,8 +3228,8 @@ static void test_membw_opt_in_survives_selection_order_and_serialization(void)
 		{default_view, 1, 0, 1},
 		{summary, 2, 0, 1},
 		{live, 2, 0, 1},
-		{full, 3, 0, 1},
-		{summary_full, 4, 0, 1},
+		{full, 3, 1, 1},
+		{summary_full, 4, 1, 1},
 		{group, 3, 1, 0},
 		{alias, 3, 1, 0},
 		{field, 3, 1, 0},
@@ -2949,8 +3240,10 @@ static void test_membw_opt_in_survives_selection_order_and_serialization(void)
 		{hidden, 5, 0, 1},
 		{hidden_then_full, 7, 0, 1},
 		{hidden_then_freq, 7, 0, 1},
-		{explicit_then_live, 4, 1, 1},
-		{hidden_then_live, 6, 0, 1},
+		{explicit_then_all, 4, 1, 1},
+		{hidden_then_all, 6, 0, 1},
+		{all_hide_membw, 4, 0, 1},
+		{hide_membw_all, 4, 0, 1},
 	};
 	SINGLE_CPU_SERIALIZER_FIXTURE();
 
@@ -3911,7 +4204,7 @@ int main(int argc, char **argv)
 	test_cpu_filter_parse_validation();
 	test_column_list_parse_validation();
 	test_pmu_event_parse_validation();
-	test_canonical_long_options_replace_old_spellings();
+	test_long_option_aliases_and_error_messages();
 	test_no_perf_rejects_explicit_requests_in_both_orders();
 	test_raw_dump_rejects_interval_and_perf_options();
 	test_probe_and_list_option_validation();
@@ -3919,6 +4212,8 @@ int main(int argc, char **argv)
 	test_quiet_and_quiet_all_have_distinct_text_output();
 	test_interval_header_preserves_subsecond_precision();
 	test_list_counters_includes_full_pmu_catalog();
+	test_list_json_metadata_counts();
+	test_help_text_reflects_declarative_cli();
 	test_schedstat_invalid_falls_back_to_procstat();
 	test_default_busy_source_uses_procstat();
 	test_automatic_ipc_success_preserves_selected_scopes();
@@ -3934,7 +4229,7 @@ int main(int argc, char **argv)
 	test_cpu_scope_group_row_semantics();
 	test_sysstat_group_rows_and_cpu_irq();
 	test_new_uncommon_fields_in_default_live_and_all_views();
-	test_parse_summary_all_keeps_common_summary_only();
+	test_parse_summary_all_selects_all_summary_fields();
 	test_parse_all_ipc_enables_default_pmu_pair();
 	test_independent_metric_options_are_order_independent();
 	test_repeated_show_options_form_a_union();
@@ -3962,7 +4257,9 @@ int main(int argc, char **argv)
 	test_compact_pmu_only_summary_headers_quiet_and_refresh();
 	test_default_live_and_full_text_views();
 	test_common_default_view_matrix();
-	test_membw_opt_in_survives_selection_order_and_serialization();
+	test_hide_all_and_empty_selections_fail_parse();
+	test_no_perf_with_broad_views_and_dump_modes();
+	test_membw_views_and_hide_order();
 	test_text_package_rows_align_large_sparse_ids();
 	test_changed_columns_reprint_text_and_reject_csv();
 	test_text_sample_blocks_have_visible_interval_boundaries();

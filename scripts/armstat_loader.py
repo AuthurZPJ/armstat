@@ -1371,7 +1371,7 @@ def load_json_cpu_series(path: Path, sample_range: Optional[str] = None,
             )
         raise SystemExit(
             f"{path} does not contain per-CPU JSON records. "
-            "Use CPU JSON export, for example: armstat -a -f json -o cpus.json"
+            "Use CPU JSON export, for example: armstat --with-cpu -f json -o cpus.json"
         )
 
     return _finish_cpu_series(samples, x_values, sample_values, cpu_ids)
@@ -1393,7 +1393,7 @@ def load_csv_cpu_series(path: Path, sample_range: Optional[str] = None,
 
     with _open_csv_export(
         path, "per-CPU", {"schema_version", "interval", "CPU"},
-        "armstat -a -f csv -o cpus.csv",
+        "armstat --with-cpu -f csv -o cpus.csv",
     ) as (reader, fieldnames):
         is_mixed_scope = "Scope" in fieldnames
         metric_columns = csv_metric_columns(

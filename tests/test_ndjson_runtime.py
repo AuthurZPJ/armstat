@@ -33,7 +33,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="armstat-ndjson-") as temporary:
         root = Path(temporary)
-        for index, view in enumerate(([], ["-a"], ["-s", "all"], ["-s", "ctx_switches"])):
+        full_views = []
+        for index, view in enumerate((
+            [], ["--with-cpu"], ["-a"], ["-s", "all"], ["-s", "ctx_switches"]
+        )):
             path = root / f"view-{index}.ndjson"
             result = run([*view, "-f", "ndjson", "-o", str(path),
                           "-i", "0.01", "-n", "3"])
@@ -47,6 +50,35 @@ def main():
             assert len(load_summary_series(path).rows) == 3
             if view in (["-a"], ["-s", "all"]):
                 assert len(load_cpu_series(path).samples) == 3
+                assert all("packages" in item and "cpus" in item for item in records)
+                assert all({
+                    "mem_bw",
+                    "idle_percent",
+                    "iowait_percent",
+                    "total_busy_percent",
+                    "any_busy_min_percent",
+                    "any_busy_max_percent",
+                    "ctx_switches",
+                    "interrupts",
+                }.issubset(item["summary"]) for item in records)
+                assert any("irq" in cpu for item in records
+                           for cpu in item["cpus"])
+                full_views.append((
+                    set(records[0]["summary"]),
+                    set(records[0]["packages"][0]),
+                    set(records[0]["cpus"][0]),
+                ))
+            elif view == ["--with-cpu"]:
+                assert len(load_cpu_series(path).samples) == 3
+                assert all("cpus" in item and "packages" not in item
+                           for item in records)
+                assert all("mem_bw" not in item["summary"] and
+                           "total_busy_percent" not in item["summary"]
+                           for item in records)
+            else:
+                assert all("cpus" not in item and "packages" not in item
+                           for item in records)
+        assert len(full_views) == 2 and full_views[0] == full_views[1]
 
         command_path = root / "command.jsonl"
         result = run(["-s", "ctx_switches", "-f", "ndjson", "-o", str(command_path),

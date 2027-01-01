@@ -22,40 +22,52 @@ trap cleanup EXIT HUP INT TERM
 
 "$armstat_bin" --help >"$tmp_dir/help.txt"
 "$armstat_bin" -h >/dev/null
-grep -F -- "--num_iterations <count>" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--header_iterations <count>" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--Summary" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--Joules" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--out <file>" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "'-' writes stdout" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--Dump" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Common tasks:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Selection is declarative and order-independent:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Sampling:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Views:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Metrics:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Output:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Automation:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Discovery and help:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--num-iterations <count>" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--header-iterations <count>" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--busy-source <src>" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--pmu-events <evts>" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--no-perf" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "--quiet-all" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a, --all" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--out, --output <file>" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "'-' writes stdout" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--quiet-all, --no-headers" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--diagnostics <fmt>" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--require-complete" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--bundle <dir>" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "0 = unlimited" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "default: 0 = unlimited" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "text, json, ndjson, csv" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "With -f json/ndjson/csv, use -o FILE" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--probe cannot be combined" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--list is static metadata" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Default: SUM common columns only" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Common CPU: Pkg, Core, Node" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Uncommon fields require -s" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-p/-I append raw PMU" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Short options are case-sensitive" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "'-' and '_' are interchangeable" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects the CPU IRQ field alone." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "TotlBusy%/AnyBusyMin%/AnyBusyMax%" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "CPU Idle%/IOWait%/IRQ" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-s all selects all base fields and package rows, while" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "MemBW and raw PMU remain opt-in." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage," "$tmp_dir/help.txt" >/dev/null
+grep -F -- "pmu, sysstat, ipc) add CPU rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-S keeps summary-only fields and suppresses CPU/package rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-H/--hide always subtracts, regardless of order; -H all leaves no output and fails" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Select a single metric with -s (e.g. -S -s energy) instead of -H all tricks." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-c filters sampling resources and CPU-derived SUM, not just displayed rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "core/package" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "0..3" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a/--all includes MemBW and package rows; default, -S, and --with-cpu omit MemBW." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects CPU IRQ alone." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-p cycles,instructions enables IPC while the requested raw PMU columns stay shown;" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Migration: the former --all long option is now --with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Migration: --all is now the full view (-a) and --with-cpu is the common CPU view;" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Column groups (aliases):" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "sysstat, irq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "membw, mem" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "energy, joules" "$tmp_dir/help.txt" >/dev/null
 "$armstat_bin" -f json -l >"$tmp_dir/list.json" 2>"$tmp_dir/list-json.stderr"
 test ! -s "$tmp_dir/list-json.stderr"
 python3 - "$tmp_dir/list.json" <<'PY'
@@ -70,9 +82,12 @@ assert "cpu" in groups and "all" in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["package"]["row_group"] == "package"
 assert groups["package"]["included_in_all"] is True
+assert groups["membw"]["included_in_all"] is True
+assert groups["membw"]["opt_in"] is False
 assert groups["pmu"]["opt_in"] is True
 assert groups["pmu"]["included_in_all"] is False
 assert groups["all"]["included_in_all"] is False
+assert groups["all"]["enables_cpu_rows"] is False
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
              "idle-usage", "pmu", "ipc", "sysstat"):
     assert groups[name]["enables_cpu_rows"] is True, name
@@ -131,6 +146,9 @@ assert fields["cpu_irq"]["unit"] == "count/interval"
 assert fields["cpu_irq"]["groups"] == ["sysstat"]
 assert fields["cpu_irq"]["common"] is False
 assert "/proc/interrupts" in fields["cpu_irq"]["description"]
+assert fields["mem_bw"]["scope"] == "summary"
+assert fields["mem_bw"]["groups"] == ["membw"]
+assert fields["mem_bw"]["common"] is False
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids[:6] == [
     "pkg_id", "pkg_freq_mhz", "pkg_busy_percent", "pkg_idle_percent",
@@ -173,10 +191,14 @@ assert any("common" in note for note in data["notes"])
 assert "Groups that select CPU rows" in data["notes"][1]
 assert "-S suppresses CPU/package rows and keeps summary-only fields" in data["notes"][1]
 assert "pmu, sysstat, ipc" in data["notes"][1]
+notes_text = "\n".join(data["notes"])
+for keyword in ("declarative", "-H/--hide", "-H all", "MemBW", "--with-cpu", "common"):
+    assert keyword in notes_text, keyword
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
-grep -F -- "Exact fields (stable ID" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "Built-in column groups:" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "Exact fields (* = default common; stable ID" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "summary_freq_mhz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "temp_vdie0" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "total_busy_percent" "$tmp_dir/list.txt" >/dev/null
@@ -195,12 +217,16 @@ grep -F -- "unit=MHz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups):" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "* marks default/common fields (same as JSON \"common\": true)." "$tmp_dir/list.txt" >/dev/null
+grep -F -- "-a/--all and -s all select all registered fields and package rows, including MemBW; raw PMU stays explicit (-p/-I or -s pmu)." "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Use -f json for field descriptions" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "pmu, sysstat, ipc" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/list.txt" >/dev/null
-grep -F -- "-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in." "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone." "$tmp_dir/list.txt" >/dev/null
+grep -E '^  \* summary_freq_mhz ' "$tmp_dir/list.txt" >/dev/null
+grep -E '^    total_busy_percent ' "$tmp_dir/list.txt" >/dev/null
+grep -E '^    cpu_irq ' "$tmp_dir/list.txt" >/dev/null
 for group in package core numa freq idle power temp ipc membw sysstat energy; do
 	grep -F -- "groups=$group" "$tmp_dir/list.txt" >/dev/null
 done
@@ -215,6 +241,9 @@ rows = [
 assert len(rows) >= 62, len(rows)
 positions = {line.index(" groups=") for line in rows}
 assert len(positions) == 1, sorted(positions)
+assert sum(1 for line in rows if line.startswith("  * ")) == 35
+assert any(line.startswith("    total_busy_percent ") for line in rows)
+assert any(line.startswith("    cpu_irq ") for line in rows)
 PY
 mkdir "$tmp_dir/dash-cwd"
 (
@@ -222,7 +251,7 @@ mkdir "$tmp_dir/dash-cwd"
 	"$armstat_bin" -l -o - >"$tmp_dir/list-dash.txt" 2>"$tmp_dir/list-dash.stderr"
 )
 test ! -s "$tmp_dir/list-dash.stderr"
-grep -F -- "Exact fields (stable ID" "$tmp_dir/list-dash.txt" >/dev/null
+grep -F -- "Exact fields (* = default common; stable ID" "$tmp_dir/list-dash.txt" >/dev/null
 test ! -e "$tmp_dir/dash-cwd/-"
 "$armstat_bin" -f json -l -o - >"$tmp_dir/list-dash.json" \
 	2>"$tmp_dir/list-dash-json.stderr"
@@ -259,28 +288,134 @@ expect_cli_error()
 	test "$cli_ec" -eq 1
 }
 
-# Canonical long options parse before the platform-independent list exit.
-"$armstat_bin" --num_iterations 0 --header_iterations 0 --Summary --Joules \
+# Long options are case-insensitive and accept '-' or '_' spellings.
+"$armstat_bin" --num-iterations 0 --header-iterations 0 --summary --joules \
 	--out "$tmp_dir/list-option.out" --no-perf -l >"$tmp_dir/canonical.txt" \
 	2>"$tmp_dir/canonical.stderr"
 test ! -s "$tmp_dir/canonical.stderr"
 test ! -s "$tmp_dir/canonical.txt"
 test -s "$tmp_dir/list-option.out"
 grep -F -- "summary_freq_mhz" "$tmp_dir/list-option.out" >/dev/null
-for removed in --num-iterations --header-iterations --output --export -O; do
-	expect_cli_error "$removed" 1
+for alias in --Summary --summary --Joules --joules --all --with-cpu \
+	--with_cpu --quiet-all --quiet_all --no-headers; do
+	"$armstat_bin" "$alias" -l >"$tmp_dir/alias-list.txt" \
+		2>"$tmp_dir/alias-list.stderr"
+	test ! -s "$tmp_dir/alias-list.stderr"
+	grep -F -- "Built-in column groups:" "$tmp_dir/alias-list.txt" >/dev/null
 done
-for removed in --summary --joules --dump; do
-	expect_cli_error "$removed"
+"$armstat_bin" --num_iterations 1 --header_iterations 1 \
+	--busy_source auto --no_perf --no_headers --with_cpu --list -f json \
+	>"$tmp_dir/alias-underscore.json" 2>"$tmp_dir/alias-underscore.stderr"
+test ! -s "$tmp_dir/alias-underscore.stderr"
+python3 - "$tmp_dir/alias-underscore.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+"$armstat_bin" --num-iterations 1 --header-iterations 1 \
+	--busy-source auto --no-perf --out - --list -f json \
+	>"$tmp_dir/alias-canonical.json" 2>"$tmp_dir/alias-canonical.stderr"
+test ! -s "$tmp_dir/alias-canonical.stderr"
+python3 - "$tmp_dir/alias-canonical.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+"$armstat_bin" --pmu-events cycles --list -f json \
+	>"$tmp_dir/alias-pmu.json" 2>"$tmp_dir/alias-pmu.stderr"
+test ! -s "$tmp_dir/alias-pmu.stderr"
+"$armstat_bin" --pmu_events cycles --output - --list -f json \
+	>"$tmp_dir/alias-pmu-underscore.json" 2>"$tmp_dir/alias-pmu-underscore.stderr"
+test ! -s "$tmp_dir/alias-pmu-underscore.stderr"
+for alias in --Dump --dump --require-complete --require_complete; do
+	"$armstat_bin" "$alias" --help >"$tmp_dir/alias-help.txt" \
+		2>"$tmp_dir/alias-help.stderr"
+	test ! -s "$tmp_dir/alias-help.stderr"
+	grep -F -- "Usage: armstat [options]" "$tmp_dir/alias-help.txt" >/dev/null
 done
-expect_cli_error --all
-grep -F -- "unrecognized option" "$tmp_dir/cli.stderr" >/dev/null
-expect_cli_error --all --help
-grep -F -- "unrecognized option" "$tmp_dir/cli.stderr" >/dev/null
-"$armstat_bin" --with-cpu -l >"$tmp_dir/with-cpu-list.txt" \
-	2>"$tmp_dir/with-cpu-list.stderr"
-test ! -s "$tmp_dir/with-cpu-list.stderr"
-grep -F -- "Built-in column groups:" "$tmp_dir/with-cpu-list.txt" >/dev/null
+"$armstat_bin" --all --help >"$tmp_dir/all-help.txt" \
+	2>"$tmp_dir/all-help.stderr"
+test ! -s "$tmp_dir/all-help.stderr"
+grep -F -- "Usage: armstat [options]" "$tmp_dir/all-help.txt" >/dev/null
+"$armstat_bin" --help --summry >"$tmp_dir/help-then-unknown.txt" \
+	2>"$tmp_dir/help-then-unknown.stderr"
+test ! -s "$tmp_dir/help-then-unknown.stderr"
+grep -F -- "Usage: armstat [options]" "$tmp_dir/help-then-unknown.txt" >/dev/null
+
+for removed in --export -O; do
+	if "$armstat_bin" "$removed" >"$tmp_dir/removed.stdout" \
+		2>"$tmp_dir/removed.stderr"; then
+		echo "removed option unexpectedly succeeded: $removed" >&2
+		exit 1
+	fi
+	test ! -s "$tmp_dir/removed.stdout"
+	test "$(wc -l <"$tmp_dir/removed.stderr")" -eq 2
+	grep -F -- "Error: unrecognized option '$removed'" "$tmp_dir/removed.stderr" >/dev/null
+	if grep -F -- "Usage: armstat" "$tmp_dir/removed.stderr" >/dev/null; then
+		echo "removed option printed full help instead of a short error" >&2
+		exit 1
+	fi
+done
+if "$armstat_bin" --summry >"$tmp_dir/misspelled.stdout" \
+	2>"$tmp_dir/misspelled.stderr"; then
+	echo "misspelled option unexpectedly succeeded" >&2
+	exit 1
+fi
+test ! -s "$tmp_dir/misspelled.stdout"
+test "$(wc -l <"$tmp_dir/misspelled.stderr")" -eq 2
+grep -F -- "Error: unrecognized option '--summry'" "$tmp_dir/misspelled.stderr" >/dev/null
+grep -F -- "Next: did you mean '--summary'? Run 'armstat --help' for all options." \
+	"$tmp_dir/misspelled.stderr" >/dev/null
+if grep -F -- "Usage: armstat" "$tmp_dir/misspelled.stderr" >/dev/null; then
+	echo "misspelled option printed full help instead of a short error" >&2
+	exit 1
+fi
+if "$armstat_bin" --summry --help >"$tmp_dir/unknown-first.stdout" \
+	2>"$tmp_dir/unknown-first.stderr"; then
+	echo "--summry --help unexpectedly succeeded" >&2
+	exit 1
+fi
+grep -F -- "Error: unrecognized option '--summry'" \
+	"$tmp_dir/unknown-first.stderr" >/dev/null
+grep -F -- "did you mean '--summary'" "$tmp_dir/unknown-first.stderr" >/dev/null
+
+for cpu_list in 0..3 0-3 core CORE package " package "; do
+	"$armstat_bin" -c "$cpu_list" --list -f json \
+		>"$tmp_dir/cpu-filter-ok.json" 2>"$tmp_dir/cpu-filter-ok.stderr"
+	test ! -s "$tmp_dir/cpu-filter-ok.stderr"
+	python3 - "$tmp_dir/cpu-filter-ok.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+done
+for bad_cpu in core,package core,1 package,0; do
+	if "$armstat_bin" -c "$bad_cpu" --list >"$tmp_dir/bad-cpu.stdout" \
+		2>"$tmp_dir/bad-cpu.stderr"; then
+		echo "invalid CPU keyword combination unexpectedly succeeded: $bad_cpu" >&2
+		exit 1
+	fi
+	test ! -s "$tmp_dir/bad-cpu.stdout"
+	test "$(wc -l <"$tmp_dir/bad-cpu.stderr")" -eq 2
+	grep -F -- "must be used alone" "$tmp_dir/bad-cpu.stderr" >/dev/null
+	grep -F -- "Next: use core or package alone" "$tmp_dir/bad-cpu.stderr" >/dev/null
+	grep -F -- "0..3" "$tmp_dir/bad-cpu.stderr" >/dev/null
+done
+if "$armstat_bin" -c 3..1 --list >"$tmp_dir/bad-range.stdout" \
+	2>"$tmp_dir/bad-range.stderr"; then
+	echo "reversed CPU range unexpectedly succeeded" >&2
+	exit 1
+fi
+test ! -s "$tmp_dir/bad-range.stdout"
+test "$(wc -l <"$tmp_dir/bad-range.stderr")" -eq 2
+grep -F -- "invalid --cpu range '3..1'" "$tmp_dir/bad-range.stderr" >/dev/null
+grep -F -- "Next: use start <= end, e.g. 0-3 or 0..3" "$tmp_dir/bad-range.stderr" >/dev/null
 expect_cli_error -P -I
 grep -F -- "--no-perf cannot be combined" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error -I -P
@@ -355,7 +490,15 @@ if "$armstat_bin" --definitely-not-an-armstat-option >"$tmp_dir/bad-option.stdou
 	exit 1
 fi
 test ! -s "$tmp_dir/bad-option.stdout"
-grep -F -- "unrecognized option" "$tmp_dir/bad-option.stderr" >/dev/null
+test "$(wc -l <"$tmp_dir/bad-option.stderr")" -eq 2
+grep -F -- "Error: unrecognized option '--definitely-not-an-armstat-option'" \
+	"$tmp_dir/bad-option.stderr" >/dev/null
+grep -F -- "Next: run 'armstat --help' for all options." \
+	"$tmp_dir/bad-option.stderr" >/dev/null
+if grep -F -- "Usage: armstat" "$tmp_dir/bad-option.stderr" >/dev/null; then
+	echo "unknown option printed full help instead of a short error" >&2
+	exit 1
+fi
 
 if "$armstat_bin" -i not-a-number >/dev/null 2>&1; then
 	echo "invalid interval unexpectedly succeeded" >&2
@@ -422,6 +565,24 @@ assert result["requested_intervals"] is None
 assert result["emitted_intervals"] is None
 assert result["complete"] is None
 assert result["interrupted_by"] is None
+assert all(record["diagnostic_schema_version"] == 1 for record in records)
+PY
+
+expect_cli_error --diagnostics=json --summry
+test ! -s "$tmp_dir/cli.stdout"
+python3 - "$tmp_dir/cli.stderr" <<'PY'
+import json
+import sys
+
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+errors = [record for record in records if record["level"] == "error"]
+assert errors and errors[-1]["code"] == "cli.unrecognized_option"
+assert "unrecognized option '--summry'" in errors[-1]["message"]
+assert "did you mean '--summary'" in errors[-1]["next"]
+result = records[-1]
+assert result["level"] == "result"
+assert result["status"] == "error" and result["exit_code"] == 1
+assert result["mode"] == "cli"
 assert all(record["diagnostic_schema_version"] == 1 for record in records)
 PY
 

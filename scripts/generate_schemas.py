@@ -277,9 +277,10 @@ def build_list_schema(data: Dict[str, Any]) -> Dict[str, Any]:
                 "type": "boolean",
                 "description": (
                     "True when the field is part of the default common view: "
-                    "default and -S show common SUM fields, -a adds common CPU "
-                    "fields, and -s all includes uncommon base fields while "
-                    "MemBW and raw PMU remain opt-in."
+                    "default and -S show common SUM fields, --with-cpu adds "
+                    "common CPU fields, and -a/--all and -s all include every "
+                    "registered field (including MemBW) and package rows while "
+                    "raw PMU remains explicit via -p/-I."
                 ),
             },
             "groups": {

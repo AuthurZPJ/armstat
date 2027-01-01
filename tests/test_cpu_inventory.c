@@ -266,6 +266,67 @@ static void test_full_filter_preserves_online_tracked_order(void)
 	printf("  full filter and offline CPU order ok\n");
 }
 
+static void test_range_spellings_and_keyword_filters(void)
+{
+	unsigned char mask[MAX_CPUS];
+	struct cpu_inventory_seed cpus[6];
+	int count = 0;
+	int total_count = 0;
+
+	/* "0..3" is equivalent to "0-3" and accepts whitespace around tokens. */
+	assert(parse_cpu_list_mask_with_total("0..3", mask, MAX_CPUS, &count,
+					      &total_count) == 0);
+	assert(count == 4 && total_count == 4);
+	assert(mask[0] && mask[1] && mask[2] && mask[3] && !mask[4]);
+
+	assert(parse_cpu_list_mask_with_total(" 0 .. 3 , 5-6 ", mask, MAX_CPUS,
+					      &count, &total_count) == 0);
+	assert(count == 6 && total_count == 6);
+	assert(mask[0] && mask[3] && mask[5] && mask[6] && !mask[4]);
+
+	assert(parse_cpu_list_mask("0...3", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("0..3-5", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("0-1-3", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("0..3..5", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("0..", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("..3", mask, MAX_CPUS, &count) < 0);
+	assert(parse_cpu_list_mask("3..1", mask, MAX_CPUS, &count) < 0);
+
+	/* set_cpu_inventory_filter uses the same range syntax. */
+	for (int cpu = 0; cpu < 6; cpu++)
+		cpus[cpu] = (struct cpu_inventory_seed){cpu, 1, 1, 0, cpu, 0};
+	assert(set_cpu_inventory_filter(" 0 .. 3 ") == 0);
+	assert(cpu_inventory_filter_is_active());
+	assert(cpu_inventory_seed(cpus, 6) == 0);
+	assert(get_tracked_cpu_count() == 4);
+	for (int cpu = 0; cpu < 6; cpu++)
+		assert(cpu_filter_contains(cpu) == (cpu <= 3));
+	assert(set_cpu_inventory_filter(NULL) == 0);
+	assert(!cpu_inventory_filter_is_active());
+
+	/*
+	 * core/package keywords are accepted at parse time and resolved only
+	 * during inventory initialization. Do not call init_cpu_inventory() on
+	 * hosts without Linux sysfs; the target tests cover representative
+	 * selection. Mixed keyword/ID lists are rejected immediately.
+	 */
+	assert(set_cpu_inventory_filter("core") == 0);
+	assert(!cpu_inventory_filter_is_active());
+	assert(set_cpu_inventory_filter("package") == 0);
+	assert(!cpu_inventory_filter_is_active());
+	assert(set_cpu_inventory_filter("  CoRe \t") == 0);
+	assert(!cpu_inventory_filter_is_active());
+	assert(set_cpu_inventory_filter("core,package") < 0);
+	assert(set_cpu_inventory_filter("core,0") < 0);
+	assert(set_cpu_inventory_filter("0,package") < 0);
+	assert(set_cpu_inventory_filter("core,0-1") < 0);
+	assert(set_cpu_inventory_filter(NULL) == 0);
+	assert(!cpu_inventory_filter_is_active());
+	cleanup_cpu_inventory();
+
+	printf("  CPU range spellings and keyword filters ok\n");
+}
+
 int main(void)
 {
 	printf("test_cpu_inventory:\n");
@@ -277,6 +338,7 @@ int main(void)
 	test_online_mask_catalog_match();
 	test_indexes_follow_sparse_catalog_replacement();
 	test_full_filter_preserves_online_tracked_order();
+	test_range_spellings_and_keyword_filters();
 
 	printf("test_cpu_inventory: all tests passed\n");
 	return 0;

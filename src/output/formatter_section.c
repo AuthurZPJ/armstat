@@ -15,7 +15,7 @@
 #include "formatter_section.h"
 #include "formatter.h"
 
-/* Section emission state, configured by the CLI (-S / -a). */
+/* Section emission state, configured by the CLI (-S, views, and --with-cpu). */
 static int summary_mode = 0;
 static int default_summary_output = 1;
 static int package_output = 0;
@@ -23,12 +23,11 @@ static int package_output = 0;
 int section_emit_cpu(void)
 {
 	/*
-	 * CPU-scope fields share group visibility with summary/package fields, so
-	 * field availability alone must not expand a many-core default view.
-	 * show_cpu is the explicit row-level switch set by -a, -s cpu, or an exact
-	 * CPU field request. PMU remains an implicit CPU-row request.
+	 * show_cpu is the resolved row-level switch. The CLI sets it for CPU
+	 * field/group selections, --with-cpu, --all, and raw PMU output when CPU
+	 * rows are part of the requested view; -S and -H cpu clear it.
 	 */
-	return show_cpu || show_pmu;
+	return show_cpu;
 }
 
 int section_emit_cpu_identity(void)

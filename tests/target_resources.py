@@ -70,11 +70,15 @@ def discover_inventory(sys_root="/sys", proc_root="/proc"):
     for cpu in ids:
         base = cpu_root / ("cpu" + str(cpu))
         add(base / "cpufreq/cpuinfo_cur_freq", "frequency")
-        # The soak is -S -a: summary residency, without CPU usage columns.
+        # The soak is -S -a: full summary residency (including sysstat and
+        # memory bandwidth), without CPU usage columns.
         for state in range(VISIBLE_IDLE_STATES):
             add(base / ("cpuidle/state" + str(state)) / "time", "idle_time")
     add(Path(proc_root) / "stat", "proc")
     add(Path(proc_root) / "schedstat", "proc")
+    # Full summary includes summary sysstat, which also reads /proc/interrupts
+    # for per-CPU IRQ deltas even though -S suppresses CPU rows.
+    add(Path(proc_root) / "interrupts", "proc")
     # Labeled sensor discovery: numbered thermal zones, then numbered hwmon
     # tempN_input channels, both in ascending order, capped at 16.
     thermal = sorted(

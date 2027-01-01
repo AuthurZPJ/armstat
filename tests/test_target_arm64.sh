@@ -220,25 +220,93 @@ for early_option in --help --version --list; do
 done
 
 "$armstat_bin" --help >"$tmp_dir/help.txt"
-grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Common tasks:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Selection is declarative and order-independent:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Sampling:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Views:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Metrics:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Output:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Automation:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Discovery and help:" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a, --all" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "--with-cpu" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects the CPU IRQ field alone." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "TotlBusy%/AnyBusyMin%/AnyBusyMax%" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "CPU Idle%/IOWait%/IRQ" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage," "$tmp_dir/help.txt" >/dev/null
+grep -F -- "pmu, sysstat, ipc) add CPU rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-S keeps summary-only fields and suppresses CPU/package rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-H/--hide always subtracts, regardless of order; -H all leaves no output and fails" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects CPU IRQ alone." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-p cycles,instructions enables IPC while the requested raw PMU columns stay shown;" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-c filters sampling resources and CPU-derived SUM, not just displayed rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a/--all includes MemBW and package rows; default, -S, and --with-cpu omit MemBW." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Migration: the former --all long option is now --with-cpu" "$tmp_dir/help.txt" >/dev/null
-if "$armstat_bin" --all >/dev/null 2>"$tmp_dir/removed-all.stderr"; then
-	echo "target-test removed --all long option unexpectedly succeeded" >&2
-	exit 1
-fi
-grep -F -- "unrecognized option" "$tmp_dir/removed-all.stderr" >/dev/null
-"$armstat_bin" --with-cpu --list >"$tmp_dir/with-cpu-list.txt" \
+grep -F -- "Short options are case-sensitive" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "'-' and '_' are interchangeable" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Migration: --all is now the full view (-a) and --with-cpu is the common CPU view;" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Column groups (aliases):" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "sysstat, irq" "$tmp_dir/help.txt" >/dev/null
+"$armstat_bin" --all --with_cpu --Summary --Joules --no_headers \
+	--list -f json >"$tmp_dir/with-cpu-list.json" \
 	2>"$tmp_dir/with-cpu-list.stderr"
 test ! -s "$tmp_dir/with-cpu-list.stderr"
-grep -F -- "Built-in column groups:" "$tmp_dir/with-cpu-list.txt" >/dev/null
+python3 - "$tmp_dir/with-cpu-list.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+for alias in --Dump --dump --require_complete --require-complete; do
+	"$armstat_bin" "$alias" --help >"$tmp_dir/alias-help.txt" \
+		2>"$tmp_dir/alias-help.stderr"
+	test ! -s "$tmp_dir/alias-help.stderr"
+	grep -F -- "Usage: armstat [options]" "$tmp_dir/alias-help.txt" >/dev/null
+done
+"$armstat_bin" --help --summry >"$tmp_dir/help-unknown.txt" \
+	2>"$tmp_dir/help-unknown.stderr"
+test ! -s "$tmp_dir/help-unknown.stderr"
+grep -F -- "Usage: armstat [options]" "$tmp_dir/help-unknown.txt" >/dev/null
+if "$armstat_bin" --summry --help >"$tmp_dir/unknown-help.stdout" \
+	2>"$tmp_dir/unknown-help.stderr"; then
+	echo "target-test --summry --help unexpectedly succeeded" >&2
+	exit 1
+fi
+test "$(wc -l <"$tmp_dir/unknown-help.stderr")" -eq 2
+grep -F -- "Error: unrecognized option '--summry'" "$tmp_dir/unknown-help.stderr" >/dev/null
+grep -F -- "Next: did you mean '--summary'? Run 'armstat --help' for all options." \
+	"$tmp_dir/unknown-help.stderr" >/dev/null
+if grep -F -- "Usage: armstat" "$tmp_dir/unknown-help.stderr" >/dev/null; then
+	echo "target-test unknown option printed full help" >&2
+	exit 1
+fi
+for cpu_list in 0..3 0-3 core CORE package " package "; do
+	"$armstat_bin" -c "$cpu_list" --list -f json \
+		>"$tmp_dir/cpu-filter-ok.json" 2>"$tmp_dir/cpu-filter-ok.stderr"
+	test ! -s "$tmp_dir/cpu-filter-ok.stderr"
+	python3 - "$tmp_dir/cpu-filter-ok.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    assert json.load(stream)["list_schema_version"] == 2
+PY
+done
+if "$armstat_bin" -c core,package --list >"$tmp_dir/bad-cpu.stdout" \
+	2>"$tmp_dir/bad-cpu.stderr"; then
+	echo "target-test invalid CPU keyword combination unexpectedly succeeded" >&2
+	exit 1
+fi
+test "$(wc -l <"$tmp_dir/bad-cpu.stderr")" -eq 2
+grep -F -- "must be used alone" "$tmp_dir/bad-cpu.stderr" >/dev/null
+grep -F -- "Next: use core or package alone" "$tmp_dir/bad-cpu.stderr" >/dev/null
+if "$armstat_bin" -c 3..1 --list >"$tmp_dir/bad-range.stdout" \
+	2>"$tmp_dir/bad-range.stderr"; then
+	echo "target-test reversed CPU range unexpectedly succeeded" >&2
+	exit 1
+fi
+test "$(wc -l <"$tmp_dir/bad-range.stderr")" -eq 2
+grep -F -- "invalid --cpu range '3..1'" "$tmp_dir/bad-range.stderr" >/dev/null
+grep -F -- "Next: use start <= end, e.g. 0-3 or 0..3" "$tmp_dir/bad-range.stderr" >/dev/null
 
 python3 - "$armstat_bin" "$sample_interval" <<'PY'
 import subprocess
@@ -393,10 +461,10 @@ for fmt in ("json", "csv"):
         assert all(row["schema_version"] == "9" and row["interval"] == "1"
                    and int(row["duration_us"]) > 0 for row in rows)
 
-# A numeric CPU filter keeps SUM in the periodic live view too.
+# A numeric CPU filter keeps SUM in the periodic common-CPU view too.
 for fmt in ("json", "csv"):
     path = root / f"filtered.{fmt}"
-    result = run(["-P", "-a", "-c", str(cpu), "-f", fmt, "--out", str(path),
+    result = run(["-P", "--with-cpu", "-c", str(cpu), "-f", fmt, "--out", str(path),
                   "-i", interval, "--num_iterations", "1"])
     assert result.returncode == 0, result.stderr
     if fmt == "json":
@@ -486,6 +554,26 @@ else
 		echo "target-test raw dump included a temperature table without sensors" >&2
 		exit 1
 	fi
+fi
+if [ "$temp_sensors" -gt 0 ]; then
+	for temp_args in "-S -s temp" "-s temp"; do
+		# shellcheck disable=SC2086
+		"$armstat_bin" $temp_args -f json -i "$sample_interval" -n 1 \
+			>"$tmp_dir/temp-selection.json" \
+			2>"$tmp_dir/temp-selection.stderr"
+		python3 - "$tmp_dir/temp-selection.json" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    samples = json.load(stream)
+assert len(samples) == 1
+summary = samples[0].get("summary", {})
+assert any(re.fullmatch(r"temp[0-3]", key) for key in summary), summary
+assert "cpus" not in samples[0] and "packages" not in samples[0]
+PY
+	done
 fi
 case $package_power_mw in
 unavailable)
@@ -710,6 +798,11 @@ groups = {group["name"]: group for group in data["groups"]}
 assert "cpu" in groups and "all" in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["pmu"]["opt_in"] is True
+assert groups["pmu"]["included_in_all"] is False
+assert groups["membw"]["included_in_all"] is True
+assert groups["membw"]["opt_in"] is False
+assert groups["all"]["included_in_all"] is False
+assert groups["all"]["enables_cpu_rows"] is False
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
              "idle-usage", "pmu", "sysstat", "ipc"):
     assert groups[name]["enables_cpu_rows"] is True, name
@@ -760,6 +853,9 @@ assert fields["cpu_irq"]["unit"] == "count/interval"
 assert fields["cpu_irq"]["groups"] == ["sysstat"]
 assert fields["cpu_irq"]["common"] is False
 assert "/proc/interrupts" in fields["cpu_irq"]["description"]
+assert fields["mem_bw"]["scope"] == "summary"
+assert fields["mem_bw"]["groups"] == ["membw"]
+assert fields["mem_bw"]["common"] is False
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids.index("pkg_busy_percent") < field_ids.index("pkg_idle_percent")
 assert (field_ids.index("summary_freq_mhz") < field_ids.index("busy_percent") <
@@ -778,6 +874,10 @@ pmu_events = {event["name"]: event for event in data["pmu_events"]}
 assert "cycles" in pmu_events
 assert pmu_events["cycles"]["unit"] == "count/interval"
 assert "not bytes" in pmu_events["mem-read"]["description"]
+assert len(data["notes"]) == 9
+notes_text = "\n".join(data["notes"])
+for keyword in ("declarative", "-H/--hide", "-H all", "MemBW", "--with-cpu", "common"):
+    assert keyword in notes_text, keyword
 PY
 
 if [ "$require_pmu" -eq 1 ]; then
@@ -1136,7 +1236,7 @@ fi
 grep -F 'cannot produce data' "$tmp_dir/invalid.stderr" >/dev/null
 grep -Fx 'previous-valid-export' "$tmp_dir/existing.out" >/dev/null
 
-"$armstat_bin" -a -f json -i "$sample_interval" -n "$sample_count" \
+"$armstat_bin" --with-cpu -f json -i "$sample_interval" -n "$sample_count" \
 	>"$tmp_dir/samples.json"
 python3 - "$tmp_dir/samples.json" "$sample_count" "$tracked_cpus" \
 	"$require_freq" <<'PY'
@@ -1240,6 +1340,413 @@ for cpu_id, records in per_cpu.items():
             f"CPU {cpu_id} cpuinfo_cur_freq remained unavailable"
 PY
 
+# -a/--all/-s all select every registered field and package rows, including
+# MemBW; -S keeps the full summary-only surface and suppresses rows.
+python3 - "$armstat_bin" "$tmp_dir" "$sample_interval" <<'PY'
+import json
+import subprocess
+import sys
+
+binary, root, interval = sys.argv[1:]
+
+def run(args):
+    result = subprocess.run(
+        [binary, *args, "-f", "json", "-i", interval, "-n", "1"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, (args, result.stderr)
+    samples = json.loads(result.stdout)
+    assert len(samples) == 1, (args, len(samples))
+    return samples[0]
+
+full_views = {}
+for name, args in (
+    ("a", ["-P", "-a"]),
+    ("all", ["-P", "--all"]),
+    ("sall", ["-P", "-s", "all"]),
+):
+    sample = run(args)
+    full_views[name] = sample
+    summary = sample.get("summary", {})
+    assert {
+        "mem_bw", "idle_percent", "iowait_percent", "total_busy_percent",
+        "any_busy_min_percent", "any_busy_max_percent", "energy",
+        "ctx_switches", "interrupts", "soft_interrupts",
+    }.issubset(summary), (name, sorted(summary))
+    assert isinstance(sample.get("packages"), list) and sample["packages"]
+    assert isinstance(sample.get("cpus"), list) and sample["cpus"]
+    for cpu in sample["cpus"]:
+        assert {"idle_percent", "iowait_percent", "irq"}.issubset(cpu)
+    # -P suppresses automatic IPC; raw PMU is never implicit in -a.
+    assert "ipc" not in summary and all("ipc" not in cpu for cpu in sample["cpus"])
+    assert "pmu" not in summary and all("pmu" not in cpu for cpu in sample["cpus"])
+
+def field_sets(sample):
+    return (
+        set(sample["summary"]),
+        set(sample["packages"][0]),
+        set(sample["cpus"][0]),
+    )
+
+assert field_sets(full_views["a"]) == field_sets(full_views["all"]) == \
+    field_sets(full_views["sall"]), [field_sets(sample) for sample in full_views.values()]
+
+summary_views = {}
+for name, args in (
+    ("sa", ["-P", "-S", "-a"]),
+    ("ssall", ["-P", "-S", "-s", "all"]),
+):
+    sample = run(args)
+    summary_views[name] = sample
+    summary = sample.get("summary", {})
+    assert {
+        "freq", "busy_percent", "power", "idle_percent",
+        "iowait_percent", "total_busy_percent", "any_busy_min_percent",
+        "any_busy_max_percent", "energy", "mem_bw", "ctx_switches",
+        "interrupts", "soft_interrupts",
+    }.issubset(summary), (name, sorted(summary))
+    assert "cpus" not in sample and "packages" not in sample
+
+assert set(summary_views["sa"]["summary"]) == set(summary_views["ssall"]["summary"])
+
+# --with-cpu adds only common CPU fields/rows: default also keeps common SUM,
+# an explicit -s adds no common SUM, and -S suppresses the CPU rows.
+common_cpu = run(["-P", "--with-cpu"])
+common_summary = common_cpu["summary"]
+assert {"freq", "busy_percent", "power"}.issubset(common_summary)
+assert {"idle_percent", "mem_bw", "energy", "ctx_switches",
+        "total_busy_percent", "any_busy_min_percent",
+        "any_busy_max_percent"}.isdisjoint(common_summary)
+assert isinstance(common_cpu.get("cpus"), list) and common_cpu["cpus"]
+assert "packages" not in common_cpu
+assert {"irq", "idle_percent", "iowait_percent", "lpi0_usage"}.isdisjoint(
+    common_cpu["cpus"][0])
+
+explicit_cpu = run(["-P", "-s", "ctx_switches", "--with-cpu"])
+assert set(explicit_cpu["summary"]) == {"ctx_switches"}
+assert isinstance(explicit_cpu.get("cpus"), list) and explicit_cpu["cpus"]
+assert "packages" not in explicit_cpu
+
+summary_cpu = run(["-P", "-S", "--with-cpu"])
+assert set(summary_cpu["summary"]) == set(common_summary)
+assert "cpus" not in summary_cpu and "packages" not in summary_cpu
+
+idle_cpu = run(["-P", "-s", "idle", "--with-cpu"])
+assert "freq" not in idle_cpu["summary"]
+assert "total_busy_percent" in idle_cpu["summary"]
+assert isinstance(idle_cpu.get("cpus"), list) and idle_cpu["cpus"]
+assert all({"freq", "busy_percent", "idle_percent", "iowait_percent"}.issubset(cpu)
+           for cpu in idle_cpu["cpus"])
+
+assert field_sets(run(["-P", "-a", "--with-cpu"])) == field_sets(full_views["a"])
+PY
+
+# Declarative -s/-H, -H all, PMU/IPC, and group row behavior.
+python3 - "$armstat_bin" "$tmp_dir" "$sample_interval" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+binary, root, interval = sys.argv[1:]
+root = Path(root)
+
+def run(args):
+    return subprocess.run(
+        [binary, *args], capture_output=True, text=True, timeout=30,
+    )
+
+def sample(args):
+    result = run([*args, "-f", "json", "-i", interval, "-n", "1"])
+    assert result.returncode == 0, (args, result.stderr)
+    samples = json.loads(result.stdout)
+    assert len(samples) == 1, (args, len(samples))
+    return samples[0]
+
+def keys(sample):
+    packages = sample.get("packages", [])
+    cpus = sample.get("cpus", [])
+    return (
+        set(sample.get("summary", {})),
+        set(packages[0]) if packages else None,
+        set(cpus[0]) if cpus else None,
+    )
+
+# -H all is final subtraction regardless of -J/-I/-p/-a/-s/-S order and
+# structural empty selections fail before touching an existing output file.
+existing = root / "declarative-existing.json"
+existing.write_text("previous-valid-export\n", encoding="utf-8")
+empty_cases = [
+    ["-H", "all"],
+    ["-H", "all", "-J"],
+    ["-J", "-H", "all"],
+    ["-H", "all", "-I"],
+    ["-I", "-H", "all"],
+    ["-H", "all", "-p", "cycles"],
+    ["-p", "cycles", "-H", "all"],
+    ["-H", "all", "-a"],
+    ["-a", "-H", "all"],
+    ["-H", "all", "-s", "all"],
+    ["-s", "all", "-H", "all"],
+    ["-H", "all", "--with-cpu"],
+    ["--with-cpu", "-H", "all"],
+    ["-s", "pmu", "-H", "pmu"],
+    ["-H", "pmu", "-s", "pmu"],
+    ["-s", "ipc", "-H", "ipc"],
+    ["-H", "ipc", "-s", "ipc"],
+    ["-S", "-s", "cpu"],
+    ["-S", "-s", "cpu_irq"],
+    ["-S", "-s", "pkg"],
+]
+for args in empty_cases:
+    result = run([*args, "-f", "json", "-i", interval, "-n", "1",
+                  "-o", str(existing)])
+    assert result.returncode == 1, (args, result.returncode, result.stderr)
+    assert "selected columns cannot produce data" in result.stderr, (args, result.stderr)
+    assert existing.read_text(encoding="utf-8") == "previous-valid-export\n", args
+
+# Declarative order symmetry.
+first = sample(["-H", "ipc", "-s", "all"])
+second = sample(["-s", "all", "-H", "ipc"])
+assert keys(first) == keys(second)
+assert "ipc" not in first["summary"]
+assert all("ipc" not in cpu for cpu in first["cpus"])
+assert first.get("packages") and first.get("cpus")
+
+first = sample(["-p", "cycles,instructions", "-H", "pmu", "-s", "all"])
+second = sample(["-s", "all", "-H", "pmu", "-p", "cycles,instructions"])
+assert keys(first) == keys(second)
+assert "pmu" not in first["summary"]
+assert all("pmu" not in cpu for cpu in first["cpus"])
+assert "ipc" in first["summary"] and all("ipc" in cpu for cpu in first["cpus"])
+
+first = sample(["-H", "ipc", "-p", "cycles,instructions", "-s", "all"])
+second = sample(["-p", "cycles,instructions", "-s", "all", "-H", "ipc"])
+assert keys(first) == keys(second)
+assert "ipc" not in first["summary"]
+assert all("ipc" not in cpu for cpu in first["cpus"])
+assert "pmu" in first["summary"]
+assert all("pmu" in cpu for cpu in first["cpus"])
+
+# PMU/IPC selection semantics.
+single = sample(["-p", "cycles"])
+assert "pmu" in single["summary"]
+assert all("pmu" in cpu for cpu in single["cpus"])
+assert "ipc" not in single["summary"]
+assert all("ipc" not in cpu for cpu in single["cpus"])
+
+pair = sample(["-p", "cycles,instructions"])
+assert "pmu" in pair["summary"] and "ipc" in pair["summary"]
+assert all("pmu" in cpu and "ipc" in cpu for cpu in pair["cpus"])
+
+explicit_ipc = sample(["-I"])
+assert "pmu" in explicit_ipc["summary"] and "ipc" in explicit_ipc["summary"]
+assert all("pmu" in cpu and "ipc" in cpu for cpu in explicit_ipc["cpus"])
+
+ipc_group = sample(["-s", "ipc"])
+assert "ipc" in ipc_group["summary"]
+assert all("ipc" in cpu for cpu in ipc_group["cpus"])
+assert "pmu" not in ipc_group["summary"]
+assert all("pmu" not in cpu for cpu in ipc_group["cpus"])
+
+pmu_group = sample(["-s", "pmu"])
+assert "pmu" in pmu_group["summary"]
+assert all("pmu" in cpu for cpu in pmu_group["cpus"])
+assert "ipc" not in pmu_group["summary"]
+assert all("ipc" not in cpu for cpu in pmu_group["cpus"])
+
+pmu_summary = sample(["-s", "pmu", "-S"])
+assert "pmu" in pmu_summary["summary"]
+assert "cpus" not in pmu_summary and "packages" not in pmu_summary
+
+hidden_cpu = sample(["-p", "cycles", "-H", "cpu"])
+assert "pmu" in hidden_cpu["summary"]
+assert "cpus" not in hidden_cpu and "packages" not in hidden_cpu
+
+hidden_pmu = sample(["-p", "cycles", "-H", "pmu"])
+assert "pmu" not in hidden_pmu["summary"]
+assert "cpus" not in hidden_pmu and "packages" not in hidden_pmu
+
+hidden_ipc_raw = sample(["-H", "ipc", "-p", "cycles,instructions"])
+assert "pmu" in hidden_ipc_raw["summary"]
+assert all("pmu" in cpu for cpu in hidden_ipc_raw["cpus"])
+assert "ipc" not in hidden_ipc_raw["summary"]
+assert all("ipc" not in cpu for cpu in hidden_ipc_raw["cpus"])
+
+hidden_pmu_ipc = sample(["-H", "pmu", "-p", "cycles,instructions"])
+assert "ipc" in hidden_pmu_ipc["summary"]
+assert "pmu" not in hidden_pmu_ipc["summary"]
+assert "cpus" not in hidden_pmu_ipc and "packages" not in hidden_pmu_ipc
+
+# -H cpu / -H pkg row and field behavior with the full view.
+without_cpu = sample(["-P", "-a", "-H", "cpu"])
+assert {"mem_bw", "idle_percent", "ctx_switches"}.issubset(without_cpu["summary"])
+assert without_cpu.get("packages")
+assert "cpus" not in without_cpu
+
+without_pkg = sample(["-P", "-a", "-H", "pkg"])
+assert {"mem_bw", "idle_percent", "ctx_switches"}.issubset(without_pkg["summary"])
+assert without_pkg.get("cpus")
+assert "packages" not in without_pkg
+assert all("package" not in cpu for cpu in without_pkg["cpus"])
+
+# -s sysstat -H cpu_irq still has summary sysstat and CPU rows (identity only).
+sysstat_summary = sample(["-s", "sysstat", "-H", "cpu_irq"])
+assert set(sysstat_summary["summary"]) == {
+    "ctx_switches", "interrupts", "soft_interrupts"
+}
+assert isinstance(sysstat_summary.get("cpus"), list) and sysstat_summary["cpus"]
+assert all(set(cpu) == {"cpu"} for cpu in sysstat_summary["cpus"])
+
+sysstat_no_cpu = sample(["-s", "sysstat", "-H", "cpu"])
+assert set(sysstat_no_cpu["summary"]) == {
+    "ctx_switches", "interrupts", "soft_interrupts"
+}
+assert "cpus" not in sysstat_no_cpu
+
+# -P and -D are allowed with full/common views; -P hides IPC fields.
+for args, expected_cpus in (
+    (["-P", "-a"], True),
+    (["-P", "-s", "all"], True),
+    (["-P", "--with-cpu"], True),
+):
+    sample_data = sample(args)
+    assert "ipc" not in sample_data["summary"]
+    assert all("ipc" not in cpu for cpu in sample_data.get("cpus", []))
+    assert ("cpus" in sample_data) == expected_cpus
+
+for args in (["-D", "-a"], ["-D", "-s", "all"]):
+    result = run(args)
+    assert result.returncode == 0, (args, result.stderr)
+    assert result.stdout.startswith("armstat raw snapshot\n"), (args, result.stdout[:80])
+PY
+
+# -c ranges and core/package keywords select real CPUs and filter SUM.
+python3 - "$armstat_bin" "$sample_interval" <<'PY'
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+binary, interval = sys.argv[1:]
+
+def run(args):
+    return subprocess.run(
+        [binary, *args, "-f", "json", "-i", interval, "-n", "1"],
+        capture_output=True, text=True, timeout=30,
+    )
+
+def full_sample(cpu_expr):
+    result = run(["-P", "--all", "-c", cpu_expr])
+    assert result.returncode == 0, (cpu_expr, result.stderr)
+    samples = json.loads(result.stdout)
+    assert len(samples) == 1, (cpu_expr, len(samples))
+    return samples[0]
+
+def online_cpus():
+    text = Path("/sys/devices/system/cpu/online").read_text().strip()
+    result = []
+    for token in text.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if "-" in token:
+            start, end = (int(part) for part in token.split("-", 1))
+            result.extend(range(start, end + 1))
+        else:
+            result.append(int(token))
+    return sorted(set(result))
+
+def finite(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+def check_sum(sample, expected_ids):
+    assert set(expected_ids), "empty CPU filter result"
+    cpu_ids = {cpu.get("cpu") for cpu in sample.get("cpus", [])}
+    assert cpu_ids == set(expected_ids), (cpu_ids, expected_ids)
+    summary = sample.get("summary", {})
+    assert "busy_percent" in summary and "total_busy_percent" in summary, summary
+    total = summary["total_busy_percent"]
+    assert total is None or finite(total), total
+    valid_busy = [
+        cpu.get("busy_percent") for cpu in sample.get("cpus", [])
+        if finite(cpu.get("busy_percent")) and
+        0 <= cpu["busy_percent"] <= 100
+    ]
+    if valid_busy:
+        assert total is not None, "total busy bound missing with valid CPU rows"
+        assert abs(total - sum(valid_busy)) <= 0.02 * len(valid_busy) + 0.02, \
+            (total, valid_busy)
+
+online = online_cpus()
+assert online, "no online CPUs"
+online_set = set(online)
+
+# Test the largest contiguous run of at most four online CPUs starting at CPU 0
+# when it is online (otherwise at the first online CPU).
+base = 0 if 0 in online_set else online[0]
+cpu_run = [base]
+for cpu in range(base + 1, base + 4):
+    if cpu not in online_set:
+        break
+    cpu_run.append(cpu)
+for n in range(len(cpu_run) - 1, -1, -1):
+    dotted = full_sample(f"{base}..{base + n}")
+    dashed = full_sample(f"{base}-{base + n}")
+    expected = list(range(base, base + n + 1))
+    check_sum(dotted, expected)
+    check_sum(dashed, expected)
+    assert set(cpu.get("cpu") for cpu in dotted["cpus"]) == \
+        set(cpu.get("cpu") for cpu in dashed["cpus"])
+
+topology = {}
+topology_ok = True
+for cpu in online:
+    base = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+    try:
+        package = int((base / "physical_package_id").read_text().strip())
+        core = int((base / "core_id").read_text().strip())
+    except (OSError, ValueError):
+        topology_ok = False
+        break
+    # Match the CLI's fallbacks for kernels exposing -1 sentinels.
+    if core < 0:
+        core = cpu
+    if package < 0:
+        package = 0
+    topology[cpu] = (package, core)
+
+if topology_ok:
+    first_per_core = {}
+    first_per_package = {}
+    for cpu in online:
+        package, core = topology[cpu]
+        first_per_core.setdefault((package, core), cpu)
+        first_per_package.setdefault(package, cpu)
+
+    core_sample = full_sample("core")
+    core_ids = [cpu.get("cpu") for cpu in core_sample.get("cpus", [])]
+    assert set(core_ids) == set(first_per_core.values()), \
+        (core_ids, sorted(first_per_core.values()))
+    pairs = [(cpu.get("package"), cpu.get("core"))
+             for cpu in core_sample["cpus"]]
+    assert len(pairs) == len(set(pairs)), pairs
+    check_sum(core_sample, core_ids)
+
+    package_sample = full_sample("package")
+    package_ids = [cpu.get("cpu") for cpu in package_sample.get("cpus", [])]
+    assert set(package_ids) == set(first_per_package.values()), \
+        (package_ids, sorted(first_per_package.values()))
+    packages = [cpu.get("package") for cpu in package_sample["cpus"]]
+    assert len(packages) == len(set(packages)), packages
+    check_sum(package_sample, package_ids)
+else:
+    print("target-test: topology files unavailable; skipping core/package CPU "
+          "filter checks")
+PY
+
 printf '%s\n' 'previous-valid-export' >"$tmp_dir/option-output.json"
 "$armstat_bin" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
 	--out "$tmp_dir/option-output.json"
@@ -1296,14 +1803,30 @@ assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
 assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
 PY
 "$armstat_bin" --list --out "$tmp_dir/list-option-output.txt"
-grep -F 'Exact fields (stable ID' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F 'Exact fields (* = default common; stable ID' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups):' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups=temp' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '* marks default/common fields (same as JSON "common": true).' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '-a/--all and -s all select all registered fields and package rows, including MemBW; raw PMU stays explicit (-p/-I or -s pmu).' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- 'Groups that select CPU rows' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- 'pmu, sysstat, ipc' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-S suppresses CPU/package rows and keeps summary-only fields.' "$tmp_dir/list-option-output.txt" >/dev/null
-grep -F -- '-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in.' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone.' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^  \* summary_freq_mhz ' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^    total_busy_percent ' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^    cpu_irq ' "$tmp_dir/list-option-output.txt" >/dev/null
+python3 - "$tmp_dir/list-option-output.txt" <<'PY'
+from pathlib import Path
+import sys
+
+rows = [
+    line for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+    if " groups=" in line
+]
+assert len(rows) >= 62, len(rows)
+assert sum(1 for line in rows if line.startswith("  * ")) == 35
+assert len({line.index(" groups=") for line in rows}) == 1
+PY
 
 if "$armstat_bin" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
 	--out "$tmp_dir" 2>"$tmp_dir/output-directory.stderr"; then
@@ -1324,16 +1847,30 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 assert len(samples) == 1
 sample = samples[0]
 assert sample.get("schema_version") == 9
-assert all("package_id" not in package
-           for package in sample.get("packages", []))
+packages = sample.get("packages")
+assert isinstance(packages, list) and packages
+for package in packages:
+    assert isinstance(package.get("package"), int)
+    assert "package_id" not in package
+    assert {"package", "freq", "busy_percent", "idle_percent",
+            "iowait_percent", "cpu_count"}.issubset(package)
 summary = sample.get("summary", {})
-assert "total_busy_percent" not in summary
-assert "any_busy_min_percent" not in summary
-assert "any_busy_max_percent" not in summary
-for cpu in sample.get("cpus", []):
+for key in ("idle_percent", "iowait_percent", "total_busy_percent",
+            "any_busy_min_percent", "any_busy_max_percent", "energy",
+            "mem_bw", "ctx_switches", "interrupts", "soft_interrupts"):
+    assert key in summary, key
+assert "pmu" not in summary
+cpus = sample.get("cpus")
+assert isinstance(cpus, list) and cpus
+for cpu in cpus:
+    assert {"package", "core", "node", "freq", "min", "max",
+            "governor", "boost", "busy_percent", "idle_percent",
+            "iowait_percent", "irq"}.issubset(cpu)
+    # Automatic IPC is hidden when PMU initialization is unavailable.
+    assert cpu.get("ipc") is None or isinstance(cpu["ipc"], (int, float))
+    assert "pmu" not in cpu
     assert cpu.get("governor") is None or isinstance(cpu["governor"], str)
     assert cpu.get("boost") is None or isinstance(cpu["boost"], bool)
-    assert "irq" not in cpu
 PY
 
 if [ "$require_pmu" -eq 1 ]; then
@@ -1425,7 +1962,7 @@ PY
 fi
 
 if [ "$require_cpuidle" -eq 1 ]; then
-	"$armstat_bin" -a -s idle_state_usage0 -f json \
+	"$armstat_bin" --all -s idle_state_usage0 -f json \
 		-i "$sample_interval" -n "$sample_count" \
 		>"$tmp_dir/required-cpuidle-usage.json"
 	python3 - "$tmp_dir/required-cpuidle-usage.json" <<'PY'
@@ -1476,19 +2013,20 @@ assert len({len(row) for row in rows}) == 1
 assert all(cell != "-" for row in rows[1:] for cell in row)
 header = rows[0]
 assert {"freq", "busy_percent", "power"}.issubset(header)
-assert "idle_percent" not in header and "iowait_percent" not in header
-assert "ctx_switches" not in header and "energy" not in header
-assert "total_busy_percent" not in header
-assert "any_busy_min_percent" not in header
-assert "any_busy_max_percent" not in header
+assert {"idle_percent", "iowait_percent", "ctx_switches", "interrupts",
+        "soft_interrupts", "energy", "mem_bw", "total_busy_percent",
+        "any_busy_min_percent", "any_busy_max_percent"}.issubset(header), header
+assert "CPU" not in header and "Package" not in header
+assert not any(column.startswith(("cpu.", "package.", "summary."))
+               for column in header)
 assert header.index("freq") < header.index("busy_percent") < header.index("power")
 PY
 
 python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/samples.csv" \
 	--list-fields >/dev/null
 
-# Daily CPU output omits package aggregates and slowly changing configuration.
-"$armstat_bin" -a -f csv -i "$sample_interval" -n 1 \
+# Common CPU output omits package aggregates and slowly changing configuration.
+"$armstat_bin" --with-cpu -f csv -i "$sample_interval" -n 1 \
 	>"$tmp_dir/live.csv"
 python3 - "$tmp_dir/live.csv" <<'PY'
 import csv
@@ -1539,7 +2077,12 @@ assert len({len(row) for row in rows}) == 1
 scopes = {row[6] for row in rows[1:]}
 assert {"SUM", "PKG", "CPU"}.issubset(scopes), scopes
 assert {"cpu.min", "cpu.max", "cpu.governor", "cpu.boost"}.issubset(header)
-assert "summary.mem_bw" not in header
+assert "summary.mem_bw" in header
+assert {"package.freq", "package.busy_percent", "package.idle_percent",
+        "package.iowait_percent", "package.cpu_count"}.issubset(header)
+assert {"summary.idle_percent", "summary.iowait_percent",
+        "summary.ctx_switches", "summary.interrupts",
+        "summary.soft_interrupts"}.issubset(header)
 assert {"summary.total_busy_percent", "summary.any_busy_min_percent",
         "summary.any_busy_max_percent", "cpu.irq"}.issubset(header)
 for row in rows[1:]:
@@ -1804,9 +2347,6 @@ PY
 if [ "$soak_iterations" -gt 0 ]; then
 	set -- "$armstat_bin" -S -a -f json -i "$soak_interval" \
 		-n "$soak_iterations"
-	if [ "$require_membw" -eq 1 ]; then
-		set -- "$@" -s all,membw
-	fi
 	if [ "$require_pmu" -eq 1 ]; then
 		set -- "$@" -I
 	fi

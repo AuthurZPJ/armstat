@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <dirent.h>
 #include <ctype.h>
 #include <errno.h>
@@ -19,6 +20,7 @@
 
 #include "cpu_inventory.h"
 #include "diagnostics.h"
+#include "sysfs_util.h"
 
 /*
  * cpu_catalog - Centralized CPU information store (private; access via the
@@ -60,6 +62,14 @@ static int cpu_filter_enabled;
 static int cpu_filter_count;
 static unsigned char cpu_filter_mask[MAX_CPUS];
 static int online_mask_valid;
+
+enum cpu_filter_keyword {
+	CPU_FILTER_KEYWORD_NONE = 0,
+	CPU_FILTER_KEYWORD_CORE,
+	CPU_FILTER_KEYWORD_PACKAGE,
+};
+
+static enum cpu_filter_keyword cpu_filter_keyword;
 
 int cpu_filter_contains(int cpu_id)
 {
@@ -143,6 +153,39 @@ struct cpu_range {
 	int end;
 };
 
+/*
+ * Find a CPU range separator in a token. Linux tools commonly use "0-3";
+ * accept the equally common "0..3" spelling as well. Mixing separators or
+ * repeating one is rejected. Returns 1 for a range, 0 for a single ID, and
+ * -1 for malformed range syntax.
+ */
+static int find_cpu_range_separator(char *token, char **separator,
+				    int *separator_len)
+{
+	char *dots = strstr(token, "..");
+	char *dash = strchr(token, '-');
+
+	*separator = NULL;
+	*separator_len = 0;
+	if (dots && dash)
+		return -1;
+	if (dots) {
+		if (strstr(dots + 2, ".."))
+			return -1;
+		*separator = dots;
+		*separator_len = 2;
+		return 1;
+	}
+	if (dash) {
+		if (strchr(dash + 1, '-'))
+			return -1;
+		*separator = dash;
+		*separator_len = 1;
+		return 1;
+	}
+	return 0;
+}
+
 static int compare_cpu_range(const void *lhs, const void *rhs)
 {
 	const struct cpu_range *left = lhs;
@@ -186,17 +229,23 @@ int parse_cpu_list_mask_with_total(const char *text, unsigned char *mask,
 	for (token = strtok_r(copy, ",", &saveptr);
 	     token;
 	     token = strtok_r(NULL, ",", &saveptr)) {
-		char *dash;
+		char *separator;
+		int separator_len;
+		int range_kind;
 		int start;
 		int end;
 
 		token = trim_token(token);
-		dash = strchr(token, '-');
-		if (dash) {
-			*dash = '\0';
-			if (strchr(dash + 1, '-') ||
-			    parse_cpu_number(trim_token(token), &start) < 0 ||
-			    parse_cpu_number(trim_token(dash + 1), &end) < 0 ||
+		range_kind = find_cpu_range_separator(token, &separator,
+						      &separator_len);
+		if (range_kind < 0)
+			goto fail;
+		if (range_kind > 0) {
+			*separator = '\0';
+			if (parse_cpu_number(trim_token(token), &start) < 0 ||
+			    parse_cpu_number(
+				    trim_token(separator + separator_len),
+				    &end) < 0 ||
 			    start > end)
 				goto fail;
 		} else {
@@ -306,7 +355,8 @@ static int parse_cpu_filter_list(const char *list)
 	char *saveptr = NULL;
 
 	if (!list || !*list || list_has_empty_token(list, 0)) {
-		diag_error("cpu.list_empty", NULL,
+		diag_error("cpu.list_empty",
+			   "pass real CPU IDs or ranges such as 0,1,4-7 or 0..3",
 			   "--cpu requires a non-empty CPU list");
 		return -1;
 	}
@@ -320,33 +370,45 @@ static int parse_cpu_filter_list(const char *list)
 	for (token = strtok_r(copy, ",", &saveptr);
 	     token;
 	     token = strtok_r(NULL, ",", &saveptr)) {
-		char *dash;
+		char *separator;
+		int separator_len;
+		int range_kind;
 		int start;
 		int end;
 
 		token = trim_token(token);
 		if (!*token) {
-			diag_error("cpu.list_empty_token", NULL,
+			diag_error("cpu.list_empty_token",
+				   "remove empty commas; pass e.g. 0,1,4-7 or 0..3",
 				   "--cpu contains an empty token");
 			free(copy);
 			return -1;
 		}
 
-		dash = strchr(token, '-');
-		if (dash) {
-			*dash = '\0';
-			if (strchr(dash + 1, '-')) {
-				diag_error("cpu.range_syntax", NULL,
-					   "invalid --cpu range '%s-%s'",
-					   token, dash + 1);
-				free(copy);
-				return -1;
-			}
+		range_kind = find_cpu_range_separator(token, &separator,
+						      &separator_len);
+		if (range_kind < 0) {
+			diag_error("cpu.range_syntax",
+				   "use a single start-end or start..end range, e.g. 0-3 or 0..3",
+				   "invalid --cpu range '%s'", token);
+			free(copy);
+			return -1;
+		}
+		if (range_kind > 0) {
+			const char *range_separator =
+				separator_len == 2 ? ".." : "-";
+
+			*separator = '\0';
 			if (parse_cpu_id_strict(trim_token(token), &start) < 0 ||
-			    parse_cpu_id_strict(trim_token(dash + 1), &end) < 0 ||
+			    parse_cpu_id_strict(
+				    trim_token(separator + separator_len),
+				    &end) < 0 ||
 			    start > end) {
-				diag_error("cpu.range_invalid", NULL,
-					   "invalid --cpu range");
+				diag_error("cpu.range_invalid",
+					   "use start <= end, e.g. 0-3 or 0..3; run 'armstat --probe' for topology",
+					   "invalid --cpu range '%s%s%s'",
+					   token, range_separator,
+					   separator + separator_len);
 				free(copy);
 				return -1;
 			}
@@ -359,7 +421,17 @@ static int parse_cpu_filter_list(const char *list)
 		} else {
 			if (parse_cpu_id_strict(token, &start) < 0 ||
 			    cpu_filter_add(start) < 0) {
-				diag_error("cpu.id_invalid", NULL,
+				if (strcasecmp(token, "core") == 0 ||
+				    strcasecmp(token, "package") == 0) {
+					diag_error("cpu.keyword_mixed",
+						   "use core or package alone, or list real CPU IDs/ranges such as 0,1,4-7 or 0..3",
+						   "--cpu keyword '%s' must be used alone",
+						   token);
+					free(copy);
+					return -1;
+				}
+				diag_error("cpu.id_invalid",
+					   "use real CPU IDs or ranges such as 0,1,4-7 or 0..3; run 'armstat --probe' for topology",
 					   "invalid --cpu id '%s'", token);
 				free(copy);
 				return -1;
@@ -369,7 +441,8 @@ static int parse_cpu_filter_list(const char *list)
 
 	free(copy);
 	if (cpu_filter_count <= 0) {
-		diag_error("cpu.list_no_ids", NULL,
+		diag_error("cpu.list_no_ids",
+			   "pass real CPU IDs or ranges such as 0,1,4-7 or 0..3",
 			   "--cpu did not contain any CPU IDs");
 		return -1;
 	}
@@ -473,6 +546,86 @@ static void recompute_catalog_counts(void)
 				cpu_catalog.tracked_count++] = i;
 		}
 	}
+}
+
+static const char *cpu_filter_keyword_name(enum cpu_filter_keyword keyword)
+{
+	return keyword == CPU_FILTER_KEYWORD_CORE ? "core" : "package";
+}
+
+/*
+ * Resolve --cpu core/package into one representative online CPU per core or
+ * package. Resolution is deferred into inventory initialization so parsing
+ * stays platform-independent and hotplug rescans can rebuild the selection.
+ */
+static int resolve_cpu_filter_keyword(void)
+{
+	unsigned char mask[MAX_CPUS];
+	struct {
+		int package_id;
+		int core_id;
+	} seen[MAX_CPUS];
+	int seen_count = 0;
+	int count = 0;
+
+	if (cpu_filter_keyword == CPU_FILTER_KEYWORD_NONE)
+		return 0;
+	memset(mask, 0, sizeof(mask));
+	for (int i = 0; i < cpu_catalog.present_count; i++) {
+		const struct cpu_desc *cpu = &cpu_catalog.cpus[i];
+		char path[256];
+		int package_id;
+		int core_id;
+		int duplicate = 0;
+
+		if (!cpu->online || cpu->cpu_id < 0 || cpu->cpu_id >= MAX_CPUS)
+			continue;
+		snprintf(path, sizeof(path),
+			 "/sys/devices/system/cpu/cpu%d/topology/core_id",
+			 cpu->cpu_id);
+		if (sysfs_read_int_checked(path, &core_id) < 0)
+			goto fail;
+		snprintf(path, sizeof(path),
+			 "/sys/devices/system/cpu/cpu%d/topology/physical_package_id",
+			 cpu->cpu_id);
+		if (sysfs_read_int_checked(path, &package_id) < 0)
+			goto fail;
+		/* Match topology.c fallbacks for kernels exposing -1 sentinels. */
+		if (core_id < 0)
+			core_id = cpu->cpu_id;
+		if (package_id < 0)
+			package_id = 0;
+
+		for (int j = 0; j < seen_count; j++) {
+			if (seen[j].package_id != package_id)
+				continue;
+			if (cpu_filter_keyword == CPU_FILTER_KEYWORD_PACKAGE ||
+			    seen[j].core_id == core_id) {
+				duplicate = 1;
+				break;
+			}
+		}
+		if (!duplicate) {
+			seen[seen_count].package_id = package_id;
+			seen[seen_count].core_id = core_id;
+			seen_count++;
+			mask[cpu->cpu_id] = 1;
+			count++;
+		}
+	}
+	if (count <= 0)
+		goto fail;
+	memcpy(cpu_filter_mask, mask, sizeof(cpu_filter_mask));
+	cpu_filter_count = count;
+	cpu_filter_enabled = 1;
+	return 0;
+
+fail:
+	diag_error("cpu.keyword_topology",
+		   "use explicit CPU IDs/ranges such as 0,1,4-7, or check /sys topology; run 'armstat --probe' for platform details",
+		   "--cpu %s requires readable Linux CPU topology files",
+		   cpu_filter_keyword_name(cpu_filter_keyword));
+	return -1;
 }
 
 static int read_online_cpu_mask(unsigned char *mask, int mask_len,
@@ -627,10 +780,13 @@ int cpu_catalog_init(void)
 int cpu_catalog_rebuild(void)
 {
 	struct cpu_catalog previous = cpu_catalog;
+	int keyword_active = cpu_filter_keyword != CPU_FILTER_KEYWORD_NONE;
 	int changed;
 
 	previous.online_count = cpu_catalog_online_count();
 	previous.tracked_count = cpu_catalog_tracked_count();
+	if (keyword_active)
+		cpu_filter_enabled = 0;
 	do_catalog_scan();
 	if (!online_mask_valid) {
 		for (int i = 0; i < cpu_catalog.present_count; i++) {
@@ -645,6 +801,15 @@ int cpu_catalog_rebuild(void)
 			cpu_catalog.detected_online_count =
 				previous.detected_online_count;
 		recompute_catalog_counts();
+	}
+	if (keyword_active) {
+		if (resolve_cpu_filter_keyword() == 0) {
+			recompute_catalog_counts();
+		} else {
+			/* Keep the previous representative mask on transient errors. */
+			cpu_filter_enabled = 1;
+			recompute_catalog_counts();
+		}
 	}
 	restore_topology_attributes(&previous);
 
@@ -696,15 +861,42 @@ int cpu_catalog_tracked_count(void)
 int set_cpu_inventory_filter(const char *cpu_list)
 {
 	if (!cpu_list) {
+		cpu_filter_keyword = CPU_FILTER_KEYWORD_NONE;
 		cpu_filter_enabled = 0;
 		cpu_filter_count = 0;
 		memset(cpu_filter_mask, 0, sizeof(cpu_filter_mask));
 		return 0;
 	}
 	if (!*cpu_list) {
-		diag_error("cpu.filter_empty", NULL,
+		diag_error("cpu.filter_empty",
+			   "pass real CPU IDs or ranges such as 0,1,4-7 or 0..3, or use core/package",
 			   "--cpu filter must not be empty");
 		return -1;
+	}
+
+	{
+		const char *start = cpu_list;
+		const char *end = cpu_list + strlen(cpu_list);
+		size_t length;
+
+		while (start < end && isspace((unsigned char)*start))
+			start++;
+		while (end > start && isspace((unsigned char)end[-1]))
+			end--;
+		length = (size_t)(end - start);
+		if (length == 4 && strncasecmp(start, "core", 4) == 0)
+			cpu_filter_keyword = CPU_FILTER_KEYWORD_CORE;
+		else if (length == 7 &&
+			 strncasecmp(start, "package", 7) == 0)
+			cpu_filter_keyword = CPU_FILTER_KEYWORD_PACKAGE;
+		else
+			cpu_filter_keyword = CPU_FILTER_KEYWORD_NONE;
+	}
+	if (cpu_filter_keyword != CPU_FILTER_KEYWORD_NONE) {
+		cpu_filter_enabled = 0;
+		cpu_filter_count = 0;
+		memset(cpu_filter_mask, 0, sizeof(cpu_filter_mask));
+		return 0;
 	}
 
 	if (parse_cpu_filter_list(cpu_list) < 0) {
@@ -737,6 +929,11 @@ int init_cpu_inventory(void)
 	if (cpu_catalog_init() != 0)
 		return -1;
 
+	if (cpu_filter_keyword != CPU_FILTER_KEYWORD_NONE) {
+		if (resolve_cpu_filter_keyword() < 0)
+			return -1;
+		recompute_catalog_counts();
+	}
 	inventory_build();
 	if (cpu_filter_enabled && cpu_inv.tracked_count <= 0) {
 		diag_error("cpu.filter_no_match",
@@ -922,6 +1119,7 @@ void cleanup_cpu_inventory(void)
 	cpu_catalog_cleanup();
 	pending_tracked_valid = 0;
 	pending_tracked_count = 0;
+	cpu_filter_keyword = CPU_FILTER_KEYWORD_NONE;
 	cpu_filter_enabled = 0;
 	cpu_filter_count = 0;
 	memset(cpu_filter_mask, 0, sizeof(cpu_filter_mask));
