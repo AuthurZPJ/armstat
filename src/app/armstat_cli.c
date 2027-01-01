@@ -781,6 +781,12 @@ static int parse_positive_double_arg(const char *option, const char *arg,
 	char *end = NULL;
 	double parsed;
 
+	if (!arg) {
+		diag_error("cli.interval_range",
+			   "use a value between 0.000001 and 31536000 seconds",
+			   "%s requires a value", option);
+		return -1;
+	}
 	errno = 0;
 	parsed = strtod(arg, &end);
 	if (errno || end == arg || (end && *end) ||
@@ -802,6 +808,12 @@ static int parse_non_negative_int_arg(const char *option, const char *arg,
 	char *end = NULL;
 	long parsed;
 
+	if (!arg) {
+		diag_error("cli.non_negative_integer",
+			   "use a non-negative integer",
+			   "%s requires a value", option);
+		return -1;
+	}
 	errno = 0;
 	parsed = strtol(arg, &end, 10);
 	if (errno || end == arg || (end && *end) ||
