@@ -193,28 +193,35 @@ before averaging; missing CPUs are not counted as zero.
 ### PMU
 
 PMU collection is independent of raw counter display. Common views (default,
-`-S`, `-a`, `-s all`, and the `-s cpu` shortcut) attempt IPC using
+`-S`, `-a`/`--with-cpu`, `-s all`, and the `-s cpu` shortcut) attempt IPC using
 `cycles,instructions`; automatic IPC adds neither raw counter columns nor row
 scopes. This needs 2N perf descriptors for N selected CPUs. If any CPU group
 fails startup, all automatic counters are closed and IPC is hidden; only `-d`
-reports the failure. `-H ipc` suppresses automatic collection. Other whitelists
-collect IPC only when selected. `-P`/`--no-perf` prevents PMU initialization and
-skips perf probing in `--probe`; explicit PMU/IPC requests conflict with it
-regardless of option order. Busy/Idle source rules remain unchanged.
+reports the failure. `-H ipc` suppresses automatic collection and hides
+explicitly computed IPC. Other whitelists collect IPC only when selected.
+`-P`/`--no-perf` prevents PMU initialization and skips perf probing in
+`--probe`; explicit PMU/IPC requests conflict with it regardless of option
+order. Busy/Idle source rules remain unchanged.
 
 Explicit `-I`, `-p`, or IPC field/group requests retain diagnostics and
 unavailable columns. `-p` appends requested raw event columns after selected
-base fields and suppresses automatic IPC; `-I` displays raw cycles/instructions
-and IPC; an IPC selection alone does not display raw counts. Without an explicit
-`-s`, `-p` and `-I` keep common SUM columns and include common CPU rows when CPU
-rows are emitted: `-p cycles` shows raw cycles plus common SUM/CPU columns
-without IPC, and adding `-I` adds IPC and raw cycles/instructions. With `-H all`,
-`-H all -I` retains only IPC and raw cycles/instructions, while
-`-H all -p cycles` retains only the requested raw event. Custom `-p` lists
-suppress automatic IPC unless it is explicitly requested, in which case
-cycles/instructions are added. After automatic startup succeeds, subsequent
-invalid reads leave IPC visible as unavailable, so PMU validity changes alone
-do not alter CSV columns.
+base fields and suppresses the automatic PMU discovery path, but a custom list
+whose literal tokens include both `cycles` and `instructions` (comma-separated,
+optional whitespace) still computes IPC for the selected summary and CPU scope;
+no events are appended and automatic PMU discovery remains off.
+`-p cycles,instructions` therefore shows raw counts plus IPC; `-p cycles`,
+`-p instructions`, and `-p 0x11,instructions` do not compute IPC. `-I` or an
+explicit IPC selection supplies a missing baseline event and shows raw
+cycles/instructions and IPC; an IPC selection alone does not display raw counts.
+Without an explicit `-s`, `-p` and `-I` keep common SUM columns and include
+common CPU rows when CPU rows are emitted: `-p cycles` shows raw cycles plus
+common SUM/CPU columns without IPC, while `-p cycles,instructions` also includes
+IPC. With `-H all`, `-H all -I` retains only IPC and raw
+cycles/instructions, while `-H all -p cycles` retains only the requested raw
+event. If PMU initialization fails for a custom `-p` list, explicit-`-p`
+diagnostics still apply and the selected raw/IPC columns remain unavailable.
+After automatic startup succeeds, subsequent invalid reads leave IPC visible as
+unavailable, so PMU validity changes alone do not alter CSV columns.
 
 Perf groups are opened per selected CPU. Each interval count is
 `round(Δcount * Δtime_enabled / Δtime_running)` using exact integer arithmetic.
@@ -335,43 +342,70 @@ The registry currently has 58 fields: package 6 (all uncommon), summary 24
 (17 common, 7 uncommon), and CPU 28 (18 common, 10 uncommon); 35 fields are
 common. Common fields are present only when their source exists: `uncore_freq`
 needs a unique devfreq source, temperature slots need discovered sensors, LPI
-states need discovered cpuidle states, and IPC needs successful automatic PMU
-initialization. `-P` hides IPC; `-H` can hide any selected field or group.
+states need discovered cpuidle states, and IPC needs the cycles/instructions
+pair to succeed. `-P` hides IPC; `-H` can hide any selected field or group.
 
 | Invocation | SUM | CPU rows | Package rows | Uncommon columns |
 |---|---|---|---|---|
 | Default, `-S` | common SUM | no | no | no |
-| `-a` (no explicit `-s`) | common SUM | common CPU | no | no |
+| `-a`, `--with-cpu` (no explicit `-s`) | common SUM | common CPU | no | no |
 | `-s cpu` | none (see notes) | common CPU | no | no |
 | `-s all` | common + uncommon base, except `MemBW` | common + uncommon base | all 6 | summary Idle%/IOWait%/Energy/CtxSw/IRQs/SoftIRQs; CPU LPI usage/Idle%/IOWait% |
 | Explicit `-s` | requested | requested | requested | only requested |
 
-`-S` is summary mode: it emits only summary-scope fields and suppresses CPU and
-package sections even when `-a` or CPU/package fields are selected. `-S -a`
-therefore equals the common SUM view, and `-S -s all` emits the summary side of
-the full base view (common plus uncommon summary base fields) without package or
-CPU rows. A selection with no summary field under `-S` (for example `-S -s cpu`
-or `-S -s pkg`) fails startup validation.
+Groups that select CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`,
+`idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows; `-S` suppresses CPU/package rows
+and keeps summary-only fields. `cpu` is the CPU-only common shortcut (so
+`-S -s cpu` fails startup because no summary field is selected). `freq`, `idle`,
+`ipc`, and `pmu` are the row-enabling groups emphasized here:
 
-`-a` without an explicit `-s` emits common SUM plus common CPU rows, with no
-package rows. It includes Min/Max/Governor/Boost and Pkg/Core/Node; the uncommon
-summary Idle%/IOWait%/Energy/CtxSw/IRQs/SoftIRQs, CPU LPI usage/Idle%/IOWait%,
-all package-scope fields and package rows, MemBW, and raw PMU remain excluded
-unless requested. `-J` adds Energy.
+- `-s freq` emits summary and CPU current-frequency rows; `-s freq-config`
+  emits CPU configuration rows.
+- `-s idle` emits summary and CPU Busy/Idle/IOWait/LPI rows; `-s idle-usage`
+  emits CPU LPI usage rows; `-s core`/`-s numa` emit CPU identity rows.
+- `-s ipc` emits summary and CPU IPC using the cycles/instructions pair, with no
+  raw PMU columns; `-s pmu` emits summary and CPU raw PMU columns.
+- `cpu` is the CPU-only common shortcut; `power`, `temp`, `sysstat`, `membw`,
+  and `energy` remain summary-only groups. `-s pkg`/`-s package` select package
+  rows only.
+
+Consequently `-s freq,idle` emits both summary and CPU rows. `-S -s freq,idle`
+is summary-only, but each discovered LPI state adds a column and makes it wide
+on platforms with many states; reliable narrow summaries are `-S -s freq`
+(typically under 80 columns, even with UncoreFreq) and
+`-S -s summary_freq_mhz,busy_percent`. `-s cpu,freq` and other explicit unions
+remain valid; `-s cpu` alone stays CPU-only. `enables_cpu_rows` in
+`--list -f json` records this group-to-row rule.
+
+`-S` is summary mode: it emits only summary-scope fields and suppresses CPU and
+package sections even when `-a`/`--with-cpu`, `-s freq`, `-s idle`, `-s ipc`, or
+`-s all` would otherwise add CPU rows. `-S -a` therefore equals the common SUM
+view; `-S -s freq`, `-S -s idle`, `-S -s ipc`, and `-S -s all` emit only their
+summary fields. A selection with no summary field under `-S` (for example
+`-S -s cpu` or `-S -s pkg`) fails startup validation.
+
+`-a` is also available as `--with-cpu`; the former `--all` long option is no
+longer accepted. Without an explicit `-s`, `-a`/`--with-cpu` emits common SUM
+plus common CPU rows, with no package rows. It includes Min/Max/Governor/Boost
+and Pkg/Core/Node; the uncommon summary
+Idle%/IOWait%/Energy/CtxSw/IRQs/SoftIRQs, CPU LPI usage/Idle%/IOWait%, all
+package-scope fields and package rows, MemBW, and raw PMU remain excluded unless
+requested. `-J` adds Energy.
 
 `-s cpu` is the CPU-only shortcut: it selects common CPU columns and rows
-without a SUM row, and automatic IPC still applies to the CPU columns. It
-preserves explicit `-H` exclusions. Independent `-J`, `-I`, and `-p` requests
-add their required summary and raw-PMU columns: `-s cpu -J` includes summary
-Energy, `-s cpu -I` includes summary IPC plus raw cycles/instructions, and
+without a SUM row, and IPC still applies to the CPU columns. It preserves
+explicit `-H` exclusions. Independent `-J`, `-I`, and `-p` requests add their
+required summary and raw-PMU columns: `-s cpu -J` includes summary Energy,
+`-s cpu -I` includes summary IPC plus raw cycles/instructions, and
 `-s cpu -p ...` appends the requested raw events.
 
-`-s all` selects the full base view: all six package-scope fields, summary common and
-uncommon base fields, and CPU common and uncommon base fields. It includes
-Idle%, IOWait%, Energy, CtxSw, IRQs, SoftIRQs, LPI usage, CPU Idle%/IOWait%,
-configuration, and package rows. It never enables MemBW or raw PMU counters;
-use `-s all,membw` (or `-s membw`/`-s mem_bw`) and `-p`/`-I` for those. `-s all`
-attempts automatic IPC; `-P` removes it and `-H` hides named fields or groups.
+`-s all` is still the full base view (the name is unchanged; it is not
+`--all`): all six package-scope fields, summary common and uncommon base fields,
+and CPU common and uncommon base fields. It includes Idle%, IOWait%, Energy,
+CtxSw, IRQs, SoftIRQs, LPI usage, CPU Idle%/IOWait%, configuration, and package
+rows. It never enables MemBW or raw PMU counters; use `-s all,membw` (or
+`-s membw`/`-s mem_bw`) and `-p`/`-I` for those. `-s all` attempts IPC with the
+cycles/instructions pair; `-P` removes it and `-H` hides named fields or groups.
 
 Package fields are `pkg_id` (`Pkg`), `pkg_freq_mhz`, `pkg_busy_percent`,
 `pkg_idle_percent`, `pkg_iowait_percent`, and `pkg_cpu_count` (`CPUs`), in that
@@ -384,51 +418,65 @@ the common default; common fields are not added automatically. Repeated `-s`
 options extend that whitelist, including the full `-s all` selection, without
 restoring unrelated groups hidden by `-H` (including explicitly requested PMU,
 IPC, or energy fields); explicitly selecting a hidden group or field restores
-it. A later `-a` does not switch an explicit selection to the common view: it
-keeps the existing live-extension behavior (for example, `-s mem_bw -a` retains
-`mem_bw` and adds live columns; package rows, frequency configuration, and LPI
-usage are not added by that live extension, even if requested before it).
-`-a -s cpu` selects the CPU shortcut;
-`-s cpu -a` keeps the expanded live view.
+it. A later `-a` (or `--with-cpu`) does not switch an explicit selection to the
+common view: it keeps the existing live-extension behavior (for example,
+`-s mem_bw -a` retains `mem_bw` and adds live columns; package rows, frequency
+configuration, and LPI usage are not added by that live extension, even if
+requested before it). `-a -s cpu` selects the CPU shortcut; `-s cpu -a` keeps
+the expanded live view.
 
 `-J` adds `energy_joules` to common views: `-J`, `-J -a`, `-a -J`, and
 `-s cpu -J` include it. Without an explicit `-s`, `-p` and `-I` append raw PMU
 columns and retain common SUM columns; if CPU rows are emitted, they include
-common CPU columns too. `-p` suppresses automatic IPC, so `-p cycles` has raw
-cycles plus common SUM/CPU columns without IPC; adding `-I` requests IPC and
-adds raw instructions/cycles. `-I` alone adds raw cycles/instructions and IPC.
-`-P` hides IPC in common views and conflicts with explicit PMU/IPC requests.
-`-p`/`-I` append raw PMU columns after the selected base fields.
+common CPU columns too. A custom `-p` list whose literal tokens include both
+`cycles` and `instructions` (comma-separated, optional spaces) also computes IPC
+for the selected summary and CPU scope, without appending events or starting
+automatic PMU discovery. `-p cycles,instructions` therefore shows raw counts plus
+IPC; `-p cycles`, `-p instructions`, and `-p 0x11,instructions` do not compute
+IPC. `-I` or an explicit IPC selection supplies any missing baseline event and
+adds raw cycles/instructions and IPC where selected; `-s ipc` selects summary
+and CPU IPC without raw counts. `-P` hides IPC in common views and conflicts with
+explicit PMU/IPC requests. `-p`/`-I` append raw PMU columns after the selected
+base fields.
 
 `-H` hides the named groups or fields from the current selection, while a later
-explicit `-s` selection of that group/field restores it. A later `-a` clears
-field and row hide overrides and reapplies the view, so `-a -H cpu` removes CPU
-rows, `-a -H freq` removes `summary_freq_mhz` and CPU `freq_mhz` (while keeping
-other frequency-configuration fields), and `-H freq -a` shows Freq again.
-`-H all` clears every field, with order-sensitive outcomes:
+explicit `-s` selection of that group/field restores it. A later `-a` (or
+`--with-cpu`) clears field and row hide overrides and reapplies the view, so
+`-a -H cpu` removes CPU rows, `-a -H freq` removes `summary_freq_mhz` and CPU
+`freq_mhz` (while keeping other frequency-configuration fields), and
+`-H freq -a` shows Freq again. `-H all` clears every field, with order-sensitive
+outcomes:
 
 - `-H all` alone, `-a -H all`, `-J -H all`, and `-s cpu -H all` select no
   fields or PMU events. They fail normal startup validation with
   `runtime.no_output_columns` and do not produce an empty summary/CPU export.
-- `-H all -a` clears the all-hide and restores the common view; `-H all -a -J`
-  also includes Energy.
+- `-H all -a` (or `-H all --with-cpu`) clears the all-hide and restores the
+  common view; `-H all -a -J` also includes Energy.
 - `-H all -J` leaves only `Energy`; `-a -H all -J` also leaves only `Energy`;
   `-H all -I` leaves only IPC and its raw cycles/instructions; `-H all -p cycles`
   leaves only the requested raw PMU.
 - `-H all -s ...` clears the all-hide and applies the explicit selection.
 
-`--help` summarizes default/`-S` as the common SUM view and `-a` as common CPU
-columns/rows, lists the common SUM and CPU fields, notes that uncommon fields
-require `-s`, explains how `-J`/`-p`/`-I` extend common views, and keeps package
-rows explicit; its `-a` description points to `-s all` for uncommon fields and
-package rows.
+`--help` summarizes default/`-S` as the common SUM view and `-a`/`--with-cpu` as
+common CPU columns/rows, lists the common SUM and CPU fields, explains that
+groups that select CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`,
+`idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows while `-S` suppresses
+CPU/package rows and keeps summary-only fields, notes that uncommon fields require `-s`,
+explains `-s all` exceptions for MemBW/raw PMU, that `-p cycles,instructions`
+enables IPC while the requested raw PMU columns remain shown (single-event or
+nonliteral lists do not), and how `-J`/`-p`/`-I` extend common views; it also
+notes that the former `--all` is now `--with-cpu`, keeps package rows explicit,
+and includes the narrow-terminal recipe: `-S -s freq` (or `-S -s freq,idle` when
+few LPI states exist) or `-s`/`-H`. Its `-a` description points to `-s all` for
+uncommon fields and package rows.
 
 Group names are case-insensitive and take precedence over exact stable IDs,
 which take precedence over text/JSON aliases. Shared aliases select fields
-without expanding row scopes. Stable CPU field IDs and the `cpu`, `core`,
-`numa`, `freq-config`, and `idle-usage` groups enable CPU rows; package field
-IDs and `pkg`/`package` enable package rows. CPU-only aliases such as `Min`,
-`Governor`, and `lpi0_usage` also enable CPU rows.
+without expanding row scopes. Groups that select CPU rows (`cpu`, `core`,
+`numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows;
+`-S` suppresses CPU/package rows and keeps summary-only fields. Stable CPU field
+IDs and CPU-only aliases such as `Min`, `Governor`, and `lpi0_usage` also enable
+CPU rows. Package field IDs and `pkg`/`package` enable package rows.
 
 CPU filtering retains the selected-CPU SUM alongside expanded CPU rows; the
 `-s cpu` shortcut stays CPU-only, and package rows follow selection. Global
@@ -469,7 +517,7 @@ remain unchanged.
 The default common SUM table therefore has `Timestamp` and `SUM` row keys,
 followed by the selected common summary headers in reading order: `Freq[MHz]`,
 `UncoreFreq[MHz]`, `Busy%`, `IPC[insn/cyc]`, `Power[mW]`, discovered temperature
-labels, and `LPI-0`...`LPI-N`. With `-a`, text uses interval blocks: a SUM section
+labels, and `LPI-0`...`LPI-N`. With `-a`/`--with-cpu`, text uses interval blocks: a SUM section
 with that common order, then a CPU section whose `CPU` row key is followed by
 `Pkg`, `Core`, `Node`, `Freq`, `Min`, `Max`, `Governor`, `Boost`, `Busy%`, `IPC`,
 and discovered `LPI-0`...`LPI-N` in that order. `-J` adds `Energy[J]` at its
@@ -493,7 +541,25 @@ every N samples, while `-N 0` prints only at startup and on layout changes.
 Pipes, redirection, and terminals without usable dimensions use that latter
 behavior by default. `--quiet-all` suppresses interval headers in all cases.
 
-`-D`/`--Dump` is a separate diagnostic text format. It collects the backend's
+**Narrow terminals.** Default columns are unchanged. With eight discovered LPI
+states, the default SUM table is about 163 columns wide and `-a`/`-s cpu` about
+185; discovered temperature slots can widen it further. Reliable narrow recipes
+are `-S -s freq` (typically under 80 columns, even with UncoreFreq) and
+`-S -s summary_freq_mhz,busy_percent`. `-S -s freq,idle` is useful when the
+platform exposes few LPI states; each discovered state adds a column, so eight
+states make it much wider. When interactive TTY text with automatic headers
+(not a pipe or redirection, not explicit `-N`, and not `--quiet-all`) has any
+emitted table wider than the terminal columns, armstat emits one stderr message
+via `diag_info` recommending `-S -s freq` or `-s`/`-H` to choose fewer columns;
+help also mentions `-S -s freq,idle` for few LPI states. With
+`--diagnostics=json` it is a single `info` JSON line. The hint does not change
+stdout or drop columns, and it is printed at most once per run. Pipes,
+redirection, explicit `-N`, and `--quiet-all` do not prompt. `-S -s ...`, exact
+field IDs, or `-H` can reduce width further. `-s freq,idle` is not a
+summary-only recipe because those groups select CPU rows.
+
+`-D`/`--Dump` is a separate diagnostic text format.
+ It collects the backend's
 available proc/sysfs sources once without sleeping, ignoring view/field
 selection; `-c` still limits CPUs. It includes cumulative procstat/schedstat
 and cpuidle counters, CPU configuration, memory-read bytes, and current
@@ -514,10 +580,13 @@ Use `-n 1` for a single measured interval.
 The top-level array contains one object per interval, with metadata and selected
 `summary`, `packages`, and `cpus` sections. Packages use `package` identity;
 CPUs use real Linux `cpu` IDs. Default mode and `-S` emit only summary with
-common SUM fields; `-a` adds `cpus` with common CPU fields and no packages;
-`-s all` also adds packages and uncommon base fields. Explicit selection controls
-the scopes: `-s pkg` (or `package`) and exact fields such as `pkg_freq_mhz`
-request package rows.
+common SUM fields; `-a`/`--with-cpu` adds `cpus` with common CPU fields and no
+packages; `-s all` also adds packages and uncommon base fields. Explicit
+selection controls the scopes: `-s pkg` (or `package`) and exact fields such as
+`pkg_freq_mhz` request package rows; groups that select CPU rows (`freq`,
+`idle`, `ipc`, `pmu`, `freq-config`, `idle-usage`, `core`, `numa`) emit both
+summary and CPU sections unless `-S` is used. Thus `-s freq,idle` includes CPU
+rows, while `-S -s freq,idle` is summary-only.
 CPU package topology remains available for identification and plotting.
 Summary temperature fields use keys `temp0`–`temp3` regardless of runtime
 text labels; CPU rows never include a temperature field.
@@ -530,8 +599,8 @@ first. Raw PMU columns are appended after selected base
 fields. Top-level section order is not a contract; consumers select sections by
 key. Default summary keys are `freq`, `uncore_freq` (when available),
 `busy_percent`, `ipc` (when automatic IPC succeeds), `power`, `temp0`–`temp3`
-(discovered slots), and `lpi0`–`lpi7` (discovered states), in that order. `-a`
-CPU common keys are `cpu`, `package`, `core`, `node`, `freq`, `min`, `max`,
+(discovered slots), and `lpi0`–`lpi7` (discovered states), in that order.
+`-a`/`--with-cpu` CPU common keys are `cpu`, `package`, `core`, `node`, `freq`, `min`, `max`,
 `governor`, `boost`, `busy_percent`, `ipc`, and `lpi0`–`lpi7` (when available).
 Summary `idle_percent`, `iowait_percent`, `ctx_switches`, `interrupts`,
 `soft_interrupts`, and CPU `lpi*_usage`, `idle_percent`, `iowait_percent` require
@@ -581,11 +650,13 @@ Use a conforming parser and select rows by identity.
 After metadata and identity columns, base columns are grouped summary, package,
 then CPU, with each scope's selected fields in registry order. Default CSV has
 `Scope` plus common SUM keys (`freq`, `uncore_freq` when available,
-`busy_percent`, `ipc`, `power`, `temp0`–`temp3`, `lpi0`–`lpi7`); `-a` uses mixed
-layout with common summary then common CPU fields (no package fields); `-s all`
-adds summary uncommon, all six package-scope, and CPU uncommon base columns. Raw PMU
-columns are appended after selected base fields. `-J` adds `energy` at its
-registry position among selected summary fields.
+`busy_percent`, `ipc`, `power`, `temp0`–`temp3`, `lpi0`–`lpi7`); `-a`/
+`--with-cpu` uses mixed layout with common summary then common CPU fields (no
+package fields); `-s all` adds summary uncommon, all six package-scope, and CPU
+uncommon base columns. Explicit groups that select CPU rows emit mixed
+summary/CPU rows unless `-S` is used; `-s freq,idle` is therefore not
+summary-only. Raw PMU columns are appended after selected base fields. `-J` adds
+`energy` at its registry position among selected summary fields.
 
 Scopes and ordered columns must match the first header. A capability-induced
 layout change returns an error before the affected interval; CPU membership
@@ -814,7 +885,12 @@ platform discovery succeeds.
 `--list` text prints built-in groups, exact fields (stable ID, scope, type,
 unit, text label, JSON key, groups), and PMU events; it adds the hint
 `Use -f json for field descriptions, JSON paths, availability, common flags,
-group roles, and PMU event semantics.` Text does not print a per-row `common`
+group roles, and PMU event semantics.` Its footer states that groups that select
+CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`, `idle`, `idle-usage`,
+`pmu`, `ipc`) add CPU rows while `-S` suppresses CPU/package rows and keeps
+summary-only fields, and that `-s all` selects the full base view with all base
+fields and package rows while MemBW and raw PMU remain opt-in. Text does not
+print a per-row `common`
 marker; JSON is the authoritative metadata view. JSON emits
 `list_schema_version: 2` with:
 
@@ -823,7 +899,9 @@ marker; JSON is the authoritative metadata view. JSON emits
   `included_in_all`, and `opt_in`. `cpu` is row-only (`field_group: null`,
   `row_group: "cpu"`); `pkg`/`package` is package-scoped; `pmu` and `membw` are
   opt-in and not included by `-a`/`-s all`; the `all` entry itself has
-  `included_in_all: false`.
+  `included_in_all: false`. `enables_cpu_rows` is true for `cpu`, `core`,
+  `numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, and `ipc`; selecting
+  one of those groups enables CPU rows unless `-S` keeps summary only.
 - `fields`: objects with `id`, `scope`, `type`, `unit` or null, `label`,
   `json_key`, `json_path`, `description`, `availability`, `common` (boolean),
   and `groups`. `json_path` is relative to one interval object
@@ -838,9 +916,14 @@ marker; JSON is the authoritative metadata view. JSON emits
   (`summary.pmu.<name>`, `cpus[].pmu.<name>`).
 - `notes`: nine strings covering group/selection rules, availability, PMU/CSV
   paths, group roles, the common default view, and schema-version reminders.
-  Note 8 states that default/`-S` show common SUM fields, `-a` adds common CPU
+  Note 2 now includes the group-to-row rule: groups that select CPU rows (`cpu`,
+  `core`, `numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`)
+  add CPU rows, `-S` suppresses CPU/package rows and keeps summary-only fields,
+  and `-s all` selects the full base view with package rows while MemBW/raw PMU
+  stay opt-in. Note 8 keeps the
+  common/default rule: default/`-S` show common SUM fields, `-a` adds common CPU
   fields, and `-s all` includes uncommon base fields while MemBW and raw PMU
-  remain opt-in.
+  remain opt-in (the `-a` long alias is `--with-cpu`).
 
 Fields and notes are emitted in human reading order. There are currently 58
 fields (35 common): package 6 (all uncommon; `Pkg`, `Freq`, `Busy%`, `Idle%`,
@@ -990,6 +1073,11 @@ platform behavior. The list schema requires a boolean `common` on each field
 and does not hard-code field IDs, counts, or common values; the interval schema
 must be regenerated when fields or their reading order change. `common`, field
 order, and default-view semantics remain within `list_schema_version: 2`;
+group `enables_cpu_rows` values, the updated group-row note, `--with-cpu`
+naming, and `-p` cycles/instructions IPC are metadata/CLI behavior within list
+v2 and interval v9, so no schema version bump or checked-in schema regeneration
+is needed for those P0 changes. `--list -f json` still reports 58 fields (35
+common), 16 groups, 17 PMU events, and 9 notes.
 JSON object member order is not semantically significant to validators, though
 the generated interval properties follow the registry's human reading order.
 The diagnostics schema validates each record independently and cannot prove a
@@ -1044,8 +1132,15 @@ MCP capture and bundle calls follow the CLI selection rules. With no selection
 arguments, `armstat_capture` and `armstat_bundle` collect the common SUM view
 only; pass `show` groups/fields (for example `show: "cpu"` for common CPU rows or
 `show: "all"` for the full base view), `hide`, `pmu_events`, and `ipc` to change
-the selection. `armstat_bundle` writes `fields.json` with the same `common`
-metadata. MCP captures write a temporary output file that is removed after
+the selection. `show` forwards to `-s`, so groups that select CPU rows (`cpu`,
+`core`, `numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`)
+include CPU rows; MCP has no `-S` switch, so use exact summary
+field IDs in `show` (or `hide: "cpu"`) when a summary-only capture is required.
+A `pmu_events` list naming both `cycles` and `instructions` likewise returns
+IPC; other lists do not imply it unless `ipc` is requested.
+`armstat_list` reports group metadata including `enables_cpu_rows` and the
+updated note 2; `armstat_bundle` writes `fields.json` with the same metadata.
+MCP captures write a temporary output file that is removed after
 parsing; MCP bundles write the requested evidence directory persistently. The
 adapter has no command-mode tool, does not implement telemetry itself, and
 requires ARM64 Linux
@@ -1211,8 +1306,8 @@ before using a binary from the checkout.
 | Environment | Available checks |
 |---|---|
 | ARM64 Linux | `make test` and `make target-test`; CI runs warnings-as-errors release tests, analyzer, ASan/UBSan, plot rendering, and target acceptance |
-| Non-ARM host | Host contract checks via `make O=/tmp/armstat-build test`; MCP self-test, schema check, list metadata, and schema validation examples are available. Target acceptance, NDJSON runtime, and real MCP probe/capture/bundle data are skipped or unavailable; render checks skip without matplotlib, and terminal tests require a working PTY |
-| Restricted agent sandbox | Use a writable `O=...` and a writable temporary directory for MCP capture/bundle tests; PTY/job-control tests can be environment-sensitive, so confirm failures against a normal terminal or ARM64 CI/target runs |
+| Non-ARM host | Host contract checks via `make O=/tmp/armstat-build test`; MCP self-test, schema check, list metadata, and schema validation examples are available. Target acceptance, NDJSON runtime, and real MCP probe/capture/bundle data are skipped or unavailable; render checks skip without matplotlib, and terminal tests (including narrow-terminal width-hint tests) require a working PTY |
+| Restricted agent sandbox | Use a writable `O=...` and a writable temporary directory for MCP capture/bundle tests; PTY/job-control tests and narrow-terminal width-hint tests can be environment-sensitive, so confirm failures against a normal terminal or ARM64 CI/target runs |
 
 Target hardware remains required for real PMU, idle, power, temperature, and
 bandwidth behavior; see [ARM64 target acceptance](#arm64-target-acceptance).
@@ -1242,8 +1337,10 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 The target test also checks options, output failures, probe text/JSON schema 2
 (identity, topology, idle names, cpufreq, candidates, sensors, PMU), raw-dump
 temperature rows, absent `cpu.temp`/`cpu_temp_c`, requested-event probes for
-`-p`/`-I`/`-s ipc`, no-perf JSON probe, list v2 JSON `common` metadata and field
-order, default and `-a` common field sets/order, text `groups=`,
+`-p`/`-I`/`-s ipc`, no-perf JSON probe, list v2 JSON `common` metadata, group
+`enables_cpu_rows`, footer and field order, `--help` P0 text, `--with-cpu`
+acceptance and `--all` rejection, `-s ipc` CPU IPC rows without raw PMU columns,
+default and `-a` common field sets/order, text `groups=`,
 `-o -` for interval/list/probe without a `-` file, probe under `-H all`,
 text/JSON/CSV, timestamps, missing values, resources, INT/TERM/HUP/QUIT shutdown
 at `-n 0`, bounded partial captures (JSON/NDJSON/CSV; fewer than N samples,

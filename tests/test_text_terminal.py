@@ -418,6 +418,82 @@ class TextTerminalTests(unittest.TestCase):
                     results.append(rows)
             self.assertEqual(results[0], results[1], fmt)
 
+    def test_narrow_terminal_hint_is_emitted_once_for_wide_default_view(self):
+        with Fixture(2, [], (24, 80)) as fixture:
+            first = fixture.emit()
+            second = fixture.emit()
+            fixture.finish()
+        self.assertIn("SUM", first)
+        self.assertIn("LPI-7[%]", first)
+        self.assertIn("SUM", second)
+        self.assertNotIn("wider than", first + second)
+        hints = [line for line in fixture.diagnostics if "wider than" in line]
+        self.assertEqual(len(hints), 1, fixture.diagnostics)
+        self.assertIn("80-column terminal", hints[0])
+        self.assertIn("-S -s freq", hints[0])
+        self.assertIn("-s/-H", hints[0])
+        self.assertEqual(fixture.stderr, b"")
+
+    def test_narrow_terminal_hint_absent_for_narrow_selection(self):
+        # -S -s freq is the reliable narrow summary: it has no LPI columns even
+        # when the target discovers cpuidle states.
+        with Fixture(1, ["-S", "-s", "freq"], (24, 80)) as fixture:
+            output = fixture.emit()
+            fixture.finish()
+        self.assertIn("SUM", output)
+        self.assertIn("Freq[MHz]", output)
+        self.assertNotIn("LPI-", output)
+        self.assertNotIn("wider than", output)
+        self.assertFalse(
+            [line for line in fixture.diagnostics if "wider than" in line],
+            fixture.diagnostics,
+        )
+
+        # A compact explicit summary selection also fits at 80 columns.
+        with Fixture(1, ["-S", "-s", "summary_freq_mhz,busy_percent"],
+                     (24, 80)) as fixture:
+            output = fixture.emit()
+            fixture.finish()
+        self.assertIn("SUM", output)
+        self.assertIn("Freq[MHz]", output)
+        self.assertIn("Busy%", output)
+        self.assertFalse(
+            [line for line in fixture.diagnostics if "wider than" in line],
+            fixture.diagnostics,
+        )
+
+    def test_narrow_terminal_hint_uses_json_diagnostics_when_requested(self):
+        with Fixture(1, ["--diagnostics=json"], (24, 80)) as fixture:
+            output = fixture.emit()
+            fixture.finish()
+        self.assertIn("SUM", output)
+        self.assertNotIn("wider than", output)
+        records = [json.loads(line) for line in fixture.diagnostics]
+        hints = [record for record in records if "wider than" in record.get("message", "")]
+        self.assertEqual(len(hints), 1, records)
+        self.assertEqual(hints[0]["diagnostic_schema_version"], 1)
+        self.assertEqual(hints[0]["level"], "info")
+        self.assertIn("80-column terminal", hints[0]["message"])
+        self.assertIn("-S -s freq", hints[0]["message"])
+        self.assertIn("-s/-H", hints[0]["message"])
+
+    def test_narrow_terminal_hint_suppressed_without_automatic_headers(self):
+        cases = [
+            (["--quiet-all"], (24, 80)),
+            (["-N", "0"], (24, 80)),
+            (["-N", "2"], (24, 80)),
+            ([], None),
+        ]
+        for args, size in cases:
+            with self.subTest(args=args, size=size), Fixture(2, args, size) as fixture:
+                fixture.emit()
+                fixture.emit()
+                fixture.finish()
+                self.assertFalse(
+                    [line for line in fixture.diagnostics if "wider than" in line],
+                    fixture.diagnostics,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

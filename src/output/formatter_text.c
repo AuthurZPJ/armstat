@@ -16,6 +16,7 @@
 #include "formatter.h"
 #include "formatter_machine.h"
 #include "formatter_section.h"
+#include "diagnostics.h"
 #include "aggregator.h"
 #include "pmu.h"
 #include "topology.h"
@@ -27,6 +28,7 @@ static int header_interval = TEXT_HEADER_AUTO;
 static int summary_screen_lines;
 static int previous_terminal_rows;
 static int previous_terminal_columns;
+static int narrow_terminal_noted;
 
 #define TEXT_COLUMN_GAP 2
 #define TEXT_ROW_KEY_WIDTH 5
@@ -154,8 +156,7 @@ static int read_text_terminal(struct text_terminal *terminal)
 	return 1;
 }
 
-static int text_screen_lines(const struct text_layout *layout,
-			     const struct text_terminal *terminal,
+static int text_layout_width(const struct text_layout *layout,
 			     int compact_summary, int include_pmu)
 {
 	int width = layout->row_key_width;
@@ -167,6 +168,15 @@ static int text_screen_lines(const struct text_layout *layout,
 	if (include_pmu)
 		for (int i = 0; i < layout->pmu_count; i++)
 			width += TEXT_COLUMN_GAP + layout->pmu_widths[i];
+
+	return width;
+}
+
+static int text_screen_lines(const struct text_layout *layout,
+			     const struct text_terminal *terminal,
+			     int compact_summary, int include_pmu)
+{
+	int width = text_layout_width(layout, compact_summary, include_pmu);
 
 	return terminal->columns > 0 ? (width - 1) / terminal->columns + 1 : 1;
 }
@@ -630,6 +640,31 @@ void serialize_text(const struct interval_record *rec)
 		build_text_layout(&cpu_layout, FIELD_SCOPE_CPU, rec);
 	automatic_headers = read_text_terminal(&terminal);
 
+	if (automatic_headers && !narrow_terminal_noted) {
+		int width = 0;
+
+		if (emit_summary)
+			width = text_layout_width(&summary_layout,
+						  compact_summary, 1);
+		if (emit_package) {
+			int candidate = text_layout_width(&package_layout, 0, 0);
+
+			if (candidate > width)
+				width = candidate;
+		}
+		if (emit_cpu) {
+			int candidate = text_layout_width(&cpu_layout, 0, 1);
+
+			if (candidate > width)
+				width = candidate;
+		}
+		if (width > terminal.columns) {
+			diag_info("Note: text table is %d columns wide, wider than the %d-column terminal; use -S -s freq or -s/-H to choose fewer columns.",
+				  width, terminal.columns);
+			narrow_terminal_noted = 1;
+		}
+	}
+
 	print_header = (!quiet_mode && iteration == 1);
 	if (!quiet_mode && header_interval > 0 &&
 	    iteration > 1 && (iteration - 1) % header_interval == 0)
@@ -762,6 +797,7 @@ void set_text_quiet(int quiet)
 	summary_screen_lines = 0;
 	previous_terminal_rows = 0;
 	previous_terminal_columns = 0;
+	narrow_terminal_noted = 0;
 }
 
 void set_text_header_interval(int interval)
@@ -770,6 +806,7 @@ void set_text_header_interval(int interval)
 	summary_screen_lines = 0;
 	previous_terminal_rows = 0;
 	previous_terminal_columns = 0;
+	narrow_terminal_noted = 0;
 }
 
 void cleanup_text_values(void)
@@ -779,4 +816,5 @@ void cleanup_text_values(void)
 		free(text_values[i].data);
 		memset(&text_values[i], 0, sizeof(text_values[i]));
 	}
+	narrow_terminal_noted = 0;
 }

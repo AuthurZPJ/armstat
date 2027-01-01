@@ -219,6 +219,23 @@ for early_option in --help --version --list; do
 	grep -F 'failed to finalize output' "$tmp_dir/full.stderr" >/dev/null
 done
 
+"$armstat_bin" --help >"$tmp_dir/help.txt"
+grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Migration: the former --all long option is now --with-cpu" "$tmp_dir/help.txt" >/dev/null
+if "$armstat_bin" --all >/dev/null 2>"$tmp_dir/removed-all.stderr"; then
+	echo "target-test removed --all long option unexpectedly succeeded" >&2
+	exit 1
+fi
+grep -F -- "unrecognized option" "$tmp_dir/removed-all.stderr" >/dev/null
+"$armstat_bin" --with-cpu --list >"$tmp_dir/with-cpu-list.txt" \
+	2>"$tmp_dir/with-cpu-list.stderr"
+test ! -s "$tmp_dir/with-cpu-list.stderr"
+grep -F -- "Built-in column groups:" "$tmp_dir/with-cpu-list.txt" >/dev/null
+
 python3 - "$armstat_bin" "$sample_interval" <<'PY'
 import subprocess
 import sys
@@ -689,6 +706,11 @@ groups = {group["name"]: group for group in data["groups"]}
 assert "cpu" in groups and "all" in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["pmu"]["opt_in"] is True
+for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
+             "idle-usage", "pmu", "ipc"):
+    assert groups[name]["enables_cpu_rows"] is True, name
+for name in ("package", "power", "temp", "sysstat", "membw", "energy", "all"):
+    assert groups[name]["enables_cpu_rows"] is False, name
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
@@ -904,7 +926,10 @@ def sample(path):
 
 ipc, cpu_ipc, custom = map(sample, sys.argv[1:])
 assert set(ipc["summary"]) == {"ipc"}
-assert "cpus" not in ipc and "packages" not in ipc
+assert ipc["cpus"] and all("ipc" in cpu for cpu in ipc["cpus"])
+assert all("pmu" not in cpu for cpu in ipc["cpus"])
+assert "pmu" not in ipc["summary"]
+assert "packages" not in ipc
 assert "summary" not in cpu_ipc and "packages" not in cpu_ipc
 assert cpu_ipc["cpus"] and all("ipc" in cpu for cpu in cpu_ipc["cpus"])
 assert all("pmu" not in cpu for cpu in cpu_ipc["cpus"])
@@ -1147,6 +1172,10 @@ with open(sys.argv[3], encoding="utf-8") as stream:
 assert listing["list_schema_version"] == 2
 groups = {group["name"]: group for group in listing["groups"]}
 assert groups["cpu"]["enables_cpu_rows"] is True
+assert groups["freq"]["enables_cpu_rows"] is True
+assert groups["idle"]["enables_cpu_rows"] is True
+assert groups["ipc"]["enables_cpu_rows"] is True
+assert groups["pmu"]["enables_cpu_rows"] is True
 assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in listing["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
@@ -1155,6 +1184,9 @@ PY
 grep -F 'Exact fields (stable ID' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups):' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups=temp' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- 'Groups that select CPU rows' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '-S suppresses CPU/package rows and keeps summary-only fields.' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in.' "$tmp_dir/list-option-output.txt" >/dev/null
 
 if "$armstat_bin" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
 	--out "$tmp_dir" 2>"$tmp_dir/output-directory.stderr"; then

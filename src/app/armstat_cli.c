@@ -97,7 +97,7 @@ static struct option long_options[] = {
 	{"Summary", no_argument, 0, 'S'},
 	{"Joules", no_argument, 0, 'J'},
 	{"ipc", no_argument, 0, 'I'},
-	{"all", no_argument, 0, 'a'},
+	{"with-cpu", no_argument, 0, 'a'},
 	{"no-perf", no_argument, 0, 'P'},
 	{"probe", no_argument, 0, OPT_PROBE},
 	{"diagnostics", required_argument, 0, OPT_DIAGNOSTICS},
@@ -182,16 +182,17 @@ static const struct column_group_desc column_groups[] = {
 	 "Per-CPU NUMA node identity fields; implies CPU rows.",
 	 FIELD_GROUP_NUMA, set_numa_columns, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
-	{"freq", {"freq"}, "Current frequency fields, including uncore frequency.",
-	 FIELD_GROUP_FREQ, enable_freq, COLUMN_GROUP_ROW_NONE, 0,
+	{"freq", {"freq"},
+	 "Current frequency fields, including uncore frequency; implies CPU rows.",
+	 FIELD_GROUP_FREQ, enable_freq, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"freq-config", {"freq-config"},
 	 "Per-CPU minimum/maximum frequency, governor, and boost state; implies CPU rows.",
 	 FIELD_GROUP_FREQ_CONFIG, enable_freq_config, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"idle", {"idle"},
-	 "Busy/Idle/IOWait utilization and idle-state (LPI) residency.",
-	 FIELD_GROUP_IDLE, set_idle_columns, COLUMN_GROUP_ROW_NONE, 0,
+	 "Busy/Idle/IOWait utilization and idle-state (LPI) residency; implies CPU rows.",
+	 FIELD_GROUP_IDLE, set_idle_columns, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"idle-usage", {"idle-usage"},
 	 "Per-CPU idle-state entry rates in entries per second; implies CPU rows.",
@@ -206,8 +207,8 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_TEMP, enable_temp, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{NULL, {"pmu"},
-	 "Explicit raw PMU counters; opt-in and not enabled by -a or -s all.",
-	 FIELD_GROUP_NONE, enable_pmu, COLUMN_GROUP_ROW_NONE, 0,
+	 "Explicit raw PMU counters; opt-in and not enabled by -a/--with-cpu or -s all; implies CPU rows.",
+	 FIELD_GROUP_NONE, enable_pmu, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_DISABLE_ONLY},
 	{"sysstat", {"sysstat", "irq"},
 	 "Context-switch and interrupt counts per interval.",
@@ -218,8 +219,8 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_MEMBW, enable_membw, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_DISABLE_ONLY},
 	{"ipc", {"ipc"},
-	 "Instructions per cycle from PMU cycles and instructions.",
-	 FIELD_GROUP_IPC, enable_ipc, COLUMN_GROUP_ROW_NONE, 0,
+	 "Instructions per cycle from PMU cycles and instructions; implies CPU rows.",
+	 FIELD_GROUP_IPC, enable_ipc, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"energy", {"energy", "joules"},
 	 "Estimated interval energy from sampled power.",
@@ -274,13 +275,19 @@ static void print_help(FILE *out)
 {
 	fprintf(out, "Usage: armstat [options] [-- command [args...]]\n");
 	fprintf(out, "\n");
-	fprintf(out, "Default: SUM common columns only (-S same). -a: SUM common + CPU common.\n");
+	fprintf(out, "Default: SUM common columns only (-S same). -a/--with-cpu: SUM common + CPU common.\n");
 	fprintf(out, "Common SUM: Freq, UncoreFreq, Busy%%, IPC, Power, Temp0-3, LPI-0..7.\n");
 	fprintf(out, "Common CPU: Pkg, Core, Node, Freq, Min, Max, Governor, Boost, Busy%%, IPC, LPI-0..7.\n");
 	fprintf(out, "Uncommon fields require -s: Idle%%, IOWait%%, Energy (-J also), MemBW, CtxSw/IRQs/SoftIRQs,\n");
-	fprintf(out, "LPI usage, CPU Idle%%/IOWait%%; -s all adds them except MemBW/raw PMU, which stay opt-in.\n");
+	fprintf(out, "LPI usage, CPU Idle%%/IOWait%%; -s all selects all base fields and package rows, while\n");
+	fprintf(out, "MemBW and raw PMU remain opt-in.\n");
+	fprintf(out, "Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc)\n");
+	fprintf(out, "add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
 	fprintf(out, "-J adds Energy to common views; -p/-I append raw PMU and include CPU common rows.\n");
+	fprintf(out, "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown.\n");
 	fprintf(out, "Package rows require -s pkg/package, a stable package field ID, or -s all.\n");
+	fprintf(out, "Narrow terminal: -S -s freq (or -S -s freq,idle) or -s/-H to choose fewer columns.\n");
+	fprintf(out, "Migration: the former --all long option is now --with-cpu; -s all remains the full base view.\n");
 	fprintf(out, "Text headers repeat to fit the terminal height by default.\n");
 	fprintf(out, "\nOptions:\n");
 	fprintf(out, "  -i, --interval <sec>   Measurement interval (default: 1.0)\n");
@@ -293,11 +300,11 @@ static void print_help(FILE *out)
 	fprintf(out, "      --quiet-all        Also suppress text headers, timestamps, and markers\n");
 	fprintf(out, "  -D, --Dump             Dump one raw proc/sysfs snapshot in text and exit\n");
 	fprintf(out, "  -S, --Summary          Summary mode (SUM only)\n");
-	fprintf(out, "  -a, --all              Add CPU common columns and rows (use -s all for uncommon fields and package rows)\n");
+	fprintf(out, "  -a, --with-cpu         Add CPU common columns and rows (use -s all for uncommon fields and package rows)\n");
 	fprintf(out, "  -f, --format <fmt>     Output format: text, json, ndjson, csv (--probe/--list: text or json)\n");
 	fprintf(out, "  -s, --show <items>     Show only selected groups or exact field names\n");
 	fprintf(out, "  -H, --hide <items>     Hide selected groups or exact field names\n");
-	fprintf(out, "  -p, --pmu-events <evts> Show raw PMU counters (add -I for IPC)\n");
+	fprintf(out, "  -p, --pmu-events <evts> Show raw PMU counters (cycles+instructions also enable IPC)\n");
 	fprintf(out, "  -I, --ipc              Enable cycles,instructions PMU + IPC columns\n");
 	fprintf(out, "  -J, --Joules           Show interval energy in Joules alongside power\n");
 	fprintf(out, "  -l, --list             List groups, exact fields, and PMU events (text or JSON)\n");
@@ -396,7 +403,8 @@ void list_counters(void)
 	print_column_group_lines(stdout);
 	printf("\n");
 	printf("Group names are case-insensitive. cpu alone selects its usual live metrics.\n");
-	printf("freq/idle select summary metrics; add cpu for per-CPU rows.\n");
+	printf("Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
+	printf("-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in.\n");
 	printf("\nExact fields (stable ID; scope; type; unit; text label; JSON key; groups):\n");
 	for (int i = 0; i < field_count; i++) {
 		format_list_groups(fields[i].group_mask, groups, sizeof(groups));
@@ -515,7 +523,7 @@ static void print_list_json_path(FILE *out, const struct field_desc *field)
 
 static const char *const list_json_notes[] = {
 	"Groups are case-insensitive and take precedence over stable field IDs and aliases.",
-	"Use -s/--show to select groups or fields and -H/--hide to exclude them; the first -s starts a new whitelist and repeated -s extends it.",
+	"Use -s/--show to select groups or fields and -H/--hide to exclude them; the first -s starts a new whitelist and repeated -s extends it. Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields; -s all selects the full base view with package rows and leaves MemBW/raw PMU opt-in.",
 	"Field availability lists special platform prerequisites; null means no special source requirement, but transient read failures can still yield null values.",
 	"Selected fields can still be unavailable for an interval; unavailable values are null in JSON and empty cells in CSV.",
 	"Raw PMU counters are selected with -p/--pmu-events or -I/--ipc. Counts are scaled interval deltas; summary counts require all selected CPUs; optional events depend on CPU PMU support.",
@@ -961,8 +969,10 @@ static void apply_column_group(const struct column_group_desc *group, int enable
 	if (group->all_policy == COLUMN_ALL_SKIP)
 		hide_all_override = enable ? 0 : 1;
 	if (enable) {
-		if (group->enables_cpu_rows)
+		if (group->enables_cpu_rows) {
 			set_cpu_row_hide_override(0);
+			enable_cpu(1);
+		}
 		if (group->row_group == COLUMN_GROUP_ROW_PACKAGE)
 			set_package_row_hide_override(0);
 	} else {
@@ -974,9 +984,6 @@ static void apply_column_group(const struct column_group_desc *group, int enable
 	group->apply(enable);
 	if (enable && (group->field_group_mask & FIELD_GROUP_IPC))
 		ipc_selection_explicit = 1;
-	if (enable && (group->field_group_mask &
-	    (FIELD_GROUP_FREQ_CONFIG | FIELD_GROUP_IDLE_USAGE)))
-		enable_cpu(1);
 	set_group_field_overrides(group->field_group_mask, enable, enable);
 }
 
@@ -1708,6 +1715,31 @@ static int selected_ipc_fields(void)
 	return 0;
 }
 
+static void find_pmu_baseline_events(const char *events,
+				     int *has_cycles, int *has_instructions)
+{
+	const char *p = events;
+
+	*has_cycles = 0;
+	*has_instructions = 0;
+	while (p && *p) {
+		const char *start = p;
+		const char *next = strchr(p, ',');
+		const char *end = next ? next : p + strlen(p);
+
+		while (start < end && (*start == ' ' || *start == '\t'))
+			start++;
+		while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+			end--;
+		if ((end - start) == 6 && strncmp(start, "cycles", 6) == 0)
+			*has_cycles = 1;
+		if ((end - start) == 12 &&
+		    strncmp(start, "instructions", 12) == 0)
+			*has_instructions = 1;
+		p = next ? next + 1 : p + strlen(p);
+	}
+}
+
 int apply_default_pmu_events(struct armstat_options *opts)
 {
 	int explicit_ipc = opts->ipc_requested || ipc_selection_explicit;
@@ -1722,11 +1754,27 @@ int apply_default_pmu_events(struct armstat_options *opts)
 		return 0;
 	}
 
-	/* A custom raw event list must not silently acquire additional events. */
-	if (opts->pmu_events && !explicit_ipc)
-		set_ipc_field_availability(0);
+	/*
+	 * A custom raw event list must not silently acquire additional events.
+	 * IPC is still computable when the list already contains both baseline
+	 * events; otherwise it stays hidden unless IPC was explicitly requested.
+	 */
+	if (opts->pmu_events && !explicit_ipc) {
+		int has_cycles, has_instructions;
+
+		find_pmu_baseline_events(opts->pmu_events, &has_cycles,
+					 &has_instructions);
+		if (!has_cycles || !has_instructions)
+			set_ipc_field_availability(0);
+	}
 	want_ipc = selected_ipc_fields();
-	opts->pmu_auto = want_ipc && !explicit_ipc && !is_pmu_enabled();
+	/*
+	 * A custom -p list keeps pmu_events set while pmu_auto stays 0; do not
+	 * treat it as automatic IPC. Reapplying defaults to an already-automatic
+	 * view keeps pmu_auto set.
+	 */
+	opts->pmu_auto = want_ipc && !explicit_ipc && !is_pmu_enabled() &&
+			 (!opts->pmu_events || opts->pmu_auto);
 	if (!opts->pmu_events && (is_pmu_enabled() || want_ipc))
 		opts->pmu_events = "cycles,instructions";
 
@@ -1738,24 +1786,11 @@ int apply_default_pmu_events(struct armstat_options *opts)
 	if ((opts->ipc_requested || (ipc_selection_explicit && want_ipc)) &&
 	    opts->pmu_events) {
 		static char merged[512];
-		int has_cycles = 0, has_instructions = 0;
+		int has_cycles, has_instructions;
 		int written = 0;
-		const char *p = opts->pmu_events;
 
-		while (*p) {
-			const char *start = p;
-			const char *next = strchr(p, ',');
-			const char *end = next ? next : p + strlen(p);
-			while (start < end && (*start == ' ' || *start == '\t'))
-				start++;
-			while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
-				end--;
-			if ((end - start) == 6 && strncmp(start, "cycles", 6) == 0)
-				has_cycles = 1;
-			if ((end - start) == 12 && strncmp(start, "instructions", 12) == 0)
-				has_instructions = 1;
-			p = next ? next + 1 : p + strlen(p);
-		}
+		find_pmu_baseline_events(opts->pmu_events, &has_cycles,
+					 &has_instructions);
 
 		if (!has_cycles || !has_instructions) {
 			if (!has_cycles && !has_instructions)

@@ -41,9 +41,12 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
 
 | Change | Owning code | Main checks |
 |---|---|---|
-| Field, column group, list v2 metadata | [columns.c](src/output/columns.c) (`all_fields[]`, descriptions/availability, `common` flag, human reading order), getters in [formatter_values.c](src/output/formatter_values.c), CLI groups in [armstat_cli.c](src/app/armstat_cli.c) (`column_groups[]`, list JSON/text, `--help`) | `test_column_selection.c`, `test_runtime_smoke.c`, `test_cli_smoke.sh`, `--list -f json`, `make schema-check`, target tests |
-| Common default view and human reading order | `field_desc.common` and `all_fields[]` order in [columns.c](src/output/columns.c); `select_common_fields()`; common-view application in [armstat_cli.c](src/app/armstat_cli.c) (`apply_common_view`, `apply_cpu_only_selection`, explicit-`-a` live extension) | `test_common_default_view_matrix`, `test_parse_summary_all_keeps_common_summary_only`, `test_column_selection.c`, `test_cli_smoke.sh`, target tests, `make schema-check` |
-| CLI option or validation | [armstat_cli.c](src/app/armstat_cli.c): option table, parser/validators, help, diagnostics prescan, bundle/require-complete validation | `test_column_selection.c`, `test_cli_smoke.sh`, target tests |
+| Field, column group, list v2 metadata | [columns.c](src/output/columns.c) (`all_fields[]`, descriptions/availability, `common` flag, human reading order), getters in [formatter_values.c](src/output/formatter_values.c), CLI groups in [armstat_cli.c](src/app/armstat_cli.c) (`column_groups[]`, `enables_cpu_rows`, list JSON/text footer and note 2, `--help`) | `test_column_selection.c`, `test_runtime_smoke.c`, `test_cli_smoke.sh`, `--list -f json`, `make schema-check`, target tests |
+| Common default view and human reading order | `field_desc.common` and `all_fields[]` order in [columns.c](src/output/columns.c); `select_common_fields()`; common-view application in [armstat_cli.c](src/app/armstat_cli.c) (`apply_common_view`, `apply_cpu_only_selection`, explicit-`-a`/`--with-cpu` live extension) | `test_common_default_view_matrix`, `test_parse_summary_all_keeps_common_summary_only`, `test_column_selection.c`, `test_cli_smoke.sh`, target tests, `make schema-check` |
+| Group-to-row semantics and view option names | `column_groups[]` (`enables_cpu_rows`) and `apply_column_group()` in [armstat_cli.c](src/app/armstat_cli.c); `-a`/`--with-cpu` long option and removed `--all`; `-S` summary override; help/list footer and note 2 | `test_cpu_scope_groups_add_cpu_rows`, `test_cpu_scope_group_row_semantics`, `test_group_rows_respect_hide_and_repeated_show`, `test_cli_smoke.sh`, target tests |
+| Custom `-p` list IPC pair | `find_pmu_baseline_events()` and `apply_default_pmu_events()` in [armstat_cli.c](src/app/armstat_cli.c); literal `cycles`+`instructions` pair enables IPC while raw columns remain shown | `test_custom_pmu_baseline_pair_enables_ipc`, `test_custom_pmu_pair_failure_keeps_ipc_columns`, `test_runtime_smoke.c`; help/list/docs checks |
+| Narrow-terminal width hint | text layout width helper and `diag_info` hint in [formatter_text.c](src/output/formatter_text.c); help narrow-terminal recipe in [armstat_cli.c](src/app/armstat_cli.c) | `test_narrow_terminal_hint_is_emitted_once_for_wide_default_view`, `test_narrow_terminal_hint_absent_for_narrow_selection`, `test_narrow_terminal_hint_uses_json_diagnostics_when_requested`, `test_narrow_terminal_hint_suppressed_without_automatic_headers` in `test_text_terminal.py`; `test_cli_smoke.sh` help assertions |
+| CLI option or validation | [armstat_cli.c](src/app/armstat_cli.c): option table (`--with-cpu`, rejected `--all`), parser/validators, help, diagnostics prescan, bundle/require-complete validation | `test_column_selection.c`, `test_cli_smoke.sh`, target tests |
 | Structured diagnostics | [diagnostics.c](src/core/diagnostics.c), [diagnostics.h](src/core/diagnostics.h); result emission and mode selection in [armstat.c](src/app/armstat.c); option/prescan in [armstat_cli.c](src/app/armstat_cli.c) | `test_cli_smoke.sh`, target tests, `--diagnostics=json` examples in [schemas/README.md](schemas/README.md) |
 | Evidence bundle and manifest | [evidence.c](src/app/evidence.c), [evidence.h](src/app/evidence.h); bundle orchestration and probe sidecar in [armstat.c](src/app/armstat.c); [manifest schema](schemas/armstat-manifest-v1.schema.json) | target tests, `armstat-mcp --self-test`, `make schema-check` |
 | JSON Schemas and generator | [schemas/](schemas/), [schemas/README.md](schemas/README.md), [generate_schemas.py](scripts/generate_schemas.py) | `make schemas`, `make schema-check` (also part of `make test`) |
@@ -86,14 +89,36 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   and `all_fields[]` order in [columns.c](src/output/columns.c), applied by
   `select_common_fields()` and the CLI common-view paths. Adding or reordering a
   field, or changing its `common` flag, affects `--help`, `--list` JSON
-  (`common`, notes, and field order), default/`-S`/`-a`/`-s cpu`/`-s all`/`-J`/
-  `-p`/`-I`/`-P`/`-H all` behavior, interval schema property order, tests, and
-  all user/maintainer documents. Keep the `--help` common SUM/CPU summaries,
-  `--list` metadata, tests, generated schemas, and documents synchronized, and
-  run `make schema-check` (and `make schemas` when generated schema output
-  changes). Plot presets such as
-  `idle-lpi`/`sysstat` and CPU `idle`/`iowait` depend on uncommon fields, so
-  examples and docs must not imply default exports provide them.
+  (`common`, notes, and field order), default/`-S`/`-a`/`--with-cpu`/`-s cpu`/
+  `-s all`/`-J`/`-p`/`-I`/`-P`/`-H all` behavior, interval schema property order,
+  tests, and all user/maintainer documents. Keep the `--help` common SUM/CPU
+  summaries, `--list` metadata, tests, generated schemas, and documents
+  synchronized, and run `make schema-check` (and `make schemas` when generated
+  schema output changes). Plot presets such as `idle-lpi`/`sysstat` and CPU
+  `idle`/`iowait` depend on uncommon fields, so examples and docs must not
+  imply default exports provide them.
+- Group-to-row semantics are driven by `column_groups[].enables_cpu_rows` and
+  `apply_column_group()`: groups that select CPU rows (`cpu`, `core`, `numa`,
+  `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows, while
+  `-S` suppresses CPU/package rows and keeps summary-only fields. `cpu` is the
+  CPU-only shortcut, so `-S -s cpu` remains an empty-selection error. Keep the
+  `--help` wording, list text footer, JSON note 2, `--list` group metadata, and
+  selection tests synchronized; `-a`'s long option is `--with-cpu` and `--all`
+  must remain rejected. `-s all` is retained as the full base view with MemBW/raw
+  PMU opt-in.
+- Custom `-p` lists must not silently append events or start automatic PMU
+  discovery; a list containing both literal `cycles` and `instructions`
+  (whitespace-tolerant) enables IPC while raw cycles/instructions columns remain
+  shown, and single-event or nonliteral lists do not. Keep
+  `find_pmu_baseline_events()`, help/list wording, tests, and docs aligned.
+- Narrow-terminal hints are emitted once via `diag_info` from text width helpers
+  only for interactive TTY automatic headers; pipes/redirection, explicit `-N`,
+  and `--quiet-all` stay silent. Do not reduce the default columns; keep the
+  reliable `-S -s freq` (or `-S -s summary_freq_mhz,busy_percent`) recipe in
+  `--help`, README/man/reference, and the PTY width tests synchronized.
+  `-S -s freq,idle` is only a few-LPI-states option: the fixture's 77-column
+  result excluded LPI, and eight discovered states make it much wider (~150+
+  columns).
 - Keep shared metadata single-sourced (field/group tables, probe report fields,
   plot helpers) and split long dispatch/parsing functions before extending
   them; do not add parallel lists that can drift.

@@ -44,6 +44,14 @@ grep -F -- "Default: SUM common columns only" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Common CPU: Pkg, Core, Node" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Uncommon fields require -s" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p/-I append raw PMU" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s all selects all base fields and package rows, while" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "MemBW and raw PMU remain opt-in." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Migration: the former --all long option is now --with-cpu" "$tmp_dir/help.txt" >/dev/null
 "$armstat_bin" -f json -l >"$tmp_dir/list.json" 2>"$tmp_dir/list-json.stderr"
 test ! -s "$tmp_dir/list-json.stderr"
 python3 - "$tmp_dir/list.json" <<'PY'
@@ -61,6 +69,11 @@ assert groups["package"]["included_in_all"] is True
 assert groups["pmu"]["opt_in"] is True
 assert groups["pmu"]["included_in_all"] is False
 assert groups["all"]["included_in_all"] is False
+for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
+             "idle-usage", "pmu", "ipc"):
+    assert groups[name]["enables_cpu_rows"] is True, name
+for name in ("package", "power", "temp", "sysstat", "membw", "energy", "all"):
+    assert groups[name]["enables_cpu_rows"] is False, name
 assert all(group["description"] for group in data["groups"])
 fields = {field["id"]: field for field in data["fields"]}
 assert fields["summary_freq_mhz"]["scope"] == "summary"
@@ -113,6 +126,8 @@ assert pmu_events["cycles"]["json_paths"] == [
 assert "not bytes" in pmu_events["mem-read"]["description"]
 assert data["notes"] and all(isinstance(note, str) for note in data["notes"])
 assert any("common" in note for note in data["notes"])
+assert "Groups that select CPU rows" in data["notes"][1]
+assert "-S suppresses CPU/package rows and keeps summary-only fields" in data["notes"][1]
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
@@ -128,6 +143,9 @@ grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups):" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Use -f json for field descriptions" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "Groups that select CPU rows" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/list.txt" >/dev/null
+grep -F -- "-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in." "$tmp_dir/list.txt" >/dev/null
 for group in package core numa freq idle power temp ipc membw sysstat energy; do
 	grep -F -- "groups=$group" "$tmp_dir/list.txt" >/dev/null
 done
@@ -200,6 +218,14 @@ done
 for removed in --summary --joules --dump; do
 	expect_cli_error "$removed"
 done
+expect_cli_error --all
+grep -F -- "unrecognized option" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error --all --help
+grep -F -- "unrecognized option" "$tmp_dir/cli.stderr" >/dev/null
+"$armstat_bin" --with-cpu -l >"$tmp_dir/with-cpu-list.txt" \
+	2>"$tmp_dir/with-cpu-list.stderr"
+test ! -s "$tmp_dir/with-cpu-list.stderr"
+grep -F -- "Built-in column groups:" "$tmp_dir/with-cpu-list.txt" >/dev/null
 expect_cli_error -P -I
 grep -F -- "--no-perf cannot be combined" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error -I -P

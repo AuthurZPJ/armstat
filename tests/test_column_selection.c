@@ -333,7 +333,8 @@ static void test_groups_ignore_case_and_separate_frequency_configuration(void)
 	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "min"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "governor"));
-	assert(section_emit_cpu() == 0);
+	assert(show_cpu == 1);
+	assert(section_emit_cpu() == 1);
 	assert(section_emit_package() == 0);
 
 	assert(parse_column_option("FREQ-CONFIG", 1) == 0);
@@ -346,6 +347,100 @@ static void test_groups_ignore_case_and_separate_frequency_configuration(void)
 	assert(parse_column_option("freq-config", 0) == 0);
 	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "min"));
+}
+
+static void test_cpu_scope_groups_add_cpu_rows(void)
+{
+	const char *groups[] = {
+		"cpu", "core", "numa", "freq", "freq-config", "idle",
+		"idle-usage", "pmu", "ipc",
+	};
+	const char *summary_groups[] = {"freq", "idle", "ipc"};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(groups); i++) {
+		clear_columns();
+		set_section_summary_mode(0);
+		set_section_default_summary_output(1);
+		assert(parse_column_option(groups[i], 1) == 0);
+		assert(show_cpu == 1);
+		assert(section_emit_cpu() == 1);
+		assert(section_emit_package() == 0);
+	}
+
+	/* freq: SUM and CPU frequency columns, CPU rows, no package rows. */
+	select_token("freq");
+	assert(show_cpu == 1 && show_freq == 1);
+	assert(section_emit_cpu() == 1 && section_emit_package() == 0);
+	assert(section_emit_default_summary() == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "min"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "governor"));
+
+	/* idle: SUM and CPU utilization columns plus CPU rows. */
+	select_token("idle");
+	assert(show_cpu == 1 && show_idle == 1 && show_iowait == 1);
+	assert(section_emit_cpu() == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "iowait_percent"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "busy_percent"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "iowait_percent"));
+
+	/* ipc: SUM and CPU IPC fields, CPU rows. */
+	select_token("ipc");
+	assert(show_cpu == 1 && show_ipc == 1);
+	assert(section_emit_cpu() == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ipc"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "ipc"));
+
+	/* pmu: raw PMU stays opt-in, but CPU rows are part of the view. */
+	select_token("pmu");
+	assert(show_pmu == 1 && show_cpu == 1);
+	assert(section_emit_cpu() == 1);
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
+
+	/* all: full base view still expands SUM, package, and CPU rows. */
+	select_token("all");
+	assert(show_cpu == 1 && show_package == 1);
+	assert(section_emit_cpu() == 1 && section_emit_package() == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "governor"));
+	assert(!show_pmu && !scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+
+	/* -S suppresses CPU rows at serialization while keeping SUM fields. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(summary_groups); i++) {
+		clear_columns();
+		set_section_summary_mode(1);
+		assert(parse_column_option(summary_groups[i], 1) == 0);
+		assert(section_is_summary_mode() == 1);
+		assert(section_emit_mixed_csv() == 0);
+		assert(any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	}
+	set_section_summary_mode(0);
+}
+
+static void test_group_rows_respect_hide_and_repeated_show(void)
+{
+	/* -H cpu after -s freq leaves the summary frequency view. */
+	select_token("freq");
+	assert(parse_column_option("cpu", 0) == 0);
+	assert(show_cpu == 0 && section_emit_cpu() == 0);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+
+	/* A later CPU-row group restores rows and clears the hide override. */
+	assert(parse_column_option("freq", 1) == 0);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+
+	/* -H freq hides the fields; the group's row switch stays enabled. */
+	select_token("freq");
+	assert(parse_column_option("freq", 0) == 0);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(section_has_output() == 0);
 }
 
 static void test_stable_ids_select_one_scope_and_aliases_keep_rows_opt_in(void)
@@ -502,6 +597,8 @@ int main(void)
 	test_hide_all_turns_off_explicit_pmu_and_ipc();
 	test_membw_requires_explicit_group_or_field_selection();
 	test_groups_ignore_case_and_separate_frequency_configuration();
+	test_cpu_scope_groups_add_cpu_rows();
+	test_group_rows_respect_hide_and_repeated_show();
 	test_stable_ids_select_one_scope_and_aliases_keep_rows_opt_in();
 	test_residency_and_usage_hiding_preserves_the_other_family();
 	test_requested_idle_states_exist_before_runtime_discovery();

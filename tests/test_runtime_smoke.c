@@ -565,11 +565,13 @@ static void test_canonical_long_options_replace_old_spellings(void)
 		{"armstat", "--export", "output", NULL},
 		{"armstat", "--dump", NULL},
 		{"armstat", "-O", "output", NULL},
+		{"armstat", "--all", NULL},
 	};
 	char *dump[] = {"armstat", "--Dump", NULL};
 	char *probe_before[] = {"armstat", "--probe", "-P", NULL};
 	char *probe_after[] = {"armstat", "-P", "--probe", NULL};
 	char *source[] = {"armstat", "-P", "--busy-source", "task-clock", NULL};
+	char *with_cpu[] = {"armstat", "--with-cpu", NULL};
 	struct armstat_options opts = parse_test_args(test_argc(canonical), canonical);
 
 	assert(opts.iterations == 9 && opts.header_interval == 2);
@@ -579,7 +581,8 @@ static void test_canonical_long_options_replace_old_spellings(void)
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "energy_joules"));
 	assert(opts.command_argv == NULL);
 	for (int i = 0; i < ARRAY_SIZE(old); i++)
-		assert_cli_error(old[i], NULL);
+		assert_cli_error(old[i],
+				 i == ARRAY_SIZE(old) - 1 ? "unrecognized option" : NULL);
 
 	/* This verifies raw-mode selection only; raw serialization has its own tests. */
 	opts = parse_test_args(test_argc(dump), dump);
@@ -590,6 +593,13 @@ static void test_canonical_long_options_replace_old_spellings(void)
 	assert(opts.probe_only == 1 && opts.no_perf == 1);
 	opts = parse_test_args(test_argc(source), source);
 	assert(opts.no_perf == 1 && get_busy_source_mode() == BUSY_SOURCE_TASK_CLOCK);
+	opts = parse_test_args(test_argc(with_cpu), with_cpu);
+	assert(opts.summary_mode == 0 && opts.pmu_auto == 1);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	assert(section_emit_package() == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 }
 
 static void test_no_perf_rejects_explicit_requests_in_both_orders(void)
@@ -1001,6 +1011,9 @@ static void test_automatic_ipc_success_preserves_selected_scopes(void)
 
 		assert(opts.pmu_auto == 1);
 		assert(strcmp(opts.pmu_events, "cycles,instructions") == 0);
+		assert(apply_default_pmu_events(&opts) == 0);
+		assert(opts.pmu_auto == 1);
+		assert(strcmp(opts.pmu_events, "cycles,instructions") == 0);
 		diagnostics = capture_pmu_startup(&opts, 0, &result);
 		assert(result == 0 && synthetic_pmu_init_calls == 1);
 		assert(synthetic_pmu_init_diagnostics == 0);
@@ -1208,6 +1221,248 @@ static void test_explicit_ipc_event_merge_and_hide_order(void)
 	assert(opts.ipc_requested == 1 && opts.pmu_auto == 0);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
+}
+
+static void test_custom_pmu_baseline_pair_enables_ipc(void)
+{
+	SINGLE_CPU_SERIALIZER_FIXTURE();
+	char *pair[] = {"armstat", "-p", "cycles,instructions", NULL};
+	char *spaced[] = {"armstat", "-p", " cycles , instructions ", NULL};
+	char *comma_space[] = {"armstat", "-p", "cycles, instructions", NULL};
+	char *reversed[] = {"armstat", "-p", "instructions,cycles", NULL};
+	char *extended[] = {
+		"armstat", "-p", "cycles,instructions,cache-misses", NULL,
+	};
+	char *missing_instructions[] = {"armstat", "-p", "cycles", NULL};
+	char *missing_cycles[] = {"armstat", "-p", "instructions", NULL};
+	char *raw_hex[] = {"armstat", "-p", "0x11,instructions", NULL};
+	char *cache_cycles[] = {"armstat", "-p", "cache-misses,cycles", NULL};
+	char *hidden_ipc[] = {
+		"armstat", "-H", "ipc", "-p", "cycles,instructions", NULL,
+	};
+	char *hidden_pmu[] = {
+		"armstat", "-p", "cycles,instructions", "-H", "pmu", NULL,
+	};
+	char *explicit_ipc[] = {
+		"armstat", "-I", "-p", "cycles,instructions", NULL,
+	};
+	char *ipc_group[] = {
+		"armstat", "-s", "ipc", "-p", "cycles,instructions", NULL,
+	};
+	char *summary[] = {
+		"armstat", "-S", "-p", "cycles,instructions", NULL,
+	};
+	char *cpu_only[] = {
+		"armstat", "-s", "cpu", "-p", "cycles,instructions", NULL,
+	};
+	char *freq_only[] = {
+		"armstat", "-s", "freq", "-p", "cycles,instructions", NULL,
+	};
+	struct {
+		char **argv;
+		int argc;
+		const char *events;
+		int show_pmu;
+		int summary_ipc;
+		int cpu_ipc;
+		int output_ipc;
+		int output_pmu;
+		int output_cpus;
+	} cases[] = {
+		{pair, 3, "cycles,instructions", 1, 1, 1, 2, 2, 1},
+		{spaced, 3, " cycles , instructions ", 1, 1, 1, 2, 2, 1},
+		{comma_space, 3, "cycles, instructions", 1, 1, 1, 2, 2, 1},
+		{reversed, 3, "instructions,cycles", 1, 1, 1, 2, 2, 1},
+		{extended, 3, "cycles,instructions,cache-misses", 1, 1, 1, 2, 2, 1},
+		{missing_instructions, 3, "cycles", 1, 0, 0, 0, 2, 1},
+		{missing_cycles, 3, "instructions", 1, 0, 0, 0, 2, 1},
+		{raw_hex, 3, "0x11,instructions", 1, 0, 0, 0, 2, 1},
+		{cache_cycles, 3, "cache-misses,cycles", 1, 0, 0, 0, 2, 1},
+		{hidden_ipc, 5, "cycles,instructions", 1, 0, 0, 0, 2, 1},
+		{hidden_pmu, 5, "cycles,instructions", 0, 1, 0, 1, 0, 0},
+		{explicit_ipc, 4, "cycles,instructions", 1, 1, 1, 2, 2, 1},
+		{ipc_group, 5, "cycles,instructions", 1, 1, 1, 2, 2, 1},
+		{summary, 4, "cycles,instructions", 1, 1, 0, 1, 1, 0},
+		{cpu_only, 5, "cycles,instructions", 1, 0, 1, 1, 2, 1},
+		{freq_only, 5, "cycles,instructions", 1, 0, 0, 0, 2, 1},
+	};
+
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct armstat_options opts =
+			parse_test_args(cases[i].argc, cases[i].argv);
+
+		assert(opts.pmu_auto == 0);
+		assert(strcmp(opts.pmu_events, cases[i].events) == 0);
+		assert(show_pmu == cases[i].show_pmu);
+		assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc") ==
+		       cases[i].summary_ipc);
+		assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc") ==
+		       cases[i].cpu_ipc);
+		/* Reapplying defaults keeps custom -p behavior unchanged. */
+		assert(apply_default_pmu_events(&opts) == 0);
+		assert(opts.pmu_auto == 0);
+		assert(strcmp(opts.pmu_events, cases[i].events) == 0);
+
+		reset_machine_state();
+		output = capture_stdout(emit_json_record, &args);
+		assert(count_output_matches(output, "\"ipc\":") ==
+		       cases[i].output_ipc);
+		assert(count_output_matches(output, "\"pmu\":") ==
+		       cases[i].output_pmu);
+		assert(count_output_matches(output, "\"cpus\":") ==
+		       cases[i].output_cpus);
+		free(output);
+	}
+}
+
+static void test_custom_pmu_pair_failure_keeps_ipc_columns(void)
+{
+	SINGLE_CPU_SERIALIZER_FIXTURE();
+	char *argv[] = {"armstat", "-p", "cycles,instructions", NULL};
+	struct armstat_options opts = parse_test_args(3, argv);
+	int result;
+	char *diagnostics;
+
+	assert(opts.pmu_auto == 0);
+	assert(strcmp(opts.pmu_events, "cycles,instructions") == 0);
+	diagnostics = capture_pmu_startup(&opts, -1, &result);
+	assert(result < 0 && synthetic_pmu_init_calls == 1);
+	assert(synthetic_pmu_init_diagnostics == 1);
+	assert(strcmp(synthetic_pmu_init_events, "cycles,instructions") == 0);
+	assert(strstr(diagnostics, "Warning: PMU init failed") != NULL);
+	assert(show_pmu == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ipc"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_ipc"));
+
+	reset_machine_state();
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	output = capture_stdout(emit_json_record, &args);
+	assert(strstr(output, "\"ipc\": null") != NULL);
+	assert(strstr(output, "\"pmu\": null") != NULL);
+	assert(strstr(output, "\"cpus\": [") != NULL);
+	free(output);
+	free(diagnostics);
+}
+
+static void test_cpu_scope_group_row_semantics(void)
+{
+	SINGLE_CPU_SERIALIZER_FIXTURE();
+	char *freq[] = {"armstat", "-s", "freq", NULL};
+	char *idle[] = {"armstat", "-s", "idle", NULL};
+	char *ipc[] = {"armstat", "-s", "ipc", NULL};
+	char *all[] = {"armstat", "-s", "all", NULL};
+	char *freq_idle[] = {"armstat", "-s", "freq,idle", NULL};
+	char *cpu_freq[] = {"armstat", "-s", "cpu,freq", NULL};
+	char *summary_freq[] = {"armstat", "-S", "-s", "freq", NULL};
+	char *summary_idle[] = {"armstat", "-S", "-s", "idle", NULL};
+	char *summary_ipc[] = {"armstat", "-S", "-s", "ipc", NULL};
+	char *freq_hide_cpu[] = {"armstat", "-s", "freq", "-H", "cpu", NULL};
+
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	rec.package_count = 1;
+	rec.packages[0].package_id = 0;
+	rec.packages[0].cpu_count = 1;
+
+	parse_test_args(3, freq);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	assert(section_emit_package() == 0);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"freq\":") == 2);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
+
+	parse_test_args(3, idle);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"busy_percent\":") == 2);
+	assert(count_output_matches(output, "\"idle_percent\":") == 2);
+	assert(count_output_matches(output, "\"iowait_percent\":") == 2);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
+
+	parse_test_args(3, ipc);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ipc\":") == 2);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
+
+	parse_test_args(3, all);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	assert(section_emit_package() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"packages\":") == 1);
+	assert(count_output_matches(output, "\"mem_bw\":") == 0);
+	assert(count_output_matches(output, "\"pmu\":") == 0);
+	assert(count_output_matches(output, "\"ctx_switches\":") == 1);
+	free(output);
+
+	parse_test_args(3, freq_idle);
+	assert(show_cpu == 1 && show_freq == 1 && show_idle == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"freq\":") == 2);
+	assert(count_output_matches(output, "\"busy_percent\":") == 2);
+	assert(count_output_matches(output, "\"idle_percent\":") == 2);
+	assert(count_output_matches(output, "\"iowait_percent\":") == 2);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
+
+	/* cpu,freq remains the union of the two groups' fields. */
+	parse_test_args(3, cpu_freq);
+	assert(show_cpu == 1 && show_freq == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"freq\":") == 2);
+	assert(count_output_matches(output, "\"busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
+
+	parse_test_args(4, summary_freq);
+	assert(section_is_summary_mode() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"freq\":") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
+
+	parse_test_args(4, summary_idle);
+	assert(section_is_summary_mode() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"idle_percent\":") == 1);
+	assert(count_output_matches(output, "\"iowait_percent\":") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	free(output);
+
+	parse_test_args(4, summary_ipc);
+	assert(section_is_summary_mode() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ipc\":") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	free(output);
+
+	parse_test_args(5, freq_hide_cpu);
+	assert(show_cpu == 0 && section_emit_cpu() == 0);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"freq\":") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	assert(count_output_matches(output, "\"packages\":") == 0);
+	free(output);
 }
 
 static void test_parse_summary_all_keeps_common_summary_only(void)
@@ -3431,6 +3686,9 @@ int main(int argc, char **argv)
 	test_explicit_pmu_failure_keeps_requested_columns();
 	test_pmu_init_failure_reports_errno_hint();
 	test_explicit_ipc_event_merge_and_hide_order();
+	test_custom_pmu_baseline_pair_enables_ipc();
+	test_custom_pmu_pair_failure_keeps_ipc_columns();
+	test_cpu_scope_group_row_semantics();
 	test_parse_summary_all_keeps_common_summary_only();
 	test_parse_all_ipc_enables_default_pmu_pair();
 	test_independent_metric_options_are_order_independent();

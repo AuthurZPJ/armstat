@@ -123,24 +123,49 @@ uncommon fields (`LPI usage 0..7`, `Idle%`, `IOWait%`). Package fields are not
 common. The current registry has 58 fields (35 common), 17 PMU events, 16
 groups, and 9 notes.
 
+Each `groups[]` entry carries `name`, `aliases`, `description`,
+`field_group`, `row_group`, `enables_cpu_rows`, `included_in_all`, and `opt_in`.
+`enables_cpu_rows` is true for `cpu`, `core`, `numa`, `freq`, `freq-config`,
+`idle`, `idle-usage`, `pmu`, and `ipc`. Groups that select CPU rows (`cpu`, `core`,
+`numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows;
+`-S` suppresses CPU/package rows and keeps summary-only fields. `cpu` is the
+CPU-only common shortcut (so `-S -s cpu` has no summary fields and fails
+startup); `power`, `temp`, `sysstat`, `membw`, and `energy` remain summary-only.
+
 `common` marks the default views and is a required boolean in the list schema;
 consumers should use it instead of hard-coding the current field set:
 
 - default and `-S`: common SUM fields only;
-- `-a`: common SUM plus common CPU rows, with no package rows;
+- `-a`/`--with-cpu`: common SUM plus common CPU rows, with no package rows;
+  the former `--all` spelling is no longer accepted;
 - `-s cpu`: the CPU common columns only (the `-s cpu` shortcut);
-- `-s all`: the full base view, including uncommon fields and package rows;
-  `MemBW` and raw PMU counters remain explicit opt-in (`-s membw`/`-s mem_bw`,
-  `-p`, and `-I`);
+- groups that select CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`,
+  `idle`, `idle-usage`, `pmu`, `ipc`): add CPU rows unless `-S` is used;
+  `-s freq`, `-s idle`, `-s ipc`, and `-s pmu` are the row-enabling examples, and
+  `-s freq,idle` is not summary-only;
+- `-s all`: the full base view (name unchanged), including uncommon fields and
+  package rows; `MemBW` and raw PMU counters remain explicit opt-in
+  (`-s membw`/`-s mem_bw`, `-p`, and `-I`);
 - `-J` adds `energy_joules` to common views; `-p`/`-I` append raw PMU columns
-  and, without an explicit `-s`, include CPU common rows; `-P` hides IPC;
+  and, without an explicit `-s`, include CPU common rows. A custom `-p` list
+  naming both literal `cycles` and `instructions` (optional spaces around
+  commas) also enables IPC while the requested raw cycles/instructions columns
+  remain shown and no extra events are added; `-p cycles`, `-p instructions`,
+  and `-p 0x11,instructions` do not enable IPC. `-I` or explicit IPC completes
+  the baseline pair; `-P` hides IPC;
 - `-H` hides selected fields or groups while preserving explicit selections.
   `-H all` clears every field; without a later explicit selection such as
-  `-a`, `-s ...`, `-J`, `-I`, or `-p`, startup fails with
+  `-a`/`--with-cpu`, `-s ...`, `-J`, `-I`, or `-p`, startup fails with
   `runtime.no_output_columns` instead of writing empty summary/CPU sections.
   Order matters: `-H all -a` restores the common view, while `-a -H all`
   leaves no output; `-H all -J` keeps only Energy, and `-H all -I` keeps only
   IPC and raw PMU counters.
+
+Note 2 of the list metadata includes the group-to-row rule and `-s all`
+exceptions; note 8 covers the common default view. These `enables_cpu_rows`
+values, updated notes, and `--with-cpu`/`-p` pair-IPC semantics remain within
+list v2 and interval v9 metadata/CLI behavior, so no schema version bump or
+checked-in schema regeneration is required for these P0 changes.
 
 `list_schema_version` remains 2: `common`, the human-readable field order, and
 the default-view semantics are metadata within the v2 list contract. The
@@ -239,9 +264,10 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
   schema contract change: regenerate the schemas (and bump the relevant
   contract version if the change is incompatible).
 - List v2 and interval v9 are generated from the live `--list -f json` field
-  registry. The list schema validates the registry structure (group, field, PMU
-  metadata, notes, and each field's `common` boolean); it does not hard-code the
-  current field IDs, counts, or `common` values, so a v2-compatible metadata
+  registry. The list schema validates the registry structure (group metadata
+  including `enables_cpu_rows`, field and PMU metadata, notes, and each field's
+  `common` boolean); it does not hard-code the current field IDs, counts,
+  `common` values, or `enables_cpu_rows` values, so a v2-compatible metadata
   addition can validate, but the interval schema must be regenerated for new
   fields to be accepted in interval exports. Field order is metadata, not a
   schema constraint; the generated interval property order follows the
