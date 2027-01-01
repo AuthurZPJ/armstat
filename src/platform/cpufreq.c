@@ -398,92 +398,97 @@ static int discover_uncore_freq_source_at(const char *devfreq_root)
 	}
 
 	closedir(dir);
-	if (stored <= 0) {
-		free(candidates);
-		return -1;
-	}
+	if (stored > 0) {
+		qsort(candidates, (size_t)stored, sizeof(candidates[0]),
+		      compare_uncore_candidates);
 
-	qsort(candidates, (size_t)stored, sizeof(candidates[0]),
-	      compare_uncore_candidates);
+		/* HISI04F1:<uid> devices own their UID slot first. */
+		for (int i = 0; i < stored; i++) {
+			int uid = candidates[i].hisi_uid;
 
-	/* HISI04F1:<uid> devices own their UID slot first. */
-	for (int i = 0; i < stored; i++) {
-		int uid = candidates[i].hisi_uid;
-
-		if (uid >= 0 && uid < MAX_UNCORE_FREQS &&
-		    !uncore_freq_available[uid])
-			assign_uncore_slot_at(uid, candidates[i].name,
-					      devfreq_root);
-	}
-
-	/* Legacy keyword matches fill remaining slots in sorted name order. */
-	for (int i = 0; i < stored; i++) {
-		int slot = -1;
-
-		if (candidates[i].hisi_uid >= 0)
-			continue;
-		for (int candidate_slot = 0;
-		     candidate_slot < MAX_UNCORE_FREQS; candidate_slot++) {
-			if (!uncore_freq_available[candidate_slot]) {
-				slot = candidate_slot;
-				break;
-			}
+			if (uid >= 0 && uid < MAX_UNCORE_FREQS &&
+			    !uncore_freq_available[uid])
+				assign_uncore_slot_at(uid, candidates[i].name,
+						      devfreq_root);
 		}
-		if (slot >= 0)
-			assign_uncore_slot_at(slot, candidates[i].name,
-					      devfreq_root);
-	}
 
-	/*
-	 * Probe candidates are capped at 16, but must include every device
-	 * exposed in a UID slot even when >16 legacy names sort ahead of it.
-	 */
-	int candidate_slots = 0;
-	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
-		const char *name;
-		int duplicate = 0;
+		/* Legacy keyword matches fill remaining slots in sorted name order. */
+		for (int i = 0; i < stored; i++) {
+			int slot = -1;
 
-		if (!uncore_freq_available[uid])
-			continue;
-		name = uncore_freq_device[uid];
-		for (int i = 0; i < candidate_slots; i++) {
-			if (strcmp(uncore_freq_candidate_devices[i], name) == 0) {
-				duplicate = 1;
-				break;
+			if (candidates[i].hisi_uid >= 0)
+				continue;
+			for (int candidate_slot = 0;
+			     candidate_slot < MAX_UNCORE_FREQS;
+			     candidate_slot++) {
+				if (!uncore_freq_available[candidate_slot]) {
+					slot = candidate_slot;
+					break;
+				}
 			}
+			if (slot >= 0)
+				assign_uncore_slot_at(slot, candidates[i].name,
+						      devfreq_root);
 		}
-		if (duplicate || candidate_slots >= CPUFREQ_MAX_CANDIDATES)
-			continue;
-		copy_cstring(uncore_freq_candidate_devices[candidate_slots],
-			     sizeof(uncore_freq_candidate_devices[candidate_slots]),
-			     name);
-		candidate_slots++;
-	}
-	for (int i = 0; i < stored && candidate_slots < CPUFREQ_MAX_CANDIDATES;
-	     i++) {
-		int duplicate = 0;
 
-		for (int j = 0; j < candidate_slots; j++) {
-			if (strcmp(uncore_freq_candidate_devices[j],
-				   candidates[i].name) == 0) {
-				duplicate = 1;
-				break;
+		/*
+		 * Probe candidates are capped at 16, but must include every device
+		 * exposed in a UID slot even when >16 legacy names sort ahead of it.
+		 */
+		int candidate_slots = 0;
+		for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+			const char *name;
+			int duplicate = 0;
+
+			if (!uncore_freq_available[uid])
+				continue;
+			name = uncore_freq_device[uid];
+			for (int i = 0; i < candidate_slots; i++) {
+				if (strcmp(uncore_freq_candidate_devices[i],
+					   name) == 0) {
+					duplicate = 1;
+					break;
+				}
 			}
+			if (duplicate ||
+			    candidate_slots >= CPUFREQ_MAX_CANDIDATES)
+				continue;
+			copy_cstring(
+				uncore_freq_candidate_devices[candidate_slots],
+				sizeof(uncore_freq_candidate_devices[
+					candidate_slots]),
+				name);
+			candidate_slots++;
 		}
-		if (duplicate)
-			continue;
-		copy_cstring(uncore_freq_candidate_devices[candidate_slots],
-			     sizeof(uncore_freq_candidate_devices[candidate_slots]),
-			     candidates[i].name);
-		candidate_slots++;
-	}
-	qsort(uncore_freq_candidate_devices, (size_t)candidate_slots,
-	      sizeof(uncore_freq_candidate_devices[0]),
-	      compare_uncore_candidate_names);
+		for (int i = 0;
+		     i < stored && candidate_slots < CPUFREQ_MAX_CANDIDATES;
+		     i++) {
+			int duplicate = 0;
 
-	for (int i = 0; i < MAX_UNCORE_FREQS; i++) {
-		if (uncore_freq_available[i])
-			found = 1;
+			for (int j = 0; j < candidate_slots; j++) {
+				if (strcmp(uncore_freq_candidate_devices[j],
+					   candidates[i].name) == 0) {
+					duplicate = 1;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			copy_cstring(
+				uncore_freq_candidate_devices[candidate_slots],
+				sizeof(uncore_freq_candidate_devices[
+					candidate_slots]),
+				candidates[i].name);
+			candidate_slots++;
+		}
+		qsort(uncore_freq_candidate_devices, (size_t)candidate_slots,
+		      sizeof(uncore_freq_candidate_devices[0]),
+		      compare_uncore_candidate_names);
+
+		for (int i = 0; i < MAX_UNCORE_FREQS; i++) {
+			if (uncore_freq_available[i])
+				found = 1;
+		}
 	}
 	free(candidates);
 	return found ? 0 : -1;
