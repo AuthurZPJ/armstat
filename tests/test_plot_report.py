@@ -196,7 +196,7 @@ def main() -> int:
             "Report contents:",
             "--probe-json",
             "--last",
-            "-c, --cpu",
+            "--cpu",
             "temperature slots",
             "Option conventions:",
         ):
