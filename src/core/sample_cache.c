@@ -666,9 +666,12 @@ static void collect_system_counter_snapshot(struct sys_snapshot *snapshot)
 	static unsigned long long procstat_idles[MAX_CPUS];
 	static unsigned long long procstat_iowaits[MAX_CPUS];
 	static unsigned long long schedstat_runtime[MAX_CPUS];
+	static unsigned long long proc_interrupts_counts[MAX_CPUS];
 	static unsigned char procstat_valid[MAX_CPUS];
 	static unsigned char schedstat_valid[MAX_CPUS];
+	static unsigned char proc_interrupts_valid[MAX_CPUS];
 	int procstat_limit;
+	int proc_interrupts_limit = -1;
 	int schedstat_limit = -1;
 	int schedstat_attempted = 0;
 	int tracked = get_tracked_cpu_count();
@@ -677,8 +680,14 @@ static void collect_system_counter_snapshot(struct sys_snapshot *snapshot)
 	memset(procstat_idles, 0, sizeof(procstat_idles));
 	memset(procstat_iowaits, 0, sizeof(procstat_iowaits));
 	memset(schedstat_runtime, 0, sizeof(schedstat_runtime));
+	memset(proc_interrupts_counts, 0, sizeof(proc_interrupts_counts));
 	memset(procstat_valid, 0, sizeof(procstat_valid));
 	memset(schedstat_valid, 0, sizeof(schedstat_valid));
+	memset(proc_interrupts_valid, 0, sizeof(proc_interrupts_valid));
+	memset(snapshot->counters.per_cpu_irq, 0,
+	       sizeof(snapshot->counters.per_cpu_irq));
+	memset(snapshot->counters.per_cpu_irq_valid, 0,
+	       sizeof(snapshot->counters.per_cpu_irq_valid));
 	if (snapshot->authoritative_procstat_valid)
 		memset(snapshot->authoritative_procstat_valid, 0,
 		       tracked * sizeof(*snapshot->authoritative_procstat_valid));
@@ -697,6 +706,23 @@ static void collect_system_counter_snapshot(struct sys_snapshot *snapshot)
 				read_interrupts(&snapshot->counters.interrupts) == 0 &&
 				read_soft_interrupts(
 					&snapshot->counters.soft_interrupts) == 0;
+			/*
+			 * /proc/interrupts only feeds per-CPU IRQ. A missing or
+			 * malformed source leaves those CPUs unavailable without
+			 * invalidating the summary /proc/stat counters.
+			 */
+			proc_interrupts_limit =
+				read_all_proc_interrupts_cpu_counts_checked(
+					proc_interrupts_counts,
+					proc_interrupts_valid, MAX_CPUS);
+			if (proc_interrupts_limit > 0) {
+				memcpy(snapshot->counters.per_cpu_irq,
+				       proc_interrupts_counts,
+				       sizeof(snapshot->counters.per_cpu_irq));
+				memcpy(snapshot->counters.per_cpu_irq_valid,
+				       proc_interrupts_valid,
+				       sizeof(snapshot->counters.per_cpu_irq_valid));
+			}
 		}
 		if (need_idle) {
 			procstat_limit =

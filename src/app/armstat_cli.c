@@ -211,8 +211,8 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_NONE, enable_pmu, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_DISABLE_ONLY},
 	{"sysstat", {"sysstat", "irq"},
-	 "Context-switch and interrupt counts per interval.",
-	 FIELD_GROUP_SYSSTAT, enable_sysstat, COLUMN_GROUP_ROW_NONE, 0,
+	 "Context-switch, interrupt, and per-CPU IRQ counts; implies CPU rows; -s irq is this group alias, use cpu_irq for the CPU field alone.",
+	 FIELD_GROUP_SYSSTAT, enable_sysstat, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"membw", {"membw", "mem"},
 	 "Memory bandwidth from the unique mem_bytes_read source; opt-in.",
@@ -278,11 +278,12 @@ static void print_help(FILE *out)
 	fprintf(out, "Default: SUM common columns only (-S same). -a/--with-cpu: SUM common + CPU common.\n");
 	fprintf(out, "Common SUM: Freq, UncoreFreq, Busy%%, IPC, Power, Temp0-3, LPI-0..7.\n");
 	fprintf(out, "Common CPU: Pkg, Core, Node, Freq, Min, Max, Governor, Boost, Busy%%, IPC, LPI-0..7.\n");
-	fprintf(out, "Uncommon fields require -s: Idle%%, IOWait%%, Energy (-J also), MemBW, CtxSw/IRQs/SoftIRQs,\n");
-	fprintf(out, "LPI usage, CPU Idle%%/IOWait%%; -s all selects all base fields and package rows, while\n");
+	fprintf(out, "Uncommon fields require -s: Idle%%, IOWait%%, TotlBusy%%/AnyBusyMin%%/AnyBusyMax%%, Energy (-J also),\n");
+	fprintf(out, "MemBW, CtxSw/IRQs/SoftIRQs, LPI usage, CPU Idle%%/IOWait%%/IRQ; -s all selects all base fields and package rows, while\n");
 	fprintf(out, "MemBW and raw PMU remain opt-in.\n");
-	fprintf(out, "Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc)\n");
+	fprintf(out, "Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc)\n");
 	fprintf(out, "add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
+	fprintf(out, "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects the CPU IRQ field alone.\n");
 	fprintf(out, "-J adds Energy to common views; -p/-I append raw PMU and include CPU common rows.\n");
 	fprintf(out, "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown.\n");
 	fprintf(out, "Package rows require -s pkg/package, a stable package field ID, or -s all.\n");
@@ -403,7 +404,7 @@ void list_counters(void)
 	print_column_group_lines(stdout);
 	printf("\n");
 	printf("Group names are case-insensitive. cpu alone selects its usual live metrics.\n");
-	printf("Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
+	printf("Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
 	printf("-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in.\n");
 	printf("\nExact fields (stable ID; scope; type; unit; text label; JSON key; groups):\n");
 	for (int i = 0; i < field_count; i++) {
@@ -420,6 +421,7 @@ void list_counters(void)
 	}
 	printf("Group names take precedence; other stable IDs match one field before labels/JSON aliases.\n");
 	printf("CPU-only aliases such as Min and lpi0_usage enable CPU rows; shared aliases do not.\n");
+	printf("-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone.\n");
 	printf("Use pkg/package for package rows; labels never implicitly enable package rows.\n");
 	printf("Machine output uses JSON null / empty CSV cells for unavailable values.\n");
 	printf("Use -f json for field descriptions, JSON paths, availability, common flags, group roles, and PMU event semantics.\n");
@@ -523,7 +525,7 @@ static void print_list_json_path(FILE *out, const struct field_desc *field)
 
 static const char *const list_json_notes[] = {
 	"Groups are case-insensitive and take precedence over stable field IDs and aliases.",
-	"Use -s/--show to select groups or fields and -H/--hide to exclude them; the first -s starts a new whitelist and repeated -s extends it. Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields; -s all selects the full base view with package rows and leaves MemBW/raw PMU opt-in.",
+	"Use -s/--show to select groups or fields and -H/--hide to exclude them; the first -s starts a new whitelist and repeated -s extends it. Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields; -s all selects the full base view with package rows and leaves MemBW/raw PMU opt-in.",
 	"Field availability lists special platform prerequisites; null means no special source requirement, but transient read failures can still yield null values.",
 	"Selected fields can still be unavailable for an interval; unavailable values are null in JSON and empty cells in CSV.",
 	"Raw PMU counters are selected with -p/--pmu-events or -I/--ipc. Counts are scaled interval deltas; summary counts require all selected CPUs; optional events depend on CPU PMU support.",

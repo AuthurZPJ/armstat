@@ -143,6 +143,9 @@ static void fill_record_summary(struct interval_record *rec,
 	rec->summary.busy_percent = stats->busy_percent;
 	rec->summary.idle_percent = stats->avg_idle_percent;
 	rec->summary.iowait_percent = stats->avg_iowait_percent;
+	rec->summary.total_busy_percent = stats->total_busy_percent;
+	rec->summary.any_busy_min_percent = stats->any_busy_min_percent;
+	rec->summary.any_busy_max_percent = stats->any_busy_max_percent;
 	rec->summary.power_mw = stats->avg_power_mw;
 	rec->summary.energy_joules = stats->interval_energy_joules;
 	rec->summary.mem_bw = stats->mem_bw;
@@ -192,6 +195,7 @@ static void materialize_cpu_rows(struct interval_record *rec,
 		row->iowait_percent = stats ? stats->per_cpu_iowait[i] : 0.0;
 		row->busy_percent = 100.0 - row->idle_percent;
 		row->ipc = stats ? stats->per_cpu_ipc[i] : NAN;
+		row->irq = stats ? stats->per_cpu_irq[i] : NAN;
 
 		compute_idle_state_display(row->idle_state_pct,
 					   raw ? (const struct idle_state **)raw->idle : NULL,

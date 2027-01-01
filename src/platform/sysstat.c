@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <sys/types.h>
 
 #include "sysstat.h"
 #include "collector.h"
@@ -29,7 +30,7 @@
  * FD caching for hot path files
  * Avoids repeated fopen/fclose on every sampling interval
  */
-#define MAX_SYSSTAT_FDS	2
+#define MAX_SYSSTAT_FDS	3
 /* MAX_CPUS is defined in collector.h — single source of truth */
 static struct {
 	const char *path;
@@ -38,6 +39,7 @@ static struct {
 } sysstat_fds[MAX_SYSSTAT_FDS] = {
 	{ "/proc/stat", NULL, 0 },
 	{ "/proc/schedstat", NULL, 0 },
+	{ "/proc/interrupts", NULL, 0 },
 };
 
 static FILE *get_sysstat_fp(const char *path)
@@ -111,6 +113,10 @@ static int schedstat_valid = 0;
 static unsigned long long cached_schedstat_runtime[MAX_CPUS];
 static unsigned char cached_schedstat_valid[MAX_CPUS];
 static int cached_schedstat_highest_cpu_idx = -1;
+static int interrupts_valid = 0;
+static unsigned long long cached_interrupts_counts[MAX_CPUS];
+static unsigned char cached_interrupts_valid[MAX_CPUS];
+static int cached_interrupts_highest_cpu_idx = -1;
 
 #define SCHEDSTAT_MIN_SUPPORTED_VERSION 10
 #define SCHEDSTAT_MAX_SUPPORTED_VERSION 17
@@ -230,6 +236,7 @@ void invalidate_proc_stat_cache(void)
 {
 	proc_stat_valid = 0;
 	schedstat_valid = 0;
+	interrupts_valid = 0;
 }
 
 static void refresh_proc_stat(void)
@@ -459,6 +466,240 @@ int read_all_schedstat_cpu_runtime_checked(unsigned long long *runtime_ns,
 		memcpy(valid, cached_schedstat_valid,
 		       copy_count * sizeof(*valid));
 
+	return available;
+}
+
+int sysstat_parse_interrupts_header(const char *line, int *cpu_ids,
+				    int max_cpus, int *cpu_count)
+{
+	const char *cursor;
+	int count = 0;
+
+	if (!line || !cpu_ids || !cpu_count || max_cpus <= 0 ||
+	    max_cpus > MAX_CPUS)
+		return -1;
+
+	cursor = line;
+	while (*cursor) {
+		const char *end;
+		char *parsed_end = NULL;
+		unsigned long cpu_id;
+		int i;
+
+		while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' ||
+		       *cursor == '\n')
+			cursor++;
+		if (!*cursor)
+			break;
+		if (strncmp(cursor, "CPU", 3) != 0 ||
+		    !isdigit((unsigned char)cursor[3]))
+			return -1;
+
+		errno = 0;
+		cpu_id = strtoul(cursor + 3, &parsed_end, 10);
+		if (errno || parsed_end == cursor + 3 ||
+		    cpu_id >= (unsigned long)max_cpus)
+			return -1;
+		end = parsed_end;
+		if (*end != '\0' && *end != ' ' && *end != '\t' &&
+		    *end != '\r' && *end != '\n')
+			return -1;
+		if (count >= max_cpus)
+			return -1;
+		for (i = 0; i < count; i++) {
+			if (cpu_ids[i] == (int)cpu_id)
+				return -1;
+		}
+		cpu_ids[count++] = (int)cpu_id;
+		cursor = end;
+	}
+
+	if (count == 0)
+		return -1;
+	*cpu_count = count;
+	return 0;
+}
+
+int sysstat_parse_interrupts_line(const char *line, int cpu_count,
+				  unsigned long long *counts)
+{
+	const char *colon;
+	const char *cursor;
+	const char *label_start;
+	const char *label_end;
+
+	if (!line || !counts || cpu_count <= 0 || cpu_count > MAX_CPUS)
+		return -1;
+	colon = strchr(line, ':');
+	if (!colon)
+		return 1;
+
+	label_start = line;
+	while (*label_start == ' ' || *label_start == '\t')
+		label_start++;
+	label_end = colon;
+	while (label_end > label_start &&
+	       (label_end[-1] == ' ' || label_end[-1] == '\t'))
+		label_end--;
+	if (label_end == label_start)
+		return 1;
+	/*
+	 * ERR/MIS are global error/missed counters, not per-CPU IRQ rows.
+	 * Skip them even if a kernel ever prints enough numeric columns.
+	 */
+	if (label_end - label_start == 3 &&
+	    (strncmp(label_start, "ERR", 3) == 0 ||
+	     strncmp(label_start, "MIS", 3) == 0))
+		return 1;
+
+	cursor = colon + 1;
+	for (int i = 0; i < cpu_count; i++) {
+		unsigned long long value;
+		char *end;
+
+		while (*cursor == ' ' || *cursor == '\t')
+			cursor++;
+		if (!isdigit((unsigned char)*cursor))
+			return 1;
+		errno = 0;
+		value = strtoull(cursor, &end, 10);
+		if (errno == ERANGE)
+			return -1;
+		if (end == cursor ||
+		    (*end != '\0' && *end != ' ' && *end != '\t' &&
+		     *end != '\r' && *end != '\n'))
+			return 1;
+		counts[i] = value;
+		cursor = end;
+	}
+
+	return 0;
+}
+
+int sysstat_parse_interrupts_stream(FILE *fp, unsigned long long *counts,
+				    unsigned char *valid, int max_cpus)
+{
+	unsigned long long totals[MAX_CPUS];
+	unsigned char seen[MAX_CPUS];
+	int cpu_ids[MAX_CPUS];
+	int cpu_count = 0;
+	int header_seen = 0;
+	int row_count = 0;
+	char *line = NULL;
+	size_t line_cap = 0;
+	ssize_t length;
+
+	if (!fp || !counts || !valid || max_cpus <= 0 || max_cpus > MAX_CPUS)
+		return -1;
+
+	memset(totals, 0, sizeof(totals));
+	memset(seen, 0, sizeof(seen));
+	memset(counts, 0, (size_t)max_cpus * sizeof(*counts));
+	memset(valid, 0, (size_t)max_cpus * sizeof(*valid));
+
+	while ((length = getline(&line, &line_cap, fp)) >= 0) {
+		unsigned long long row[MAX_CPUS];
+		int parsed;
+
+		(void)length;
+		if (!header_seen) {
+			if (sysstat_parse_interrupts_header(line, cpu_ids,
+							    max_cpus,
+							    &cpu_count) < 0) {
+				free(line);
+				return -1;
+			}
+			header_seen = 1;
+			continue;
+		}
+
+		parsed = sysstat_parse_interrupts_line(line, cpu_count, row);
+		if (parsed > 0)
+			continue;
+		if (parsed < 0) {
+			free(line);
+			return -1;
+		}
+		for (int column = 0; column < cpu_count; column++) {
+			int cpu_id = cpu_ids[column];
+
+			if (ULLONG_MAX - totals[cpu_id] < row[column]) {
+				free(line);
+				return -1;
+			}
+			totals[cpu_id] += row[column];
+			seen[cpu_id] = 1;
+		}
+		row_count++;
+	}
+	free(line);
+
+	if (ferror(fp) || !header_seen || row_count == 0)
+		return -1;
+
+	for (int i = 0; i < max_cpus; i++) {
+		if (seen[i]) {
+			counts[i] = totals[i];
+			valid[i] = 1;
+		}
+	}
+	return 0;
+}
+
+static void refresh_proc_interrupts(void)
+{
+	FILE *fp = get_sysstat_fp("/proc/interrupts");
+	static unsigned long long next_counts[MAX_CPUS];
+	static unsigned char next_valid[MAX_CPUS];
+	int highest = -1;
+
+	if (!fp)
+		return;
+	if (sysstat_parse_interrupts_stream(fp, next_counts, next_valid,
+					    MAX_CPUS) < 0)
+		return;
+	for (int i = 0; i < MAX_CPUS; i++) {
+		if (next_valid[i] && i > highest)
+			highest = i;
+	}
+	if (highest < 0)
+		return;
+
+	memcpy(cached_interrupts_counts, next_counts,
+	       sizeof(cached_interrupts_counts));
+	memcpy(cached_interrupts_valid, next_valid,
+	       sizeof(cached_interrupts_valid));
+	cached_interrupts_highest_cpu_idx = highest;
+	interrupts_valid = 1;
+}
+
+int read_all_proc_interrupts_cpu_counts_checked(unsigned long long *counts,
+						unsigned char *valid,
+						int max_cpus)
+{
+	int available;
+	int copy_count;
+
+	if (max_cpus <= 0 || max_cpus > MAX_CPUS)
+		return -1;
+	if (counts)
+		memset(counts, 0, (size_t)max_cpus * sizeof(*counts));
+	if (valid)
+		memset(valid, 0, (size_t)max_cpus * sizeof(*valid));
+
+	if (!interrupts_valid)
+		refresh_proc_interrupts();
+	if (!interrupts_valid || cached_interrupts_highest_cpu_idx < 0)
+		return -1;
+
+	available = cached_interrupts_highest_cpu_idx + 1;
+	copy_count = available < max_cpus ? available : max_cpus;
+	if (counts)
+		memcpy(counts, cached_interrupts_counts,
+		       (size_t)copy_count * sizeof(*counts));
+	if (valid)
+		memcpy(valid, cached_interrupts_valid,
+		       (size_t)copy_count * sizeof(*valid));
 	return available;
 }
 

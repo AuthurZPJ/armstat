@@ -84,6 +84,10 @@ struct raw_counters {
 	unsigned long long soft_interrupts;
 	int sysstat_valid;
 
+	/* Per-CPU IRQ totals from /proc/interrupts, indexed by real CPU ID. */
+	unsigned long long per_cpu_irq[MAX_CPUS];
+	unsigned char per_cpu_irq_valid[MAX_CPUS];
+
 	/* Memory bandwidth (bytes) */
 	unsigned long long mem_bw_counter;
 	int mem_bw_valid;

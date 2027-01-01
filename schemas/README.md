@@ -73,7 +73,11 @@ optional and may contain any selected subset:
 `timestamp_iso` must carry nine fractional digits and an RFC 3339 offset (or
 `Z`). The JSON paths and types for selected fields come from the field registry
 emitted by `armstat --list -f json`; the interval schema is generated from that
-registry.
+registry. The P1 interval v9 schema is regenerated additively: it adds
+`summary.total_busy_percent`, `summary.any_busy_min_percent`,
+`summary.any_busy_max_percent`, and `cpus[].irq` properties while retaining
+`schema_version: 9`. These fields remain optional selected fields like other
+uncommon fields.
 
 ## Validation examples
 
@@ -116,21 +120,29 @@ interval exports. Each `fields[]` entry contains:
 Fields are emitted in human reading order, scope by scope: package fields
 first (`Pkg`, `Freq`, `Busy%`, `Idle%`, `IOWait%`, `CPUs`), then summary common
 fields (`Freq`, `UncoreFreq`, `Busy%`, `IPC`, `Power`, `Temp0-3`,
-`LPI-0..7`), summary uncommon fields (`Idle%`, `IOWait%`, `Energy`, `MemBW`,
-`CtxSw`, `IRQs`, `SoftIRQs`), then CPU common fields (`Pkg`, `Core`, `Node`,
-`Freq`, `Min`, `Max`, `Governor`, `Boost`, `Busy%`, `IPC`, `LPI-0..7`) and CPU
-uncommon fields (`LPI usage 0..7`, `Idle%`, `IOWait%`). Package fields are not
-common. The current registry has 58 fields (35 common), 17 PMU events, 16
-groups, and 9 notes.
+`LPI-0..7`), summary uncommon fields (`Idle%`, `IOWait%`, `TotlBusy%`,
+`AnyBusyMin%`, `AnyBusyMax%`, `Energy`, `MemBW`, `CtxSw`, `IRQs`, `SoftIRQs`),
+then CPU common fields (`Pkg`, `Core`, `Node`, `Freq`, `Min`, `Max`, `Governor`,
+`Boost`, `Busy%`, `IPC`, `LPI-0..7`) and CPU uncommon fields (`LPI usage 0..7`,
+`Idle%`, `IOWait%`, `IRQ`). Package fields are not common. The current registry
+has 62 fields (35 common): package 6, summary 27 (17 common, 10 uncommon), and
+CPU 29 (18 common, 11 uncommon). There are 17 PMU events, 16 groups, and 9
+notes.
 
 Each `groups[]` entry carries `name`, `aliases`, `description`,
 `field_group`, `row_group`, `enables_cpu_rows`, `included_in_all`, and `opt_in`.
 `enables_cpu_rows` is true for `cpu`, `core`, `numa`, `freq`, `freq-config`,
-`idle`, `idle-usage`, `pmu`, and `ipc`. Groups that select CPU rows (`cpu`, `core`,
-`numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`, `ipc`) add CPU rows;
-`-S` suppresses CPU/package rows and keeps summary-only fields. `cpu` is the
-CPU-only common shortcut (so `-S -s cpu` has no summary fields and fails
-startup); `power`, `temp`, `sysstat`, `membw`, and `energy` remain summary-only.
+`idle`, `idle-usage`, `pmu`, `sysstat`, and `ipc`. Groups that select CPU rows
+(`cpu`, `core`, `numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`,
+`sysstat`, `ipc`) add CPU rows; `-S` suppresses CPU/package rows and keeps
+summary-only fields. `cpu` is the CPU-only common shortcut (so `-S -s cpu` has
+no summary fields and fails startup); `power`, `temp`, `membw`, and `energy`
+remain summary-only. `sysstat` (alias `irq`) selects summary
+CtxSw/IRQs/SoftIRQs plus per-CPU IRQ rows; `cpu_irq` selects the exact CPU IRQ
+field. `cpu_irq` requires a readable `/proc/interrupts` header containing the CPU
+column and at least one complete per-CPU count row; otherwise only that CPU's IRQ
+is unavailable. The summary busy bounds use only valid selected CPUs; if no valid
+selected CPU exists, all three fields are unavailable (`null`/empty).
 
 `common` marks the default views and is a required boolean in the list schema;
 consumers should use it instead of hard-coding the current field set:
@@ -140,12 +152,16 @@ consumers should use it instead of hard-coding the current field set:
   the former `--all` spelling is no longer accepted;
 - `-s cpu`: the CPU common columns only (the `-s cpu` shortcut);
 - groups that select CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`,
-  `idle`, `idle-usage`, `pmu`, `ipc`): add CPU rows unless `-S` is used;
-  `-s freq`, `-s idle`, `-s ipc`, and `-s pmu` are the row-enabling examples, and
-  `-s freq,idle` is not summary-only;
-- `-s all`: the full base view (name unchanged), including uncommon fields and
-  package rows; `MemBW` and raw PMU counters remain explicit opt-in
-  (`-s membw`/`-s mem_bw`, `-p`, and `-I`);
+  `idle`, `idle-usage`, `pmu`, `sysstat`, `ipc`): add CPU rows unless `-S` is
+  used; `-s freq`, `-s idle`, `-s pmu`, `-s sysstat`, and `-s ipc` are the
+  row-enabling examples, and `-s freq,idle` is not summary-only;
+- `-s idle` includes the summary `total_busy_percent`, `any_busy_min_percent`,
+  and `any_busy_max_percent` fields; `-s sysstat` includes summary
+  CtxSw/IRQs/SoftIRQs and CPU `irq`; `-s cpu_irq` selects only CPU `irq`;
+  `-s IRQ` resolves to the `sysstat` group because group aliases precede labels;
+- `-s all`: the full base view (name unchanged), including uncommon fields
+  (including busy bounds and CPU IRQ) and package rows; `MemBW` and raw PMU
+  counters remain explicit opt-in (`-s membw`/`-s mem_bw`, `-p`, and `-I`);
 - `-J` adds `energy_joules` to common views; `-p`/`-I` append raw PMU columns
   and, without an explicit `-s`, include CPU common rows. A custom `-p` list
   naming both literal `cycles` and `instructions` (optional spaces around
@@ -162,10 +178,15 @@ consumers should use it instead of hard-coding the current field set:
   IPC and raw PMU counters.
 
 Note 2 of the list metadata includes the group-to-row rule and `-s all`
-exceptions; note 8 covers the common default view. These `enables_cpu_rows`
-values, updated notes, and `--with-cpu`/`-p` pair-IPC semantics remain within
-list v2 and interval v9 metadata/CLI behavior, so no schema version bump or
-checked-in schema regeneration is required for these P0 changes.
+exceptions; note 8 covers the common default view. `sysstat` now has
+`enables_cpu_rows: true` and the group-row note lists it. These metadata and
+CLI semantics remain within list v2, so the list schema version stays 2 and its
+generated structure does not need a version bump; the checked-in list schema file
+is unchanged. The P1 interval fields are additive:
+`armstat-interval-v9.schema.json` is regenerated from the live
+registry so interval exports can contain the new properties while
+`schema_version` stays 9. The earlier P0 changes needed no checked-in schema
+regeneration.
 
 `list_schema_version` remains 2: `common`, the human-readable field order, and
 the default-view semantics are metadata within the v2 list contract. The
@@ -269,9 +290,9 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
   `common` boolean); it does not hard-code the current field IDs, counts,
   `common` values, or `enables_cpu_rows` values, so a v2-compatible metadata
   addition can validate, but the interval schema must be regenerated for new
-  fields to be accepted in interval exports. Field order is metadata, not a
-  schema constraint; the generated interval property order follows the
-  registry's human reading order.
+  fields to be accepted in interval exports (as done for the P1 additions).
+  Field order is metadata, not a schema constraint; the generated interval
+  property order follows the registry's human reading order.
 - The schemas validate JSON shape and version/nullability rules, not metric
   arithmetic, cross-field formulas, candidate-count consistency, timestamp
   agreement, or platform behavior. `jsonschema`'s optional `format` keyword is
@@ -279,6 +300,9 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
 - `armstat` JSON exports may omit sections or selected fields; consumers must
   use the list metadata and handle `null` values. The interval schema allows
   subsets and nulls but still requires interval metadata and row identities.
+  P1 added `summary.total_busy_percent`, `summary.any_busy_min_percent`,
+  `summary.any_busy_max_percent`, and `cpus[].irq`; regenerate the interval
+  schema whenever registry fields or order change.
 - Probe, diagnostics, and manifest schemas are defined in the generator rather
   than derived from `--list`. Update the generator's static templates if those
   contracts change. Probe text, diagnostics text, CSV, and raw snapshots are

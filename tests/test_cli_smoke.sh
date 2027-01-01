@@ -46,7 +46,11 @@ grep -F -- "Uncommon fields require -s" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p/-I append raw PMU" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects the CPU IRQ field alone." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "TotlBusy%/AnyBusyMin%/AnyBusyMax%" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "CPU Idle%/IOWait%/IRQ" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-s all selects all base fields and package rows, while" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "MemBW and raw PMU remain opt-in." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
@@ -70,12 +74,20 @@ assert groups["pmu"]["opt_in"] is True
 assert groups["pmu"]["included_in_all"] is False
 assert groups["all"]["included_in_all"] is False
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
-             "idle-usage", "pmu", "ipc"):
+             "idle-usage", "pmu", "ipc", "sysstat"):
     assert groups[name]["enables_cpu_rows"] is True, name
-for name in ("package", "power", "temp", "sysstat", "membw", "energy", "all"):
+for name in ("package", "power", "temp", "membw", "energy", "all"):
     assert groups[name]["enables_cpu_rows"] is False, name
+assert groups["sysstat"]["aliases"] == ["sysstat", "irq"]
+assert "CPU IRQ" in groups["sysstat"]["description"]
+assert "cpu_irq" in groups["sysstat"]["description"]
 assert all(group["description"] for group in data["groups"])
 fields = {field["id"]: field for field in data["fields"]}
+assert len(data["fields"]) == 62
+assert sum(1 for field in data["fields"] if field["common"]) == 35
+assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 27
+assert sum(1 for field in data["fields"] if field["scope"] == "cpu") == 29
+assert sum(1 for field in data["fields"] if field["scope"] == "package") == 6
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["unit"] == "MHz"
 assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
@@ -94,6 +106,31 @@ assert fields["cpu_busy_percent"]["common"] is True
 assert fields["idle_state0"]["common"] is True
 assert fields["idle_percent"]["common"] is False
 assert fields["idle_state_usage0"]["common"] is False
+assert fields["total_busy_percent"]["scope"] == "summary"
+assert fields["total_busy_percent"]["label"] == "TotlBusy%"
+assert fields["total_busy_percent"]["json_path"] == "summary.total_busy_percent"
+assert fields["total_busy_percent"]["unit"] == "%"
+assert fields["total_busy_percent"]["groups"] == ["idle"]
+assert fields["total_busy_percent"]["common"] is False
+assert "software" in fields["total_busy_percent"]["description"]
+assert fields["any_busy_min_percent"]["label"] == "AnyBusyMin%"
+assert fields["any_busy_min_percent"]["json_path"] == "summary.any_busy_min_percent"
+assert fields["any_busy_min_percent"]["groups"] == ["idle"]
+assert fields["any_busy_min_percent"]["common"] is False
+assert "lower bound" in fields["any_busy_min_percent"]["description"].lower()
+assert fields["any_busy_max_percent"]["label"] == "AnyBusyMax%"
+assert fields["any_busy_max_percent"]["json_path"] == "summary.any_busy_max_percent"
+assert fields["any_busy_max_percent"]["groups"] == ["idle"]
+assert fields["any_busy_max_percent"]["common"] is False
+assert "upper bound" in fields["any_busy_max_percent"]["description"].lower()
+assert "valid" in fields["total_busy_percent"]["availability"].lower()
+assert fields["cpu_irq"]["scope"] == "cpu"
+assert fields["cpu_irq"]["label"] == "IRQ"
+assert fields["cpu_irq"]["json_path"] == "cpus[].irq"
+assert fields["cpu_irq"]["unit"] == "count/interval"
+assert fields["cpu_irq"]["groups"] == ["sysstat"]
+assert fields["cpu_irq"]["common"] is False
+assert "/proc/interrupts" in fields["cpu_irq"]["description"]
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids[:6] == [
     "pkg_id", "pkg_freq_mhz", "pkg_busy_percent", "pkg_idle_percent",
@@ -117,6 +154,12 @@ assert [field["id"] for field in data["fields"] if field["common"]] == (
 assert field_ids.index("idle_percent") < field_ids.index("energy_joules")
 assert field_ids.index("cpu_idle_percent") < field_ids.index("cpu_iowait_percent")
 assert field_ids.index("idle_state7") < field_ids.index("idle_state_usage0")
+assert field_ids.index("iowait_percent") < field_ids.index("total_busy_percent")
+assert field_ids.index("total_busy_percent") < field_ids.index("any_busy_min_percent")
+assert field_ids.index("any_busy_min_percent") < field_ids.index("any_busy_max_percent")
+assert field_ids.index("any_busy_max_percent") < field_ids.index("energy_joules")
+assert field_ids.index("cpu_iowait_percent") < field_ids.index("cpu_irq")
+assert field_ids[-1] == "cpu_irq"
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
 assert "cycles" in pmu_events
 assert pmu_events["cycles"]["unit"] == "count/interval"
@@ -125,15 +168,25 @@ assert pmu_events["cycles"]["json_paths"] == [
 ]
 assert "not bytes" in pmu_events["mem-read"]["description"]
 assert data["notes"] and all(isinstance(note, str) for note in data["notes"])
+assert len(data["notes"]) == 9
 assert any("common" in note for note in data["notes"])
 assert "Groups that select CPU rows" in data["notes"][1]
 assert "-S suppresses CPU/package rows and keeps summary-only fields" in data["notes"][1]
+assert "pmu, sysstat, ipc" in data["notes"][1]
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
 grep -F -- "Exact fields (stable ID" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "summary_freq_mhz" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "temp_vdie0" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "total_busy_percent" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "any_busy_min_percent" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "any_busy_max_percent" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "cpu_irq" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "TotlBusy%" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "AnyBusyMin%" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "AnyBusyMax%" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=IRQ" "$tmp_dir/list.txt" >/dev/null
 if grep -F -- "cpu_temp_c" "$tmp_dir/list.txt" >/dev/null; then
 	echo "list text unexpectedly exposed cpu_temp_c" >&2
 	exit 1
@@ -144,8 +197,10 @@ grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups):" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Use -f json for field descriptions" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "pmu, sysstat, ipc" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in." "$tmp_dir/list.txt" >/dev/null
+grep -F -- "-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone." "$tmp_dir/list.txt" >/dev/null
 for group in package core numa freq idle power temp ipc membw sysstat energy; do
 	grep -F -- "groups=$group" "$tmp_dir/list.txt" >/dev/null
 done
@@ -157,7 +212,7 @@ rows = [
     line for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
     if " groups=" in line
 ]
-assert len(rows) >= 58, len(rows)
+assert len(rows) >= 62, len(rows)
 positions = {line.index(" groups=") for line in rows}
 assert len(positions) == 1, sorted(positions)
 PY

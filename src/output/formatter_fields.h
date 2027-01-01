@@ -30,6 +30,7 @@ double get_cpu_busy_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_idle_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_iowait_percent(const struct interval_record *rec, int row_idx);
 double get_cpu_ipc(const struct interval_record *rec, int row_idx);
+double get_cpu_irq(const struct interval_record *rec, int row_idx);
 
 /* Per-idle-state residency getters (CPU scope) */
 double get_cpu_idle_state0(const struct interval_record *rec, int row_idx);
@@ -73,6 +74,9 @@ double get_summary_uncore_freq_mhz(const struct interval_record *rec, int row_id
 double get_summary_busy_percent(const struct interval_record *rec, int row_idx);
 double get_summary_idle_percent(const struct interval_record *rec, int row_idx);
 double get_summary_iowait_percent(const struct interval_record *rec, int row_idx);
+double get_summary_total_busy_percent(const struct interval_record *rec, int row_idx);
+double get_summary_any_busy_min_percent(const struct interval_record *rec, int row_idx);
+double get_summary_any_busy_max_percent(const struct interval_record *rec, int row_idx);
 double get_summary_power_mw(const struct interval_record *rec, int row_idx);
 double get_summary_energy_joules(const struct interval_record *rec, int row_idx);
 double get_summary_mem_bw(const struct interval_record *rec, int row_idx);

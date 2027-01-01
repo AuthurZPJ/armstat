@@ -212,6 +212,9 @@ static void make_synthetic_record(struct interval_record *rec,
 	stats->busy_percent = 1.0;
 	stats->avg_idle_percent = 99.0;
 	stats->avg_iowait_percent = 0.5;
+	stats->total_busy_percent = 2.0;
+	stats->any_busy_min_percent = 2.0;
+	stats->any_busy_max_percent = 2.0;
 	stats->avg_power_mw = 120000;
 	stats->interval_energy_joules = 120.5;
 	stats->mem_bw = 4096;
@@ -220,8 +223,10 @@ static void make_synthetic_record(struct interval_record *rec,
 	stats->soft_interrupts = 789;
 	stats->ipc = 1.75;
 	stats->per_cpu_idle[0] = 98.0;
+	stats->per_cpu_busy[0] = 2.0;
 	stats->per_cpu_iowait[0] = 0.5;
 	stats->per_cpu_ipc[0] = 1.25;
+	stats->per_cpu_irq[0] = 42.0;
 
 	cpu_rows[0].tracked_idx = 0;
 	cpu_rows[0].freq = freqs[0];
@@ -229,6 +234,7 @@ static void make_synthetic_record(struct interval_record *rec,
 	cpu_rows[0].iowait_percent = stats->per_cpu_iowait[0];
 	cpu_rows[0].busy_percent = 100.0 - stats->per_cpu_idle[0];
 	cpu_rows[0].ipc = stats->per_cpu_ipc[0];
+	cpu_rows[0].irq = stats->per_cpu_irq[0];
 
 	rec->interval = 1;
 	rec->timestamp = 1774665600;
@@ -244,6 +250,9 @@ static void make_synthetic_record(struct interval_record *rec,
 	rec->summary.busy_percent = stats->busy_percent;
 	rec->summary.idle_percent = stats->avg_idle_percent;
 	rec->summary.iowait_percent = stats->avg_iowait_percent;
+	rec->summary.total_busy_percent = stats->total_busy_percent;
+	rec->summary.any_busy_min_percent = stats->any_busy_min_percent;
+	rec->summary.any_busy_max_percent = stats->any_busy_max_percent;
 	rec->summary.power_mw = stats->avg_power_mw;
 	rec->summary.energy_joules = stats->interval_energy_joules;
 	rec->summary.mem_bw = stats->mem_bw;
@@ -1381,6 +1390,9 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"busy_percent\":") == 2);
 	assert(count_output_matches(output, "\"idle_percent\":") == 2);
 	assert(count_output_matches(output, "\"iowait_percent\":") == 2);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
 	assert(count_output_matches(output, "\"cpus\":") == 1);
 	assert(count_output_matches(output, "\"packages\":") == 0);
 	free(output);
@@ -1404,6 +1416,11 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"mem_bw\":") == 0);
 	assert(count_output_matches(output, "\"pmu\":") == 0);
 	assert(count_output_matches(output, "\"ctx_switches\":") == 1);
+	assert(count_output_matches(output, "\"interrupts\":") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 1);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
 	free(output);
 
 	parse_test_args(3, freq_idle);
@@ -1414,6 +1431,9 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"busy_percent\":") == 2);
 	assert(count_output_matches(output, "\"idle_percent\":") == 2);
 	assert(count_output_matches(output, "\"iowait_percent\":") == 2);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
 	assert(count_output_matches(output, "\"cpus\":") == 1);
 	free(output);
 
@@ -1444,6 +1464,9 @@ static void test_cpu_scope_group_row_semantics(void)
 	assert(count_output_matches(output, "\"busy_percent\":") == 1);
 	assert(count_output_matches(output, "\"idle_percent\":") == 1);
 	assert(count_output_matches(output, "\"iowait_percent\":") == 1);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
 	assert(count_output_matches(output, "\"cpus\":") == 0);
 	free(output);
 
@@ -1485,6 +1508,209 @@ static void test_parse_summary_all_keeps_common_summary_only(void)
 	assert(show_cpu == 0);
 	assert(show_ipc == 1);
 	assert(opts.pmu_auto == 1);
+}
+
+static void test_sysstat_group_rows_and_cpu_irq(void)
+{
+	SINGLE_CPU_SERIALIZER_FIXTURE();
+	char *sysstat[] = {"armstat", "-s", "sysstat", NULL};
+	char *irq_alias[] = {"armstat", "-s", "irq", NULL};
+	char *summary_sysstat[] = {"armstat", "-S", "-s", "sysstat", NULL};
+	char *cpu_irq[] = {"armstat", "-s", "cpu_irq", NULL};
+	char *hide_cpu[] = {"armstat", "-s", "sysstat", "-H", "cpu", NULL};
+	char *hide_cpu_irq[] = {
+		"armstat", "-s", "sysstat", "-H", "cpu_irq", NULL,
+	};
+	char *total_busy[] = {
+		"armstat", "-s", "total_busy_percent", NULL,
+	};
+
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	rec.package_count = 1;
+	rec.packages[0].package_id = 0;
+	rec.packages[0].cpu_count = 1;
+
+	parse_test_args(3, sysstat);
+	assert(show_sysstat == 1 && show_cpu == 1);
+	assert(section_emit_cpu() == 1);
+	assert(section_emit_default_summary() == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "soft_interrupts"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ctx_switches\": 123") == 1);
+	assert(count_output_matches(output, "\"interrupts\": 456") == 1);
+	assert(count_output_matches(output, "\"soft_interrupts\": 789") == 1);
+	assert(count_output_matches(output, "\"irq\": 42") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
+
+	output = capture_stdout(emit_text_record, &args);
+	assert(strstr(output, "CtxSw[/int]") != NULL);
+	assert(strstr(output, "IRQ[/int]") != NULL);
+	assert(strstr(output, "42") != NULL);
+	free(output);
+
+	reset_machine_state();
+	output = capture_stdout(emit_csv_mixed_scope, &args);
+	assert(strstr(output, "summary.ctx_switches") != NULL);
+	assert(strstr(output, "cpu.irq") != NULL);
+	assert(strstr(output, "42") != NULL);
+	assert_csv_rows_are_rectangular(output);
+	free(output);
+
+	/* -s irq is the sysstat group alias, not the CPU field alone. */
+	parse_test_args(3, irq_alias);
+	assert(show_sysstat == 1 && show_cpu == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"irq\": 42") == 1);
+	free(output);
+
+	parse_test_args(4, summary_sysstat);
+	assert(section_is_summary_mode() == 1);
+	assert(section_emit_mixed_csv() == 0);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ctx_switches\": 123") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	free(output);
+
+	parse_test_args(3, cpu_irq);
+	assert(show_sysstat == 1 && show_cpu == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"irq\": 42") == 1);
+	assert(count_output_matches(output, "\"summary\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
+
+	parse_test_args(5, hide_cpu);
+	assert(show_cpu == 0 && section_emit_cpu() == 0);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ctx_switches\": 123") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	free(output);
+
+	parse_test_args(5, hide_cpu_irq);
+	assert(show_cpu == 1 && section_emit_cpu() == 1);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ctx_switches\": 123") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
+
+	/* Exact summary field selects no CPU rows and no sysstat siblings. */
+	parse_test_args(3, total_busy);
+	assert(show_idle == 1);
+	assert(show_cpu == 0 && section_emit_cpu() == 0);
+	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"total_busy_percent\": 2.00") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 0);
+	free(output);
+}
+
+static void test_new_uncommon_fields_in_default_live_and_all_views(void)
+{
+	SINGLE_CPU_SERIALIZER_FIXTURE();
+	char *default_view[] = {"armstat", NULL};
+	char *live[] = {"armstat", "-a", NULL};
+	char *idle[] = {"armstat", "-s", "idle", NULL};
+	char *all[] = {"armstat", "-s", "all", NULL};
+	char *hide_idle[] = {"armstat", "-s", "all", "-H", "idle", NULL};
+	char *hide_sysstat[] = {
+		"armstat", "-s", "all", "-H", "sysstat", NULL,
+	};
+	char *hide_cpu_irq[] = {
+		"armstat", "-s", "all", "-H", "cpu_irq", NULL,
+	};
+
+	make_synthetic_record(&rec, &raw, &stats, cpu_rows, freqs);
+	rec.package_count = 1;
+	rec.packages[0].package_id = 0;
+	rec.packages[0].cpu_count = 1;
+
+	parse_test_args(1, default_view);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 0);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	free(output);
+
+	parse_test_args(2, live);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 0);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	free(output);
+
+	parse_test_args(3, idle);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
+
+	parse_test_args(3, all);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 1);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 1);
+	assert(count_output_matches(output, "\"irq\":") == 1);
+	assert(count_output_matches(output, "\"interrupts\":") == 1);
+	free(output);
+
+	parse_test_args(5, hide_idle);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_min_percent\":") == 0);
+	assert(count_output_matches(output, "\"any_busy_max_percent\":") == 0);
+	assert(count_output_matches(output, "\"busy_percent\":") == 0);
+	assert(count_output_matches(output, "\"irq\":") == 1);
+	free(output);
+
+	parse_test_args(5, hide_sysstat);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"ctx_switches\":") == 0);
+	assert(count_output_matches(output, "\"interrupts\":") == 0);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"total_busy_percent\":") == 1);
+	free(output);
+
+	parse_test_args(5, hide_cpu_irq);
+	reset_machine_state();
+	output = capture_stdout(emit_json_record, &args);
+	assert(count_output_matches(output, "\"irq\":") == 0);
+	assert(count_output_matches(output, "\"interrupts\":") == 1);
+	assert(count_output_matches(output, "\"cpus\":") == 1);
+	free(output);
 }
 
 static void test_parse_all_ipc_enables_default_pmu_pair(void)
@@ -1654,6 +1880,9 @@ static void test_repeated_show_all_preserves_explicit_hides(void)
 	parse_test_args(7, hide_idle);
 	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "power_mw"));
 
 	parse_test_args(7, hide_cpu);
@@ -1825,6 +2054,7 @@ static void test_cpu_shortcut_retains_hidden_fields_and_independent_requests(voi
 	parse_test_args(4, expand);
 	assert(section_emit_default_summary() == 1);
 	assert(show_sysstat == 1);
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
 	assert(section_emit_package() == 0);
 
 	parse_test_args(4, narrow);
@@ -1849,7 +2079,7 @@ static void test_cpu_filter_preserves_selected_scopes_in_all_serializers(void)
 		{full, 1, 1, 1},
 		{cpu, 0, 0, 1},
 		{package, 0, 1, 0},
-		{summary, 1, 0, 0},
+		{summary, 1, 0, 1},
 	};
 	SINGLE_CPU_SERIALIZER_FIXTURE();
 
@@ -2561,6 +2791,9 @@ static void test_common_default_view_matrix(void)
 
 	parse_test_args(4, live_hide_idle);
 	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_busy_percent"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "idle_state0"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "freq_mhz"));
@@ -2575,12 +2808,14 @@ static void test_common_default_view_matrix(void)
 	assert(show_sysstat == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "governor"));
 
 	parse_test_args(4, live_explicit);
 	assert(show_membw == 1);
 	assert(scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(!scope_has_enabled_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(!scope_has_enabled_field(FIELD_SCOPE_CPU, "cpu_irq"));
 	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
 
 	parse_test_args(4, cpu_ipc);
@@ -3138,6 +3373,10 @@ static void test_interval_record_materializes_owned_values(void)
 	stats.busy_percent = 5.0;
 	stats.avg_idle_percent = 95.0;
 	stats.avg_iowait_percent = 0.5;
+	stats.total_busy_percent = 5.0;
+	stats.any_busy_min_percent = 5.0;
+	stats.any_busy_max_percent = 5.0;
+	stats.per_cpu_irq[0] = 42.0;
 	stats.avg_power_mw = 100000;
 	stats.interval_energy_joules = 100.0;
 	stats.package_count = 1;
@@ -3166,6 +3405,7 @@ static void test_interval_record_materializes_owned_values(void)
 	assert(rec->cpu_rows[0].busy_percent == 5.0);
 	assert(rec->cpu_rows[0].iowait_percent == 0.5);
 	assert(rec->cpu_rows[0].ipc == 2.0);
+	assert(rec->cpu_rows[0].irq == 42.0);
 
 	/* Owned sensor slots remain summary-level; CPU rows carry no temperature. */
 	assert(rec->temp_count == 1);
@@ -3181,6 +3421,9 @@ static void test_interval_record_materializes_owned_values(void)
 	assert(rec->summary.avg_mhz == 2000.0);
 	assert(rec->summary.busy_percent == 5.0);
 	assert(rec->summary.idle_percent == 95.0);
+	assert(rec->summary.total_busy_percent == 5.0);
+	assert(rec->summary.any_busy_min_percent == 5.0);
+	assert(rec->summary.any_busy_max_percent == 5.0);
 
 	/* LPI values retain the sysfs deltas even when their sum differs from Idle%. */
 	assert(rec->cpu_rows[0].idle_state_pct[0] == 20.0);
@@ -3689,6 +3932,8 @@ int main(int argc, char **argv)
 	test_custom_pmu_baseline_pair_enables_ipc();
 	test_custom_pmu_pair_failure_keeps_ipc_columns();
 	test_cpu_scope_group_row_semantics();
+	test_sysstat_group_rows_and_cpu_irq();
+	test_new_uncommon_fields_in_default_live_and_all_views();
 	test_parse_summary_all_keeps_common_summary_only();
 	test_parse_all_ipc_enables_default_pmu_pair();
 	test_independent_metric_options_are_order_independent();

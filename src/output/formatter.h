@@ -47,6 +47,7 @@ struct cpu_row {
 	double iowait_percent;
 	double busy_percent;
 	double ipc;                /* NAN when unavailable */
+	double irq;                /* NAN when unavailable */
 
 	/* Display-adjusted per-idle-state residency (NAN when column hidden) */
 	double idle_state_pct[MAX_VISIBLE_IDLE_STATES];
@@ -67,6 +68,9 @@ struct summary_data {
 	double busy_percent;
 	double idle_percent;
 	double iowait_percent;
+	double total_busy_percent;
+	double any_busy_min_percent;
+	double any_busy_max_percent;
 
 	/* Power/Energy */
 	double power_mw;

@@ -533,6 +533,97 @@ class PlotLoaderTests(unittest.TestCase):
             "unknown, power (mW)",
         )
 
+    def test_p1_busy_bounds_and_cpu_irq_units_and_aliases(self):
+        self.assertEqual(
+            plot_sum.field_axis_label(["total_busy_percent"]),
+            "total_busy_percent (%)",
+        )
+        self.assertEqual(
+            plot_sum.field_axis_label(["any_busy_min_percent"]),
+            "any_busy_min_percent (%)",
+        )
+        self.assertEqual(
+            plot_sum.field_axis_label(["any_busy_max_percent"]),
+            "any_busy_max_percent (%)",
+        )
+        self.assertEqual(
+            plot_cpu.field_list_label("irq"), "irq [count/interval]"
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name(
+                "totlbusy", ["total_busy_percent"]
+            ),
+            "total_busy_percent",
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name(
+                "total_busy_percent", ["total_busy_percent"]
+            ),
+            "total_busy_percent",
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name(
+                "anybusymin", ["any_busy_min_percent"]
+            ),
+            "any_busy_min_percent",
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name(
+                "anybusymax", ["any_busy_max_percent"]
+            ),
+            "any_busy_max_percent",
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name("cpu_irq", ["irq"]), "irq"
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name("irq", ["irq"]), "irq"
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name("irqs", ["interrupts"]),
+            "interrupts",
+        )
+        with self.assertRaises(SystemExit):
+            armstat_loader.resolve_field_name(
+                "irq", ["interrupts", "ctx_switches"]
+            )
+
+        data = [
+            {
+                "schema_version": 9,
+                "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "total_busy_percent": 120.0,
+                    "any_busy_min_percent": 60.0,
+                    "any_busy_max_percent": 100.0,
+                },
+                "cpus": [{"cpu": 0, "irq": 42}],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_path = Path(tmpdir) / "summary.json"
+            summary_path.write_text(json.dumps(data), encoding="utf-8")
+            summary = plot_sum.load_summary_series(summary_path)
+            cpu_path = Path(tmpdir) / "cpus.json"
+            cpu_path.write_text(json.dumps(data), encoding="utf-8")
+            cpus = plot_cpu.load_cpu_series(cpu_path)
+
+        self.assertIn("total_busy_percent", summary.numeric_fields)
+        self.assertIn("any_busy_min_percent", summary.numeric_fields)
+        self.assertIn("any_busy_max_percent", summary.numeric_fields)
+        self.assertEqual(
+            plot_sum.resolve_field_name(
+                "totlbusy", summary.numeric_fields
+            ),
+            "total_busy_percent",
+        )
+        self.assertIn("irq", cpus.numeric_fields)
+        self.assertEqual(
+            plot_cpu.resolve_field_name("cpu_irq", cpus.numeric_fields),
+            "irq",
+        )
+
     def test_smoothing_preserves_missing_sample_gaps(self):
         values = plot_sum.smooth_series([10.0, 20.0, math.nan, 40.0], 3)
 

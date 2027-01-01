@@ -222,7 +222,11 @@ done
 "$armstat_bin" --help >"$tmp_dir/help.txt"
 grep -F -- "-a, --with-cpu" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects the CPU IRQ field alone." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "TotlBusy%/AnyBusyMin%/AnyBusyMax%" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "CPU Idle%/IOWait%/IRQ" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p cycles,instructions also enables IPC; the requested raw PMU columns remain shown." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Migration: the former --all long option is now --with-cpu" "$tmp_dir/help.txt" >/dev/null
@@ -707,11 +711,19 @@ assert "cpu" in groups and "all" in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["pmu"]["opt_in"] is True
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
-             "idle-usage", "pmu", "ipc"):
+             "idle-usage", "pmu", "sysstat", "ipc"):
     assert groups[name]["enables_cpu_rows"] is True, name
-for name in ("package", "power", "temp", "sysstat", "membw", "energy", "all"):
+for name in ("package", "power", "temp", "membw", "energy", "all"):
     assert groups[name]["enables_cpu_rows"] is False, name
+assert groups["sysstat"]["aliases"] == ["sysstat", "irq"]
+assert "CPU IRQ" in groups["sysstat"]["description"]
+assert "cpu_irq" in groups["sysstat"]["description"]
 fields = {field["id"]: field for field in data["fields"]}
+assert len(data["fields"]) == 62
+assert sum(1 for field in data["fields"] if field["common"]) == 35
+assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 27
+assert sum(1 for field in data["fields"] if field["scope"] == "cpu") == 29
+assert sum(1 for field in data["fields"] if field["scope"] == "package") == 6
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
 assert fields["summary_freq_mhz"]["description"]
@@ -723,6 +735,31 @@ assert fields["temp_vdie0"]["common"] is True
 assert fields["idle_percent"]["common"] is False
 assert fields["cpu_busy_percent"]["common"] is True
 assert fields["idle_state_usage0"]["common"] is False
+assert fields["total_busy_percent"]["scope"] == "summary"
+assert fields["total_busy_percent"]["label"] == "TotlBusy%"
+assert fields["total_busy_percent"]["json_path"] == "summary.total_busy_percent"
+assert fields["total_busy_percent"]["unit"] == "%"
+assert fields["total_busy_percent"]["groups"] == ["idle"]
+assert fields["total_busy_percent"]["common"] is False
+assert "software" in fields["total_busy_percent"]["description"]
+assert fields["any_busy_min_percent"]["label"] == "AnyBusyMin%"
+assert fields["any_busy_min_percent"]["json_path"] == "summary.any_busy_min_percent"
+assert fields["any_busy_min_percent"]["groups"] == ["idle"]
+assert fields["any_busy_min_percent"]["common"] is False
+assert "lower bound" in fields["any_busy_min_percent"]["description"].lower()
+assert fields["any_busy_max_percent"]["label"] == "AnyBusyMax%"
+assert fields["any_busy_max_percent"]["json_path"] == "summary.any_busy_max_percent"
+assert fields["any_busy_max_percent"]["groups"] == ["idle"]
+assert fields["any_busy_max_percent"]["common"] is False
+assert "upper bound" in fields["any_busy_max_percent"]["description"].lower()
+assert "valid" in fields["total_busy_percent"]["availability"].lower()
+assert fields["cpu_irq"]["scope"] == "cpu"
+assert fields["cpu_irq"]["label"] == "IRQ"
+assert fields["cpu_irq"]["json_path"] == "cpus[].irq"
+assert fields["cpu_irq"]["unit"] == "count/interval"
+assert fields["cpu_irq"]["groups"] == ["sysstat"]
+assert fields["cpu_irq"]["common"] is False
+assert "/proc/interrupts" in fields["cpu_irq"]["description"]
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids.index("pkg_busy_percent") < field_ids.index("pkg_idle_percent")
 assert (field_ids.index("summary_freq_mhz") < field_ids.index("busy_percent") <
@@ -731,6 +768,12 @@ assert field_ids.index("temp_vdie3") < field_ids.index("sum_idle_state0")
 assert (field_ids.index("cpu_busy_percent") < field_ids.index("cpu_ipc") <
         field_ids.index("idle_state0"))
 assert field_ids.index("idle_state0") < field_ids.index("idle_state_usage0")
+assert field_ids.index("iowait_percent") < field_ids.index("total_busy_percent")
+assert field_ids.index("total_busy_percent") < field_ids.index("any_busy_min_percent")
+assert field_ids.index("any_busy_min_percent") < field_ids.index("any_busy_max_percent")
+assert field_ids.index("any_busy_max_percent") < field_ids.index("energy_joules")
+assert field_ids.index("cpu_iowait_percent") < field_ids.index("cpu_irq")
+assert field_ids[-1] == "cpu_irq"
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
 assert "cycles" in pmu_events
 assert pmu_events["cycles"]["unit"] == "count/interval"
@@ -827,6 +870,9 @@ summary = sample["summary"]
 assert {"freq", "busy_percent", "power"}.issubset(summary)
 assert "idle_percent" not in summary and "iowait_percent" not in summary
 assert "ctx_switches" not in summary and "energy" not in summary
+assert "total_busy_percent" not in summary
+assert "any_busy_min_percent" not in summary
+assert "any_busy_max_percent" not in summary
 summary_keys = list(summary)
 assert (summary_keys.index("freq") < summary_keys.index("busy_percent") <
         summary_keys.index("power"))
@@ -862,6 +908,9 @@ header = rows[0]
 assert header.index("freq") < header.index("busy_percent") < header.index("power")
 assert "idle_percent" not in header and "iowait_percent" not in header
 assert "ctx_switches" not in header and "energy" not in header
+assert "total_busy_percent" not in header
+assert "any_busy_min_percent" not in header
+assert "any_busy_max_percent" not in header
 assert rows[1][0] == "9" and rows[1][6] == "SUM"
 assert len(rows[0]) == len(rows[1])
 PY
@@ -937,6 +986,67 @@ assert "ipc" not in custom["summary"]
 assert "pmu" in custom["summary"]
 counts = custom["summary"]["pmu"]
 assert counts is None or set(counts) == {"cache-misses"}
+PY
+
+# sysstat selects summary sysstat plus CPU IRQ rows; -S keeps summary only.
+"$armstat_bin" -s sysstat -f json -i "$sample_interval" -n 1 \
+	>"$tmp_dir/sysstat-group.json" 2>"$tmp_dir/sysstat-group.stderr"
+"$armstat_bin" -S -s sysstat -f json -i "$sample_interval" -n 1 \
+	>"$tmp_dir/sysstat-summary.json" 2>"$tmp_dir/sysstat-summary.stderr"
+"$armstat_bin" -s idle -f json -i "$sample_interval" -n 1 \
+	>"$tmp_dir/idle-bounds.json" 2>"$tmp_dir/idle-bounds.stderr"
+python3 - "$tmp_dir/sysstat-group.json" "$tmp_dir/sysstat-summary.json" \
+	"$tmp_dir/idle-bounds.json" \
+	"$([ -r /proc/interrupts ] && echo 1 || echo 0)" <<'PY'
+import json
+import math
+import sys
+
+def load(path):
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+group_sample, = load(sys.argv[1])
+summary_sample, = load(sys.argv[2])
+idle_sample, = load(sys.argv[3])
+interrupts_readable = sys.argv[4] == "1"
+
+assert set(group_sample["summary"]) == {
+    "ctx_switches", "interrupts", "soft_interrupts"
+}
+assert isinstance(group_sample.get("cpus"), list) and group_sample["cpus"]
+irq_values = []
+for cpu in group_sample["cpus"]:
+    assert "irq" in cpu, cpu
+    irq = cpu["irq"]
+    assert irq is None or (
+        isinstance(irq, (int, float)) and not isinstance(irq, bool) and
+        math.isfinite(irq) and irq >= 0 and float(irq).is_integer()
+    ), irq
+    if irq is not None:
+        irq_values.append(irq)
+if interrupts_readable:
+    assert irq_values, group_sample["cpus"]
+
+assert set(summary_sample["summary"]) == {
+    "ctx_switches", "interrupts", "soft_interrupts"
+}
+assert "cpus" not in summary_sample and "packages" not in summary_sample
+
+summary = idle_sample["summary"]
+for key in ("total_busy_percent", "any_busy_min_percent", "any_busy_max_percent"):
+    assert key in summary, summary
+    value = summary[key]
+    assert isinstance(value, (int, float)) and not isinstance(value, bool)
+    assert math.isfinite(value), (key, value)
+total = summary["total_busy_percent"]
+low = summary["any_busy_min_percent"]
+high = summary["any_busy_max_percent"]
+assert low <= high + 1e-6, (low, high)
+assert total + 1e-6 >= low, (total, low)
+assert abs(high - min(100.0, total)) <= 0.011, (high, total)
+assert isinstance(idle_sample.get("cpus"), list) and idle_sample["cpus"]
+assert all("busy_percent" in cpu for cpu in idle_sample["cpus"])
 PY
 
 # Unselected LPI reporting must not generate an unrelated cpuidle warning.
@@ -1088,6 +1198,9 @@ assert any(valid_busy_idle(summary) for summary in summaries), summaries
 for summary in summaries:
     assert "idle_percent" not in summary and "iowait_percent" not in summary
     assert "ctx_switches" not in summary and "energy" not in summary
+    assert "total_busy_percent" not in summary
+    assert "any_busy_min_percent" not in summary
+    assert "any_busy_max_percent" not in summary
     if "freq" in summary and "busy_percent" in summary and "power" in summary:
         keys = list(summary)
         assert keys.index("freq") < keys.index("busy_percent") < keys.index("power")
@@ -1114,6 +1227,7 @@ for cpu_id, records in per_cpu.items():
         assert {"package", "core", "node", "freq", "min", "max",
                 "governor", "boost", "busy_percent"}.issubset(record), record
         assert "idle_percent" not in record and "iowait_percent" not in record
+        assert "irq" not in record
         keys = list(record)
         assert (keys.index("package") < keys.index("core") <
                 keys.index("node") < keys.index("freq") <
@@ -1176,6 +1290,7 @@ assert groups["freq"]["enables_cpu_rows"] is True
 assert groups["idle"]["enables_cpu_rows"] is True
 assert groups["ipc"]["enables_cpu_rows"] is True
 assert groups["pmu"]["enables_cpu_rows"] is True
+assert groups["sysstat"]["enables_cpu_rows"] is True
 assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
            for field in listing["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
@@ -1185,8 +1300,10 @@ grep -F 'Exact fields (stable ID' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups):' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups=temp' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- 'Groups that select CPU rows' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- 'pmu, sysstat, ipc' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-S suppresses CPU/package rows and keeps summary-only fields.' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-s all selects the full base view: all base fields and package rows; MemBW and raw PMU remain opt-in.' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone.' "$tmp_dir/list-option-output.txt" >/dev/null
 
 if "$armstat_bin" -S -s ctx_switches -f json -i "$sample_interval" -n 1 \
 	--out "$tmp_dir" 2>"$tmp_dir/output-directory.stderr"; then
@@ -1209,9 +1326,14 @@ sample = samples[0]
 assert sample.get("schema_version") == 9
 assert all("package_id" not in package
            for package in sample.get("packages", []))
+summary = sample.get("summary", {})
+assert "total_busy_percent" not in summary
+assert "any_busy_min_percent" not in summary
+assert "any_busy_max_percent" not in summary
 for cpu in sample.get("cpus", []):
     assert cpu.get("governor") is None or isinstance(cpu["governor"], str)
     assert cpu.get("boost") is None or isinstance(cpu["boost"], bool)
+    assert "irq" not in cpu
 PY
 
 if [ "$require_pmu" -eq 1 ]; then
@@ -1356,6 +1478,9 @@ header = rows[0]
 assert {"freq", "busy_percent", "power"}.issubset(header)
 assert "idle_percent" not in header and "iowait_percent" not in header
 assert "ctx_switches" not in header and "energy" not in header
+assert "total_busy_percent" not in header
+assert "any_busy_min_percent" not in header
+assert "any_busy_max_percent" not in header
 assert header.index("freq") < header.index("busy_percent") < header.index("power")
 PY
 
@@ -1381,6 +1506,10 @@ assert "cpu.temp" not in header
 assert not any("_usage" in column or column.startswith("package.") for column in header)
 assert "summary.mem_bw" not in header
 assert "summary.idle_percent" not in header and "summary.ctx_switches" not in header
+assert "summary.total_busy_percent" not in header
+assert "summary.any_busy_min_percent" not in header
+assert "summary.any_busy_max_percent" not in header
+assert "cpu.irq" not in header
 assert {"summary.freq", "summary.busy_percent", "summary.power"}.issubset(header)
 assert (header.index("cpu.package") < header.index("cpu.core") <
         header.index("cpu.node") < header.index("cpu.freq") <
@@ -1411,6 +1540,8 @@ scopes = {row[6] for row in rows[1:]}
 assert {"SUM", "PKG", "CPU"}.issubset(scopes), scopes
 assert {"cpu.min", "cpu.max", "cpu.governor", "cpu.boost"}.issubset(header)
 assert "summary.mem_bw" not in header
+assert {"summary.total_busy_percent", "summary.any_busy_min_percent",
+        "summary.any_busy_max_percent", "cpu.irq"}.issubset(header)
 for row in rows[1:]:
     assert row[0] == "9"
     assert int(row[2]) > 0

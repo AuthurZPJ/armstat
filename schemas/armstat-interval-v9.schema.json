@@ -209,6 +209,27 @@
           ],
           "description": "Mean iowait percentage across valid selected CPU samples from /proc/stat."
         },
+        "total_busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Sum of per-CPU Busy% across valid selected CPUs (software statistic; range 0..100*Nvalid)."
+        },
+        "any_busy_min_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Lower bound on at-least-one-busy across valid selected CPUs: maximum per-CPU Busy% (software statistic, not a hardware Any%C0 counter)."
+        },
+        "any_busy_max_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Upper bound on at-least-one-busy across valid selected CPUs: min(100, TotlBusy%) (software statistic, not a hardware Any%C0 counter)."
+        },
         "energy": {
           "type": [
             "number",
@@ -513,6 +534,13 @@
             "null"
           ],
           "description": "Iowait percentage of the CPU during the interval from /proc/stat."
+        },
+        "irq": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Per-CPU interrupt count during the interval, summed from complete per-CPU rows of /proc/interrupts."
         },
         "pmu": {
           "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",

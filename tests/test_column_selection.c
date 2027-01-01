@@ -83,12 +83,16 @@ static void test_default_columns_are_common_sum(void)
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "lpi7"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "iowait_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "energy"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "lpi0_usage"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "irq"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
 	assert(section_emit_package() == 0);
 	assert(power->scope == FIELD_SCOPE_SYSTEM);
@@ -236,6 +240,91 @@ static void test_temp_and_idle_field_metadata(void)
 	assert(strcmp(cpu_lpi0->label, cpu_lpi0_usage->label) != 0);
 }
 
+static void test_p1_field_metadata_and_order(void)
+{
+	struct field_desc *total = require_field("total_busy_percent");
+	struct field_desc *any_min = require_field("any_busy_min_percent");
+	struct field_desc *any_max = require_field("any_busy_max_percent");
+	struct field_desc *cpu_irq = require_field("cpu_irq");
+	struct field_desc *fields = get_all_fields();
+	int field_count = get_field_count();
+	int summary_count = 0;
+	int cpu_count = 0;
+	int package_count = 0;
+	int common_count = 0;
+	int total_idx = -1;
+	int any_min_idx = -1;
+	int any_max_idx = -1;
+	int iowait_idx = -1;
+	int energy_idx = -1;
+	int cpu_iowait_idx = -1;
+	int cpu_irq_idx = -1;
+
+	assert(field_count == 62);
+	assert(total->scope == FIELD_SCOPE_SYSTEM);
+	assert(total->type == FIELD_TYPE_DOUBLE);
+	assert(total->decimals == 2);
+	assert(total->group_mask == FIELD_GROUP_IDLE);
+	assert(total->common == 0);
+	assert(strcmp(total->label, "TotlBusy%") == 0);
+	assert(strcmp(total->json_label, "total_busy_percent") == 0);
+	assert(strcmp(total->unit, "%") == 0);
+	assert(total->enabled_ptr == &show_idle);
+	assert(strcmp(any_min->label, "AnyBusyMin%") == 0);
+	assert(strcmp(any_min->json_label, "any_busy_min_percent") == 0);
+	assert(strcmp(any_max->label, "AnyBusyMax%") == 0);
+	assert(strcmp(any_max->json_label, "any_busy_max_percent") == 0);
+	assert(any_min->common == 0 && any_max->common == 0);
+	assert(any_min->group_mask == FIELD_GROUP_IDLE);
+	assert(any_max->group_mask == FIELD_GROUP_IDLE);
+	assert(cpu_irq->scope == FIELD_SCOPE_CPU);
+	assert(cpu_irq->type == FIELD_TYPE_DOUBLE);
+	assert(cpu_irq->decimals == 0);
+	assert(cpu_irq->group_mask == FIELD_GROUP_SYSSTAT);
+	assert(cpu_irq->common == 0);
+	assert(strcmp(cpu_irq->label, "IRQ") == 0);
+	assert(strcmp(cpu_irq->json_label, "irq") == 0);
+	assert(strcmp(cpu_irq->unit, "count/interval") == 0);
+	assert(cpu_irq->enabled_ptr == &show_sysstat);
+
+	for (int i = 0; i < field_count; i++) {
+		const char *id = fields[i].id;
+
+		if (fields[i].common)
+			common_count++;
+		if (fields[i].scope == FIELD_SCOPE_SYSTEM)
+			summary_count++;
+		else if (fields[i].scope == FIELD_SCOPE_CPU)
+			cpu_count++;
+		else if (fields[i].scope == FIELD_SCOPE_PACKAGE)
+			package_count++;
+		if (strcmp(id, "total_busy_percent") == 0)
+			total_idx = i;
+		else if (strcmp(id, "any_busy_min_percent") == 0)
+			any_min_idx = i;
+		else if (strcmp(id, "any_busy_max_percent") == 0)
+			any_max_idx = i;
+		else if (strcmp(id, "iowait_percent") == 0)
+			iowait_idx = i;
+		else if (strcmp(id, "energy_joules") == 0)
+			energy_idx = i;
+		else if (strcmp(id, "cpu_iowait_percent") == 0)
+			cpu_iowait_idx = i;
+		else if (strcmp(id, "cpu_irq") == 0)
+			cpu_irq_idx = i;
+	}
+	assert(common_count == 35);
+	assert(summary_count == 27);
+	assert(cpu_count == 29);
+	assert(package_count == 6);
+	assert(iowait_idx >= 0 && total_idx == iowait_idx + 1);
+	assert(any_min_idx == total_idx + 1);
+	assert(any_max_idx == any_min_idx + 1);
+	assert(energy_idx == any_max_idx + 1);
+	assert(cpu_iowait_idx >= 0 && cpu_irq_idx == cpu_iowait_idx + 1);
+	assert(cpu_irq_idx == field_count - 1);
+}
+
 static void test_idle_residency_and_usage_are_independently_selectable(void)
 {
 	select_token("lpi0_usage");
@@ -353,9 +442,9 @@ static void test_cpu_scope_groups_add_cpu_rows(void)
 {
 	const char *groups[] = {
 		"cpu", "core", "numa", "freq", "freq-config", "idle",
-		"idle-usage", "pmu", "ipc",
+		"idle-usage", "pmu", "sysstat", "ipc",
 	};
-	const char *summary_groups[] = {"freq", "idle", "ipc"};
+	const char *summary_groups[] = {"freq", "idle", "ipc", "sysstat"};
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(groups); i++) {
 		clear_columns();
@@ -384,6 +473,9 @@ static void test_cpu_scope_groups_add_cpu_rows(void)
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "iowait_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "busy_percent"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "iowait_percent"));
@@ -408,7 +500,38 @@ static void test_cpu_scope_groups_add_cpu_rows(void)
 	assert(section_emit_cpu() == 1 && section_emit_package() == 1);
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "governor"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
 	assert(!show_pmu && !scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+
+	/* sysstat/irq select summary sysstat plus CPU IRQ rows. */
+	select_token("sysstat");
+	assert(show_cpu == 1 && show_sysstat == 1);
+	assert(section_emit_cpu() == 1 && section_emit_package() == 0);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "soft_interrupts"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
+
+	select_token("irq");
+	assert(show_cpu == 1 && show_sysstat == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
+
+	/* The IRQ label/group alias resolves to sysstat before the field label. */
+	select_token("IRQ");
+	assert(show_cpu == 1 && show_sysstat == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "interrupts"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
+
+	select_token("cpu_irq");
+	assert(show_cpu == 1 && show_sysstat == 1);
+	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "interrupts"));
 
 	/* -S suppresses CPU rows at serialization while keeping SUM fields. */
 	for (unsigned int i = 0; i < ARRAY_SIZE(summary_groups); i++) {
@@ -591,6 +714,7 @@ int main(void)
 	test_idle_selection_obeys_runtime_lpi_availability();
 	test_temp_group_whitelist_obeys_runtime_temp_availability();
 	test_temp_and_idle_field_metadata();
+	test_p1_field_metadata_and_order();
 	test_idle_residency_and_usage_are_independently_selectable();
 	test_all_columns_include_ipc_without_raw_pmu();
 	test_show_all_remains_union_with_later_tokens();

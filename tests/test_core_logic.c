@@ -521,6 +521,268 @@ static void test_sysstat_reader_rejects_invalid_arguments(void)
 	assert(read_all_schedstat_cpu_runtime_checked(values, valid, -1) < 0);
 	assert(read_all_schedstat_cpu_runtime_checked(values, valid,
 						      MAX_CPUS + 1) < 0);
+	assert(read_all_proc_interrupts_cpu_counts_checked(values, valid, 0) < 0);
+	assert(read_all_proc_interrupts_cpu_counts_checked(values, valid,
+							   MAX_CPUS + 1) < 0);
+}
+
+static void check_busy_bounds_case(unsigned long long idle_delta0,
+				   unsigned long long idle_delta1,
+				   unsigned long long delta_us,
+				   int valid0, int valid1,
+				   double expected_total,
+				   double expected_min,
+				   double expected_max,
+				   double expected_busy_avg)
+{
+	struct sys_snapshot snap;
+	struct interval_stats stats;
+	unsigned long long idle[2] = {0, 0};
+	unsigned long long iowait[2] = {0, 0};
+	unsigned long long runtime[2] = {0, 0};
+	unsigned char procstat_valid[2] = {1, 1};
+
+	seed_two_cpus_sparse_packages();
+	set_busy_source_mode(BUSY_SOURCE_PROCSTAT);
+	init_aggregator();
+
+	memset(&snap, 0, sizeof(snap));
+	snap.cpu_count = 2;
+	snap.effective_cpu_count = 2;
+	snap.interval_delta_us = delta_us;
+	snap.authoritative_idle_jiffies = idle;
+	snap.authoritative_iowait_jiffies = iowait;
+	snap.authoritative_procstat_valid = procstat_valid;
+	snap.authoritative_runtime_ns = runtime;
+
+	/* Establish the baseline. */
+	calculate_interval_stats(&snap, &stats);
+
+	idle[0] = idle_delta0;
+	idle[1] = idle_delta1;
+	procstat_valid[0] = valid0;
+	procstat_valid[1] = valid1;
+	calculate_interval_stats(&snap, &stats);
+
+	if (isnan(expected_total)) {
+		assert(isnan(stats.total_busy_percent));
+		assert(isnan(stats.any_busy_min_percent));
+		assert(isnan(stats.any_busy_max_percent));
+		assert(isnan(stats.busy_percent));
+	} else {
+		assert(fabs(stats.total_busy_percent - expected_total) < 0.01);
+		assert(fabs(stats.any_busy_min_percent - expected_min) < 0.01);
+		assert(fabs(stats.any_busy_max_percent - expected_max) < 0.01);
+		assert(fabs(stats.busy_percent - expected_busy_avg) < 0.01);
+		assert(stats.any_busy_min_percent <=
+		       stats.any_busy_max_percent + 0.01);
+		assert(stats.total_busy_percent >=
+		       stats.any_busy_min_percent - 0.01);
+		assert(fabs(stats.any_busy_max_percent -
+			    fmin(100.0, stats.total_busy_percent)) < 0.01);
+	}
+	cleanup_aggregator();
+}
+
+static void test_total_and_any_busy_bounds(void)
+{
+	unsigned long long hz = (unsigned long long)get_kernel_hz();
+
+	/* Busy 100%/0%: total 100, min 100, max 100, average 50. */
+	check_busy_bounds_case(0, hz, 1000000ULL, 1, 1,
+			       100.0, 100.0, 100.0, 50.0);
+	/* Busy 25%/25%: total 50, min 25, max 50, average 25. */
+	check_busy_bounds_case(3 * hz, 3 * hz, 4000000ULL, 1, 1,
+			       50.0, 25.0, 50.0, 25.0);
+	/* Busy 60%/60%: total 120, min 60, max 100, average 60. */
+	check_busy_bounds_case(2 * hz, 2 * hz, 5000000ULL, 1, 1,
+			       120.0, 60.0, 100.0, 60.0);
+	/* Only valid CPUs participate: CPU0 busy 25%, CPU1 invalid. */
+	check_busy_bounds_case(3 * hz, 0, 4000000ULL, 1, 0,
+			       25.0, 25.0, 25.0, 25.0);
+	/* No valid CPU leaves all bounds unavailable. */
+	check_busy_bounds_case(0, 0, 1000000ULL, 0, 0,
+			       NAN, NAN, NAN, NAN);
+}
+
+static void test_interrupts_parser(void)
+{
+	int cpu_ids[MAX_CPUS];
+	int cpu_count = -1;
+	unsigned long long counts[MAX_CPUS];
+	unsigned char valid[MAX_CPUS];
+	FILE *fp;
+	static const char sample[] =
+		"           CPU0       CPU2\n"
+		"  1:         10         20     GICv3  30 Level     arch_timer\n"
+		"  2:          5          7     GICv3  27 Level     arch_timer\n"
+		"IPI0:         1          2       Rescheduling interrupts\n"
+		"ERR:          0\n"
+		"MIS:          0\n";
+	static const char overflow[] =
+		"CPU0 CPU1\n"
+		"  1: 18446744073709551615 0\n"
+		"  2: 1 0\n";
+	static const char no_rows[] =
+		"CPU0 CPU1\n"
+		"ERR: 0\n"
+		"MIS: 0\n";
+
+	assert(sysstat_parse_interrupts_header(
+		"           CPU0       CPU2       CPU7\n",
+		cpu_ids, MAX_CPUS, &cpu_count) == 0);
+	assert(cpu_count == 3);
+	assert(cpu_ids[0] == 0 && cpu_ids[1] == 2 && cpu_ids[2] == 7);
+	assert(sysstat_parse_interrupts_header("CPU0 CPU1\n", cpu_ids, 2,
+					       &cpu_count) == 0);
+	assert(cpu_count == 2);
+	assert(sysstat_parse_interrupts_header("CPU0 CPU0\n", cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("CPU0 CPU1024\n", cpu_ids,
+					       MAX_CPUS, &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("CPU0 CPU1\n", cpu_ids, 1,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("CPU0 foo\n", cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("cpu0\n", cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("CPU0x\n", cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header("", cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+	assert(sysstat_parse_interrupts_header(NULL, cpu_ids, MAX_CPUS,
+					       &cpu_count) < 0);
+
+	assert(sysstat_parse_interrupts_line(
+		"  1: 3 4 5 GICv3 30 Level arch_timer\n", 3, counts) == 0);
+	assert(counts[0] == 3 && counts[1] == 4 && counts[2] == 5);
+	assert(sysstat_parse_interrupts_line(
+		"IPI0: 10 20 30 Rescheduling interrupts\n", 3, counts) == 0);
+	assert(counts[0] == 10 && counts[1] == 20 && counts[2] == 30);
+	assert(sysstat_parse_interrupts_line("ERR: 0\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("MIS: 0\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("ERR: 1 2 3\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("NMI: 1 2\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("NMI: 1 2 x\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("no colon\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line(
+		"  1: 18446744073709551616 0 0\n", 3, counts) < 0);
+	assert(sysstat_parse_interrupts_line("  1: 1 2 3 trailing\n", 3,
+					     counts) == 0);
+	assert(sysstat_parse_interrupts_line("  1: 1 2 3\n", 0, counts) < 0);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs(sample, fp);
+	rewind(fp);
+	memset(counts, 0, sizeof(counts));
+	memset(valid, 0, sizeof(valid));
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) == 0);
+	assert(valid[0] && valid[2] && !valid[1]);
+	assert(counts[0] == 16 && counts[2] == 29);
+	fclose(fp);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs(overflow, fp);
+	rewind(fp);
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) < 0);
+	fclose(fp);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs(no_rows, fp);
+	rewind(fp);
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) < 0);
+	fclose(fp);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs("CPU0 CPU1024\n  1: 1 2\n", fp);
+	rewind(fp);
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) < 0);
+	fclose(fp);
+}
+
+static void test_per_cpu_irq_delta_and_rebaseline(void)
+{
+	struct cpu_inventory_seed cpus[2] = {
+		{2, 1, 1, 0, 0, 0},
+		{7, 1, 1, 1, 1, 0},
+	};
+	struct sys_snapshot snap;
+	struct interval_stats stats;
+
+	assert(cpu_inventory_seed(cpus, 2) == 0);
+	init_aggregator();
+	memset(&snap, 0, sizeof(snap));
+	snap.cpu_count = 2;
+	snap.effective_cpu_count = 2;
+	snap.interval_delta_us = 1000000ULL;
+
+	/* Per-CPU totals are indexed by real CPU ID (2 and 7). */
+	snap.counters.per_cpu_irq_valid[2] = 1;
+	snap.counters.per_cpu_irq_valid[7] = 1;
+	snap.counters.per_cpu_irq[2] = 100;
+	snap.counters.per_cpu_irq[7] = 200;
+	calculate_interval_stats(&snap, &stats);
+	assert(isnan(stats.per_cpu_irq[0]) && isnan(stats.per_cpu_irq[1]));
+
+	snap.counters.per_cpu_irq[2] = 130;
+	snap.counters.per_cpu_irq[7] = 250;
+	calculate_interval_stats(&snap, &stats);
+	assert(stats.per_cpu_irq[0] == 30.0);
+	assert(stats.per_cpu_irq[1] == 50.0);
+	/* CPU IRQ is independent of the summary /proc/stat sysstat deltas. */
+	assert(isnan(stats.ctx_switches));
+	assert(isnan(stats.interrupts));
+	assert(isnan(stats.soft_interrupts));
+
+	/* A non-monotonic CPU is unavailable; the other CPU still computes. */
+	snap.counters.per_cpu_irq[2] = 120;
+	snap.counters.per_cpu_irq[7] = 260;
+	calculate_interval_stats(&snap, &stats);
+	assert(isnan(stats.per_cpu_irq[0]));
+	assert(stats.per_cpu_irq[1] == 10.0);
+
+	/* An invalid CPU is unavailable and re-baselines on recovery. */
+	snap.counters.per_cpu_irq_valid[2] = 0;
+	snap.counters.per_cpu_irq[2] = 200;
+	snap.counters.per_cpu_irq[7] = 270;
+	calculate_interval_stats(&snap, &stats);
+	assert(isnan(stats.per_cpu_irq[0]));
+	assert(stats.per_cpu_irq[1] == 10.0);
+
+	snap.counters.per_cpu_irq_valid[2] = 1;
+	snap.counters.per_cpu_irq[2] = 300;
+	snap.counters.per_cpu_irq[7] = 280;
+	calculate_interval_stats(&snap, &stats);
+	assert(isnan(stats.per_cpu_irq[0]));
+	assert(stats.per_cpu_irq[1] == 10.0);
+
+	snap.counters.per_cpu_irq[2] = 305;
+	snap.counters.per_cpu_irq[7] = 285;
+	calculate_interval_stats(&snap, &stats);
+	assert(stats.per_cpu_irq[0] == 5.0);
+	assert(stats.per_cpu_irq[1] == 5.0);
+
+	/* Hotplug/reset baselines must not mix pre- and post-rebuild counters. */
+	reset_aggregator();
+	snap.counters.per_cpu_irq[2] = 310;
+	snap.counters.per_cpu_irq[7] = 290;
+	calculate_interval_stats(&snap, &stats);
+	assert(isnan(stats.per_cpu_irq[0]) && isnan(stats.per_cpu_irq[1]));
+	snap.counters.per_cpu_irq[2] = 315;
+	snap.counters.per_cpu_irq[7] = 295;
+	calculate_interval_stats(&snap, &stats);
+	assert(stats.per_cpu_irq[0] == 5.0);
+	assert(stats.per_cpu_irq[1] == 5.0);
+
+	cleanup_aggregator();
 }
 
 static void test_power_failure_is_unavailable_and_rebaselines(void)
@@ -670,6 +932,8 @@ static void test_sysstat_failure_is_unavailable_and_rebaselines(void)
 	assert(stats.ctx_switches == 10.0);
 	assert(stats.interrupts == 20.0);
 	assert(stats.soft_interrupts == 30.0);
+	/* Summary sysstat does not imply per-CPU IRQ data. */
+	assert(isnan(stats.per_cpu_irq[0]));
 
 	snap.counters.sysstat_valid = 0;
 	calculate_interval_stats(&snap, &stats);
@@ -1059,6 +1323,9 @@ int main(void)
 	test_proc_stat_idle_includes_iowait();
 	test_schedstat_runtime_uses_documented_field_seven();
 	test_sysstat_reader_rejects_invalid_arguments();
+	test_total_and_any_busy_bounds();
+	test_interrupts_parser();
+	test_per_cpu_irq_delta_and_rebaseline();
 	test_power_failure_is_unavailable_and_rebaselines();
 	test_membw_failure_is_unavailable_and_rebaselines();
 	test_sampling_time_arithmetic();

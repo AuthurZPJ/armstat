@@ -45,12 +45,16 @@ struct interval_stats {
 	/* System-wide idle statistics */
 	double avg_idle_percent;
 	double avg_iowait_percent;
+	double total_busy_percent;
+	double any_busy_min_percent;
+	double any_busy_max_percent;
 
 	/* Per-CPU statistics (for CPU rows) */
 	double per_cpu_mhz[MAX_CPUS];
 	double per_cpu_busy[MAX_CPUS];
 	double per_cpu_idle[MAX_CPUS];
 	double per_cpu_iowait[MAX_CPUS];
+	double per_cpu_irq[MAX_CPUS];
 
 	/* Power/Energy */
 	double avg_power_mw;

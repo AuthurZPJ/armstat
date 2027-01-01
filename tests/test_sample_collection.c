@@ -137,6 +137,15 @@ static int fixture_read_procstat(unsigned long long *idle,
 	return max_cpus;
 }
 
+static int fixture_read_interrupts(unsigned long long *counts,
+				   unsigned char *valid, int max_cpus)
+{
+	(void)counts;
+	(void)valid;
+	(void)max_cpus;
+	return -1;
+}
+
 static int fixture_idle_enabled(void) { return 1; }
 static int fixture_idle_count(void) { return MAX_IDLE_STATES; }
 static struct idle_state **fixture_idle_array(void) { return NULL; }
@@ -187,6 +196,7 @@ void fixture_diagnostic_collection(int enable);
 #define read_uncore_freq fixture_read_uncore
 #define read_all_schedstat_cpu_runtime_checked fixture_read_schedstat
 #define read_all_proc_stat_cpu_idle_checked fixture_read_procstat
+#define read_all_proc_interrupts_cpu_counts_checked fixture_read_interrupts
 #define is_cpuidle_enabled fixture_idle_enabled
 #define get_global_idle_state_count fixture_idle_count
 #define get_idle_states_array fixture_idle_array
@@ -216,6 +226,7 @@ void fixture_diagnostic_collection(int enable);
 #undef read_uncore_freq
 #undef read_all_schedstat_cpu_runtime_checked
 #undef read_all_proc_stat_cpu_idle_checked
+#undef read_all_proc_interrupts_cpu_counts_checked
 #undef is_cpuidle_enabled
 #undef get_global_idle_state_count
 #undef get_idle_states_array

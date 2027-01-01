@@ -102,12 +102,16 @@ static void initialize_interval_stats(struct interval_stats *stats, int cpu_coun
 		stats->per_cpu_idle[i] = NAN;
 		stats->per_cpu_iowait[i] = NAN;
 		stats->per_cpu_ipc[i] = NAN;
+		stats->per_cpu_irq[i] = NAN;
 	}
 
 	stats->avg_idle_percent = NAN;
 	stats->avg_mhz = NAN;
 	stats->avg_iowait_percent = NAN;
 	stats->busy_percent = NAN;
+	stats->total_busy_percent = NAN;
+	stats->any_busy_min_percent = NAN;
+	stats->any_busy_max_percent = NAN;
 	stats->ipc = NAN;
 	stats->avg_power_mw = NAN;
 	stats->interval_energy_joules = NAN;
@@ -264,11 +268,66 @@ static void calculate_busy_idle_stats(const struct sys_snapshot *raw,
 	}
 
 	if (valid_idle_cpus > 0) {
+		double total_busy = 0.0;
+		double max_busy = 0.0;
+		int valid_busy_cpus = 0;
+
 		stats->avg_idle_percent = total_idle / valid_idle_cpus;
 		stats->busy_percent = 100.0 - stats->avg_idle_percent;
+
+		/*
+		 * Software busy bounds over valid selected CPUs:
+		 *   total = sum of per-CPU Busy%,
+		 *   any_min = max per-CPU Busy% (at-least-one-busy lower bound),
+		 *   any_max = min(100, total) (upper bound).
+		 * These are not a hardware Any%C0 counter.
+		 */
+		for (int i = 0; i < cpu_count; i++) {
+			if (isnan(stats->per_cpu_busy[i]))
+				continue;
+			total_busy += stats->per_cpu_busy[i];
+			if (valid_busy_cpus == 0 ||
+			    stats->per_cpu_busy[i] > max_busy)
+				max_busy = stats->per_cpu_busy[i];
+			valid_busy_cpus++;
+		}
+		if (valid_busy_cpus > 0) {
+			stats->total_busy_percent = total_busy;
+			stats->any_busy_min_percent = max_busy;
+			stats->any_busy_max_percent =
+				total_busy > 100.0 ? 100.0 : total_busy;
+		}
 	}
 	if (valid_iowait_cpus > 0)
 		stats->avg_iowait_percent = total_iowait / valid_iowait_cpus;
+}
+
+static void calculate_per_cpu_irq_stats(const struct raw_counters *current,
+					struct interval_stats *stats,
+					int cpu_count,
+					unsigned long long delta_us)
+{
+	if (!current || !stats || delta_us == 0 || cpu_count <= 0)
+		return;
+
+	for (int i = 0; i < cpu_count; i++) {
+		int cpu_id = get_cpu_id_by_tracked_idx(i);
+		unsigned long long current_irq;
+		unsigned long long previous_irq;
+
+		if (cpu_id < 0 || cpu_id >= MAX_CPUS)
+			continue;
+		if (!current->per_cpu_irq_valid[cpu_id] ||
+		    !prev_counters.per_cpu_irq_valid[cpu_id])
+			continue;
+
+		current_irq = current->per_cpu_irq[cpu_id];
+		previous_irq = prev_counters.per_cpu_irq[cpu_id];
+		if (current_irq < previous_irq)
+			continue;
+		stats->per_cpu_irq[i] =
+			(double)(current_irq - previous_irq);
+	}
 }
 
 static void calculate_system_stats(const struct sys_snapshot *raw,
@@ -598,6 +657,7 @@ void calculate_interval_stats(const struct sys_snapshot *raw,
 	calculate_frequency_stats(raw, stats, cpu_count);
 	calculate_busy_idle_stats(raw, stats, cpu_count, delta_us);
 	calculate_system_stats(raw, &current, stats, delta_us);
+	calculate_per_cpu_irq_stats(&current, stats, cpu_count, delta_us);
 	calculate_pmu_stats(&current, stats, cpu_count);
 	if (aggregate_packages)
 		calculate_package_stats(stats, cpu_count);

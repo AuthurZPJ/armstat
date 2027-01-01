@@ -114,6 +114,15 @@ double get_cpu_ipc(const struct interval_record *rec, int row_idx)
 	return row->ipc;
 }
 
+double get_cpu_irq(const struct interval_record *rec, int row_idx)
+{
+	const struct cpu_row *row = get_cpu_row(rec, row_idx);
+
+	if (!row)
+		return NAN;
+	return row->irq;
+}
+
 /* --- Per-idle-state getters --- */
 
 #define DEFINE_CPU_IDLE_STATE_GETTER(state_idx)				\
@@ -229,6 +238,9 @@ DEFINE_SUMMARY_GETTER(uncore_freq_mhz, uncore_freq_mhz, NAN)
 DEFINE_SUMMARY_GETTER(busy_percent, busy_percent, 0)
 DEFINE_SUMMARY_GETTER(idle_percent, idle_percent, 0)
 DEFINE_SUMMARY_GETTER(iowait_percent, iowait_percent, 0)
+DEFINE_SUMMARY_GETTER(total_busy_percent, total_busy_percent, NAN)
+DEFINE_SUMMARY_GETTER(any_busy_min_percent, any_busy_min_percent, NAN)
+DEFINE_SUMMARY_GETTER(any_busy_max_percent, any_busy_max_percent, NAN)
 
 #define DEFINE_SUMMARY_IDLE_STATE_GETTER(state_idx)				\
 double get_summary_idle_state##state_idx(const struct interval_record *rec,	\
