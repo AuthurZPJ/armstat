@@ -106,6 +106,7 @@ static void clear_idle_state_columns(void)
 	 " across selected CPUs.",						\
 	 "Requires cpuidle state " #idx " on every selected CPU; missing "	\
 	 "or failed state data makes the SUM value unavailable.",		\
+	 1,								\
 	 .getter.get_double = get_summary_idle_state##idx}
 
 #define TEMP_VDIE_FIELD(idx)							\
@@ -119,6 +120,7 @@ static void clear_idle_state_columns(void)
 	 "Requires a discovered temperature sensor in slot " #idx		\
 	 " (one of the first four sensors); absent slots are hidden and "	\
 	 "failed readings are unavailable.",					\
+	 1,								\
 	 .getter.get_double = get_temp_vdie##idx}
 
 #define CPU_IDLE_USAGE_FIELD(idx)						\
@@ -130,6 +132,7 @@ static void clear_idle_state_columns(void)
 	 " during the interval, in entries per second.",			\
 	 "Requires cpuidle state " #idx " on the CPU; unavailable when the "	\
 	 "state is missing, disabled, or its counter read fails.",		\
+	 0,								\
 	 .getter.get_double = get_cpu_idle_state_usage##idx}
 
 #define CPU_IDLE_FIELD(idx)							\
@@ -141,48 +144,49 @@ static void clear_idle_state_columns(void)
 	 " during the interval.",						\
 	 "Requires cpuidle state " #idx " on the CPU; unavailable when the "	\
 	 "state is missing, disabled, or its counter read fails.",		\
+	 1,								\
 	 .getter.get_double = get_cpu_idle_state##idx}
 
-#define SYSTEM_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define SYSTEM_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, precision, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_double = getter_fn }
 
-#define CPU_INT_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define CPU_INT_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_CPU, FIELD_TYPE_INT, 0, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_int = getter_fn }
 
-#define CPU_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define CPU_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_CPU, FIELD_TYPE_DOUBLE, precision, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_double = getter_fn }
 
-#define CPU_STRING_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define CPU_STRING_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_CPU, FIELD_TYPE_STRING, 0, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_string = getter_fn }
 
-#define CPU_BOOL_FIELD(id, label, json_label, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define CPU_BOOL_FIELD(id, label, json_label, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, "", FIELD_SCOPE_CPU, FIELD_TYPE_BOOL, 0, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_int = getter_fn }
 
-#define PACKAGE_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define PACKAGE_DOUBLE_FIELD(id, label, json_label, unit_name, precision, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_PACKAGE, FIELD_TYPE_DOUBLE, precision, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_double = getter_fn }
 
-#define PACKAGE_INT_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability) \
+#define PACKAGE_INT_FIELD(id, label, json_label, unit_name, group_mask, enabled_ptr, getter_fn, description, availability, common) \
 	{ id, label, json_label, unit_name, FIELD_SCOPE_PACKAGE, FIELD_TYPE_INT, 0, \
 	  group_mask, FIELD_SERIES_NONE, -1,				\
-	  enabled_ptr, description, availability,			\
+	  enabled_ptr, description, availability, common,			\
 	  .getter.get_int = getter_fn }
 
 /* ============================================================================
@@ -190,37 +194,51 @@ static void clear_idle_state_columns(void)
  * ============================================================================ */
 
 struct field_desc all_fields[] = {
-	/* Per-package fields */
+	/* Per-package fields (not common) */
 	PACKAGE_INT_FIELD("pkg_id", "Pkg", "package", "", FIELD_GROUP_PACKAGE,
 			  &show_package, get_pkg_package_id,
-			  "Package ID of the aggregate row.", NULL),
+			  "Package ID of the aggregate row.", NULL, 0),
 	PACKAGE_DOUBLE_FIELD("pkg_freq_mhz", "Freq", "freq", "MHz", 2, FIELD_GROUP_FREQ,
 			 &show_freq, get_pkg_avg_mhz,
 			 "Mean current frequency of valid tracked CPU samples in the package, in MHz (point samples, not an interval average).",
-			 "Requires cpufreq and at least one valid current-frequency sample in the package."),
-	PACKAGE_DOUBLE_FIELD("pkg_idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
-			 &show_idle, get_pkg_idle_percent,
-			 "Mean idle percentage across valid tracked CPU samples in the package.", NULL),
+			 "Requires cpufreq and at least one valid current-frequency sample in the package.", 0),
 	PACKAGE_DOUBLE_FIELD("pkg_busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_pkg_busy_percent,
-			 "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle).", NULL),
+			 "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle).", NULL, 0),
+	PACKAGE_DOUBLE_FIELD("pkg_idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
+			 &show_idle, get_pkg_idle_percent,
+			 "Mean idle percentage across valid tracked CPU samples in the package.", NULL, 0),
 	PACKAGE_DOUBLE_FIELD("pkg_iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_iowait, get_pkg_iowait_percent,
-			 "Mean iowait percentage across valid tracked CPU samples in the package.", NULL),
+			 "Mean iowait percentage across valid tracked CPU samples in the package.", NULL, 0),
 	PACKAGE_INT_FIELD("pkg_cpu_count", "CPUs", "cpu_count", "count", FIELD_GROUP_PACKAGE,
 		      &show_package, get_pkg_cpu_count,
-		      "Number of tracked CPUs in the package.", NULL),
+		      "Number of tracked CPUs in the package.", NULL, 0),
 
-	/* System-wide fields (shown in SUM row) */
+	/* Common system-wide fields (SUM row) */
 	SYSTEM_DOUBLE_FIELD("summary_freq_mhz", "Freq", "freq", "MHz", 2, FIELD_GROUP_FREQ,
 			    &show_freq, get_summary_avg_mhz,
 			    "Mean current frequency of valid selected CPU samples, in MHz (point samples, not an interval average).",
-			    "Requires cpufreq and at least one valid current-frequency sample."),
+			    "Requires cpufreq and at least one valid current-frequency sample.", 1),
 	SYSTEM_DOUBLE_FIELD("uncore_freq", "UncoreFreq", "uncore_freq", "MHz", 2, FIELD_GROUP_FREQ,
 			    &show_freq, get_summary_uncore_freq_mhz,
 			    "Uncore frequency from the matching devfreq device, in MHz (summary only; current point sample).",
-			    "Requires a unique matching /sys/class/devfreq device with a readable cur_freq."),
-	/* Summary idle state percentages - show before busy%/idle% */
+			    "Requires a unique matching /sys/class/devfreq device with a readable cur_freq.", 1),
+	SYSTEM_DOUBLE_FIELD("busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
+			    &show_idle, get_summary_busy_percent,
+			    "Mean busy percentage across valid selected CPU samples (100 minus idle).", NULL, 1),
+	SYSTEM_DOUBLE_FIELD("ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
+			    &show_ipc, get_summary_ipc,
+			    "Instructions per cycle for the interval (aggregate instructions divided by cycles).",
+			    "Requires active perf-backed cycles and instructions events with valid data from every selected CPU and nonzero cycles.", 1),
+	SYSTEM_DOUBLE_FIELD("power_mw", "Power", "power", "mW", 2, FIELD_GROUP_POWER,
+			    &show_power, get_summary_power_mw,
+			    "Package power averaged from the interval endpoints, in milliwatts.",
+			    "Requires exactly one matching power_meter/power1_average sensor.", 1),
+	TEMP_VDIE_FIELD(0),
+	TEMP_VDIE_FIELD(1),
+	TEMP_VDIE_FIELD(2),
+	TEMP_VDIE_FIELD(3),
 	SUMMARY_IDLE_FIELD(0),
 	SUMMARY_IDLE_FIELD(1),
 	SUMMARY_IDLE_FIELD(2),
@@ -229,77 +247,70 @@ struct field_desc all_fields[] = {
 	SUMMARY_IDLE_FIELD(5),
 	SUMMARY_IDLE_FIELD(6),
 	SUMMARY_IDLE_FIELD(7),
+
+	/* Uncommon system-wide fields */
 	SYSTEM_DOUBLE_FIELD("idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_idle_percent,
 			    "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime.",
-			    NULL),
+			    NULL, 0),
 	SYSTEM_DOUBLE_FIELD("iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_iowait, get_summary_iowait_percent,
-			    "Mean iowait percentage across valid selected CPU samples from /proc/stat.", NULL),
-	SYSTEM_DOUBLE_FIELD("busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
-			    &show_idle, get_summary_busy_percent,
-			    "Mean busy percentage across valid selected CPU samples (100 minus idle).", NULL),
-	SYSTEM_DOUBLE_FIELD("power_mw", "Power", "power", "mW", 2, FIELD_GROUP_POWER,
-			    &show_power, get_summary_power_mw,
-			    "Package power averaged from the interval endpoints, in milliwatts.",
-			    "Requires exactly one matching power_meter/power1_average sensor."),
-	TEMP_VDIE_FIELD(0),
-	TEMP_VDIE_FIELD(1),
-	TEMP_VDIE_FIELD(2),
-	TEMP_VDIE_FIELD(3),
+			    "Mean iowait percentage across valid selected CPU samples from /proc/stat.", NULL, 0),
 	SYSTEM_DOUBLE_FIELD("energy_joules", "Energy", "energy", "J", 2, FIELD_GROUP_ENERGY,
 			    &show_energy, get_summary_energy_joules,
 			    "Energy for the interval in joules, derived from average power and measured interval duration.",
-			    "Requires valid power readings at both interval endpoints; unavailable when power is unavailable or the interval is zero-length."),
+			    "Requires valid power readings at both interval endpoints; unavailable when power is unavailable or the interval is zero-length.", 0),
 	SYSTEM_DOUBLE_FIELD("mem_bw", "MemBW", "mem_bw", "MiB/s", 2, FIELD_GROUP_MEMBW,
 			    &show_membw, get_summary_mem_bw,
 			    "Memory read bandwidth in MiB/s from the memory bandwidth counter.",
-			    "Requires exactly one matching /sys/class/memory/mem*/mem_bytes_read source and valid consecutive counter samples."),
+			    "Requires exactly one matching /sys/class/memory/mem*/mem_bytes_read source and valid consecutive counter samples.", 0),
 	SYSTEM_DOUBLE_FIELD("ctx_switches", "CtxSw", "ctx_switches", "count/interval", 0, FIELD_GROUP_SYSSTAT,
 			    &show_sysstat, get_summary_ctx_switches,
-			    "Context switches during the interval (delta of /proc/stat ctxt).", NULL),
+			    "Context switches during the interval (delta of /proc/stat ctxt).", NULL, 0),
 	SYSTEM_DOUBLE_FIELD("interrupts", "IRQs", "interrupts", "count/interval", 0, FIELD_GROUP_SYSSTAT,
 			    &show_sysstat, get_summary_interrupts,
-			    "Interrupts serviced during the interval (delta of /proc/stat intr).", NULL),
+			    "Interrupts serviced during the interval (delta of /proc/stat intr).", NULL, 0),
 	SYSTEM_DOUBLE_FIELD("soft_interrupts", "SoftIRQs", "soft_interrupts", "count/interval", 0, FIELD_GROUP_SYSSTAT,
 			    &show_sysstat, get_summary_soft_interrupts,
-			    "Soft interrupts serviced during the interval (delta of /proc/stat softirq).", NULL),
-	SYSTEM_DOUBLE_FIELD("ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
-			    &show_ipc, get_summary_ipc,
-			    "Instructions per cycle for the interval (aggregate instructions divided by cycles).",
-			    "Requires active perf-backed cycles and instructions events with valid data from every selected CPU and nonzero cycles."),
+			    "Soft interrupts serviced during the interval (delta of /proc/stat softirq).", NULL, 0),
 
-	/* Per-CPU fields (excluding 'cpu' which is printed manually in serializers) */
+	/* Common per-CPU fields */
 	CPU_INT_FIELD("package", "Pkg", "package", "", FIELD_GROUP_PACKAGE,
 		      &show_package, get_cpu_package,
-		      "Package ID of the CPU.", NULL),
+		      "Package ID of the CPU.", NULL, 1),
 	CPU_INT_FIELD("core", "Core", "core", "", FIELD_GROUP_CORE,
 		      &show_core, get_cpu_core,
-		      "Core ID of the CPU.", NULL),
+		      "Core ID of the CPU.", NULL, 1),
 	CPU_INT_FIELD("numa_node", "Node", "node", "", FIELD_GROUP_NUMA,
 		      &show_numa, get_cpu_numa_node,
-		      "NUMA node ID of the CPU.", NULL),
+		      "NUMA node ID of the CPU.", NULL, 1),
 	CPU_DOUBLE_FIELD("freq_mhz", "Freq", "freq", "MHz", 2, FIELD_GROUP_FREQ,
 			 &show_freq, get_cpu_freq_mhz,
 			 "Current CPU frequency in MHz from cpufreq (cpuinfo_cur_freq point sample).",
-			 "Requires cpufreq and a valid cpuinfo_cur_freq sample."),
+			 "Requires cpufreq and a valid cpuinfo_cur_freq sample.", 1),
 	CPU_DOUBLE_FIELD("min_freq_mhz", "Min", "min", "MHz", 2, FIELD_GROUP_FREQ_CONFIG,
 			 &show_freq_config, get_cpu_min_freq_mhz,
 			 "Configured minimum CPU frequency in MHz (scaling_min_freq).",
-			 "Requires cpufreq scaling_min_freq."),
+			 "Requires cpufreq scaling_min_freq.", 1),
 	CPU_DOUBLE_FIELD("max_freq_mhz", "Max", "max", "MHz", 2, FIELD_GROUP_FREQ_CONFIG,
 			 &show_freq_config, get_cpu_max_freq_mhz,
 			 "Configured maximum CPU frequency in MHz (scaling_max_freq).",
-			 "Requires cpufreq scaling_max_freq."),
+			 "Requires cpufreq scaling_max_freq.", 1),
 	CPU_STRING_FIELD("governor", "Governor", "governor", "", FIELD_GROUP_FREQ_CONFIG,
 			 &show_freq_config, get_cpu_governor,
 			 "Active cpufreq governor name for the CPU.",
-			 "Requires cpufreq scaling_governor."),
+			 "Requires cpufreq scaling_governor.", 1),
 	CPU_BOOL_FIELD("boost", "Boost", "boost", FIELD_GROUP_FREQ_CONFIG,
 			 &show_freq_config, get_cpu_boost,
 			 "Whether cpufreq boost is enabled for the CPU (1 = enabled, 0 = disabled).",
-			 "Requires a readable per-CPU or global cpufreq boost file."),
-	/* Per-idle-state percentages - show before busy%/idle% */
+			 "Requires a readable per-CPU or global cpufreq boost file.", 1),
+	CPU_DOUBLE_FIELD("cpu_busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
+			 &show_idle, get_cpu_busy_percent,
+			 "Busy percentage of the CPU during the interval (100 minus idle).", NULL, 1),
+	CPU_DOUBLE_FIELD("cpu_ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
+			 &show_ipc, get_cpu_ipc,
+			 "Instructions per cycle for the CPU during the interval (instructions divided by cycles).",
+			 "Requires active perf-backed cycles and instructions events for the CPU with valid data and nonzero cycles.", 1),
 	CPU_IDLE_FIELD(0),
 	CPU_IDLE_FIELD(1),
 	CPU_IDLE_FIELD(2),
@@ -308,6 +319,8 @@ struct field_desc all_fields[] = {
 	CPU_IDLE_FIELD(5),
 	CPU_IDLE_FIELD(6),
 	CPU_IDLE_FIELD(7),
+
+	/* Uncommon per-CPU fields */
 	CPU_IDLE_USAGE_FIELD(0),
 	CPU_IDLE_USAGE_FIELD(1),
 	CPU_IDLE_USAGE_FIELD(2),
@@ -319,18 +332,10 @@ struct field_desc all_fields[] = {
 	CPU_DOUBLE_FIELD("cpu_idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_cpu_idle_percent,
 			 "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime.",
-			 NULL),
+			 NULL, 0),
 	CPU_DOUBLE_FIELD("cpu_iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_iowait, get_cpu_iowait_percent,
-			 "Iowait percentage of the CPU during the interval from /proc/stat.", NULL),
-	CPU_DOUBLE_FIELD("cpu_busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
-			 &show_idle, get_cpu_busy_percent,
-			 "Busy percentage of the CPU during the interval (100 minus idle).", NULL),
-	CPU_DOUBLE_FIELD("cpu_ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
-			 &show_ipc, get_cpu_ipc,
-			 "Instructions per cycle for the CPU during the interval (instructions divided by cycles).",
-			 "Requires active perf-backed cycles and instructions events for the CPU with valid data and nonzero cycles."),
-	/* Note: cpu_power_mw removed - power only shown at SUM level */
+			 "Iowait percentage of the CPU during the interval from /proc/stat.", NULL, 0),
 };
 #define NUM_FIELDS (int)(sizeof(all_fields) / sizeof(all_fields[0]))
 _Static_assert(NUM_FIELDS <= 64,
@@ -476,18 +481,29 @@ void set_ipc_field_availability(int available)
 	ipc_field_availability = !!available;
 }
 
-void select_default_cpu_fields(void)
+/*
+ * Add the fields flagged common for the requested scopes, plus energy when
+ * -J requested it in a common view. Existing show selections and explicit
+ * hide overrides are preserved so CLI order semantics stay intact.
+ */
+void select_common_fields(unsigned int scopes, int include_energy)
 {
+	uint64_t common = 0;
+
 	for (int i = 0; i < NUM_FIELDS; i++) {
 		const struct field_desc *field = &all_fields[i];
 		uint64_t bit = 1ULL << i;
 
-		if (field->scope == FIELD_SCOPE_CPU &&
-		    (field->group_mask & (FIELD_GROUP_FREQ | FIELD_GROUP_IDLE |
-				  FIELD_GROUP_TEMP | FIELD_GROUP_IPC)) &&
-		    !(field_hide_mask & bit))
-			field_show_mask |= bit;
+		if (field->common &&
+		    (scopes & FIELD_SCOPE_MASK(field->scope)))
+			common |= bit;
+		else if (include_energy &&
+			 (field->group_mask & FIELD_GROUP_ENERGY))
+			common |= bit;
 	}
+
+	field_show_mask = (field_show_mask | common) & ~field_hide_mask;
+	set_idle_state_columns_visible(MAX_VISIBLE_IDLE_STATES);
 }
 
 /*
@@ -728,14 +744,14 @@ static void set_all_show_flags(int val)
 void reset_columns(void)
 {
 	set_all_show_flags(1);
-	/* Default to SUM; retain package identity for any later CPU-row request. */
+	/* Default to SUM common columns; retain package identity for CPU rows. */
 	show_cpu = 0;
 	show_package = 1;
 	set_section_package_output(0);
 	update_temp_field_visibility();
 	clear_field_overrides();
 	clear_row_hide_overrides();
-	set_idle_state_columns_visible(2); /* default: first 2 states */
+	select_common_fields(FIELD_SCOPE_MASK(FIELD_SCOPE_SYSTEM), 0);
 }
 
 void clear_columns(void)

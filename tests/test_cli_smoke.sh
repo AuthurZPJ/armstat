@@ -40,6 +40,10 @@ grep -F -- "text, json, ndjson, csv" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "With -f json/ndjson/csv, use -o FILE" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--probe cannot be combined" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--list is static metadata" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Default: SUM common columns only" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Common CPU: Pkg, Core, Node" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Uncommon fields require -s" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-p/-I append raw PMU" "$tmp_dir/help.txt" >/dev/null
 "$armstat_bin" -f json -l >"$tmp_dir/list.json" 2>"$tmp_dir/list-json.stderr"
 test ! -s "$tmp_dir/list-json.stderr"
 python3 - "$tmp_dir/list.json" <<'PY'
@@ -71,6 +75,35 @@ assert fields["freq_mhz"]["json_path"] == "cpus[].freq"
 assert fields["pkg_freq_mhz"]["json_path"] == "packages[].freq"
 assert fields["pkg_id"]["json_path"] == "packages[].package"
 assert "cpu_temp_c" not in fields
+assert fields["summary_freq_mhz"]["common"] is True
+assert fields["temp_vdie0"]["common"] is True
+assert fields["cpu_busy_percent"]["common"] is True
+assert fields["idle_state0"]["common"] is True
+assert fields["idle_percent"]["common"] is False
+assert fields["idle_state_usage0"]["common"] is False
+field_ids = [field["id"] for field in data["fields"]]
+assert field_ids[:6] == [
+    "pkg_id", "pkg_freq_mhz", "pkg_busy_percent", "pkg_idle_percent",
+    "pkg_iowait_percent", "pkg_cpu_count",
+]
+common_sum = [
+    "summary_freq_mhz", "uncore_freq", "busy_percent", "ipc", "power_mw",
+    "temp_vdie0", "temp_vdie1", "temp_vdie2", "temp_vdie3",
+    "sum_idle_state0", "sum_idle_state1", "sum_idle_state2", "sum_idle_state3",
+    "sum_idle_state4", "sum_idle_state5", "sum_idle_state6", "sum_idle_state7",
+]
+common_cpu = [
+    "package", "core", "numa_node", "freq_mhz", "min_freq_mhz", "max_freq_mhz",
+    "governor", "boost", "cpu_busy_percent", "cpu_ipc",
+    "idle_state0", "idle_state1", "idle_state2", "idle_state3",
+    "idle_state4", "idle_state5", "idle_state6", "idle_state7",
+]
+assert [field["id"] for field in data["fields"] if field["common"]] == (
+    common_sum + common_cpu
+)
+assert field_ids.index("idle_percent") < field_ids.index("energy_joules")
+assert field_ids.index("cpu_idle_percent") < field_ids.index("cpu_iowait_percent")
+assert field_ids.index("idle_state7") < field_ids.index("idle_state_usage0")
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
 assert "cycles" in pmu_events
 assert pmu_events["cycles"]["unit"] == "count/interval"
@@ -79,6 +112,7 @@ assert pmu_events["cycles"]["json_paths"] == [
 ]
 assert "not bytes" in pmu_events["mem-read"]["description"]
 assert data["notes"] and all(isinstance(note, str) for note in data["notes"])
+assert any("common" in note for note in data["notes"])
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"

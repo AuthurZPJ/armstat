@@ -248,6 +248,8 @@ static void print_column_group_lines(FILE *out)
 }
 
 static int ipc_selection_explicit;
+/* Set by -H all; cleared by -a or an explicit -s selection. */
+static int hide_all_override;
 
 const char *armstat_version_string(void)
 {
@@ -272,8 +274,12 @@ static void print_help(FILE *out)
 {
 	fprintf(out, "Usage: armstat [options] [-- command [args...]]\n");
 	fprintf(out, "\n");
-	fprintf(out, "Default: SUM. -a: SUM + CPU live metrics. -s all: full base view.\n");
-	fprintf(out, "These views include IPC when PMU startup succeeds; -H ipc disables it.\n");
+	fprintf(out, "Default: SUM common columns only (-S same). -a: SUM common + CPU common.\n");
+	fprintf(out, "Common SUM: Freq, UncoreFreq, Busy%%, IPC, Power, Temp0-3, LPI-0..7.\n");
+	fprintf(out, "Common CPU: Pkg, Core, Node, Freq, Min, Max, Governor, Boost, Busy%%, IPC, LPI-0..7.\n");
+	fprintf(out, "Uncommon fields require -s: Idle%%, IOWait%%, Energy (-J also), MemBW, CtxSw/IRQs/SoftIRQs,\n");
+	fprintf(out, "LPI usage, CPU Idle%%/IOWait%%; -s all adds them except MemBW/raw PMU, which stay opt-in.\n");
+	fprintf(out, "-J adds Energy to common views; -p/-I append raw PMU and include CPU common rows.\n");
 	fprintf(out, "Package rows require -s pkg/package, a stable package field ID, or -s all.\n");
 	fprintf(out, "Text headers repeat to fit the terminal height by default.\n");
 	fprintf(out, "\nOptions:\n");
@@ -287,7 +293,7 @@ static void print_help(FILE *out)
 	fprintf(out, "      --quiet-all        Also suppress text headers, timestamps, and markers\n");
 	fprintf(out, "  -D, --Dump             Dump one raw proc/sysfs snapshot in text and exit\n");
 	fprintf(out, "  -S, --Summary          Summary mode (SUM only)\n");
-	fprintf(out, "  -a, --all              Expand live metrics with CPU rows (use -s all for configuration and usage)\n");
+	fprintf(out, "  -a, --all              Add CPU common columns and rows (use -s all for uncommon fields and package rows)\n");
 	fprintf(out, "  -f, --format <fmt>     Output format: text, json, ndjson, csv (--probe/--list: text or json)\n");
 	fprintf(out, "  -s, --show <items>     Show only selected groups or exact field names\n");
 	fprintf(out, "  -H, --hide <items>     Hide selected groups or exact field names\n");
@@ -408,7 +414,7 @@ void list_counters(void)
 	printf("CPU-only aliases such as Min and lpi0_usage enable CPU rows; shared aliases do not.\n");
 	printf("Use pkg/package for package rows; labels never implicitly enable package rows.\n");
 	printf("Machine output uses JSON null / empty CSV cells for unavailable values.\n");
-	printf("Use -f json for field descriptions, JSON paths, availability, group roles, and PMU event semantics.\n");
+	printf("Use -f json for field descriptions, JSON paths, availability, common flags, group roles, and PMU event semantics.\n");
 	printf("\n");
 	printf("Built-in PMU events:\n");
 	printf("Counts are per interval; mem-read/write count retired load/store instructions, not bytes.\n");
@@ -515,6 +521,7 @@ static const char *const list_json_notes[] = {
 	"Raw PMU counters are selected with -p/--pmu-events or -I/--ipc. Counts are scaled interval deltas; summary counts require all selected CPUs; optional events depend on CPU PMU support.",
 	"JSON paths are relative to one interval object. CSV PMU columns are pmu.<event> for summary-only output and summary.pmu.<event> or cpu.pmu.<event> for mixed output.",
 	"included_in_all marks groups in the full base view (-s all); opt_in groups are not enabled by -a or -s all.",
+	"common marks fields in the default common view: default/-S show common SUM fields, -a adds common CPU fields, and -s all includes uncommon base fields while MemBW and raw PMU remain opt-in.",
 	"Schema versions: interval exports 9, probe 2, list 2, diagnostics 1, evidence manifest 1.",
 };
 
@@ -558,6 +565,8 @@ void list_counters_json_to(FILE *out)
 			machine_write_json_string(out, field->availability);
 		else
 			fputs("null", out);
+		fputs(", \"common\": ", out);
+		fputs(field->common ? "true" : "false", out);
 		fputs(", \"groups\": ", out);
 		print_list_json_groups(out, field->group_mask);
 		fputs(i + 1 < field_count ? "},\n" : "}\n", out);
@@ -809,6 +818,7 @@ static int apply_show_option(const char *arg, int reset_selection)
 	if (reset_selection) {
 		clear_columns();
 		ipc_selection_explicit = 0;
+		hide_all_override = 0;
 	}
 	if (parse_column_option(arg, 1) < 0)
 		return -1;
@@ -948,6 +958,8 @@ static const struct column_group_desc *find_column_group(const char *token)
 
 static void apply_column_group(const struct column_group_desc *group, int enable)
 {
+	if (group->all_policy == COLUMN_ALL_SKIP)
+		hide_all_override = enable ? 0 : 1;
 	if (enable) {
 		if (group->enables_cpu_rows)
 			set_cpu_row_hide_override(0);
@@ -1152,6 +1164,7 @@ struct cli_parse_state {
 static void reset_cli_selection_state(const struct armstat_options *opts)
 {
 	ipc_selection_explicit = 0;
+	hide_all_override = 0;
 	set_cpu_inventory_filter(NULL);
 	set_section_summary_mode(0);
 	set_section_default_summary_output(1);
@@ -1195,10 +1208,20 @@ static void handle_live_view_option(struct cli_parse_state *state)
 	state->cpu_only_selection = 0;
 	state->view_option_seen = 1;
 	ipc_selection_explicit = 0;
-	set_live_columns_enabled();
+	hide_all_override = 0;
 	clear_field_overrides();
 	clear_row_hide_overrides();
-	select_view_fields(1);
+	if (state->show_option_seen) {
+		/*
+		 * Explicit -s selections keep their existing -a extension
+		 * semantics: add the live fields on top of the selection.
+		 */
+		set_live_columns_enabled();
+		select_view_fields(1);
+	} else {
+		/* No explicit -s: common SUM + CPU columns are applied at end. */
+		show_cpu = 1;
+	}
 	set_section_default_summary_output(1);
 }
 
@@ -1530,20 +1553,107 @@ static int validate_mode_conflicts(const struct armstat_options *opts,
 	return 0;
 }
 
+static int group_fields_all_hidden(unsigned int group_mask)
+{
+	struct field_desc *fields = get_all_fields();
+	int field_count = get_field_count();
+	int found = 0;
+
+	for (int i = 0; i < field_count; i++) {
+		if (!(fields[i].group_mask & group_mask))
+			continue;
+		found = 1;
+		if (!field_is_hidden_by_override(i))
+			return 0;
+	}
+	return found;
+}
+
+/*
+ * -s cpu shortcut: select the common CPU columns while keeping explicit
+ * -I/-J field overrides and all hide overrides.
+ */
 static void apply_cpu_only_selection(struct armstat_options *opts,
 				     const struct cli_parse_state *state)
 {
+	int include_energy;
+
 	if (!state->show_option_seen || !state->cpu_only_selection || !show_cpu)
 		return;
-	/* A row-only CPU request inherits useful live metrics, not just IDs. */
-	enable_freq(1);
-	enable_idle(1);
-	enable_iowait(1);
-	enable_temp(1);
-	enable_ipc(1);
-	select_default_cpu_fields();
-	set_section_default_summary_output(state->energy_requested ||
+
+	include_energy = state->energy_requested;
+	if (!group_fields_all_hidden(FIELD_GROUP_FREQ))
+		show_freq = 1;
+	show_freq_config = !group_fields_all_hidden(FIELD_GROUP_FREQ_CONFIG);
+	if (!group_fields_all_hidden(FIELD_GROUP_IDLE))
+		show_idle = 1;
+	show_idle_usage = 0;
+	show_iowait = 0;
+	show_power = 0;
+	show_temp = 0;
+	show_sysstat = 0;
+	show_membw = 0;
+	if (!group_fields_all_hidden(FIELD_GROUP_IPC))
+		show_ipc = 1;
+	show_package = !group_fields_all_hidden(FIELD_GROUP_PACKAGE);
+	show_core = !group_fields_all_hidden(FIELD_GROUP_CORE);
+	show_numa = !group_fields_all_hidden(FIELD_GROUP_NUMA);
+	show_energy = include_energy &&
+		!group_fields_all_hidden(FIELD_GROUP_ENERGY);
+	set_section_package_output(0);
+
+	select_common_fields(FIELD_SCOPE_MASK(FIELD_SCOPE_CPU), include_energy);
+	set_section_default_summary_output(include_energy ||
 					   opts->ipc_requested || opts->pmu_events);
+}
+
+/*
+ * No explicit -s: apply the common default view after every option has been
+ * parsed so -H/-J/-a/-p/-I order is respected.  -a and -p/-I may have enabled
+ * CPU rows; common CPU columns then accompany them.
+ */
+static void apply_common_view(struct cli_parse_state *state,
+			      struct armstat_options *opts)
+{
+	unsigned int scopes;
+	int include_cpu;
+	int include_energy;
+
+	if (state->show_option_seen || hide_all_override)
+		return;
+
+	include_cpu = !opts->summary_mode && (show_cpu || show_pmu);
+	include_energy = state->energy_requested;
+	scopes = FIELD_SCOPE_MASK(FIELD_SCOPE_SYSTEM);
+	if (include_cpu)
+		scopes |= FIELD_SCOPE_MASK(FIELD_SCOPE_CPU);
+
+	if (!group_fields_all_hidden(FIELD_GROUP_FREQ))
+		show_freq = 1;
+	show_freq_config = include_cpu &&
+		!group_fields_all_hidden(FIELD_GROUP_FREQ_CONFIG);
+	if (!group_fields_all_hidden(FIELD_GROUP_IDLE))
+		show_idle = 1;
+	show_idle_usage = 0;
+	show_iowait = 0;
+	if (!group_fields_all_hidden(FIELD_GROUP_POWER))
+		show_power = 1;
+	if (!group_fields_all_hidden(FIELD_GROUP_TEMP))
+		show_temp = 1;
+	show_sysstat = 0;
+	show_membw = 0;
+	show_energy = include_energy &&
+		!group_fields_all_hidden(FIELD_GROUP_ENERGY);
+	if (!group_fields_all_hidden(FIELD_GROUP_IPC))
+		show_ipc = 1;
+	show_package = !group_fields_all_hidden(FIELD_GROUP_PACKAGE);
+	show_core = include_cpu && !group_fields_all_hidden(FIELD_GROUP_CORE);
+	show_numa = include_cpu && !group_fields_all_hidden(FIELD_GROUP_NUMA);
+	if (opts->summary_mode)
+		show_cpu = 0;
+	set_section_package_output(0);
+
+	select_common_fields(scopes, include_energy);
 }
 
 /*
@@ -1571,6 +1681,7 @@ int parse_args(int argc, char *argv[], struct armstat_options *opts)
 	if (validate_mode_conflicts(opts, &state) < 0)
 		return -1;
 	apply_cpu_only_selection(opts, &state);
+	apply_common_view(&state, opts);
 	if (opts->bundle_dir && !opts->format_explicit)
 		opts->format = FORMAT_NDJSON;
 	return 0;  /* Continue execution */

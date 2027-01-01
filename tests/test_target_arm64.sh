@@ -696,6 +696,19 @@ assert fields["summary_freq_mhz"]["description"]
 assert fields["temp_vdie0"]["groups"] == ["temp"]
 assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
 assert "cpu_temp_c" not in fields
+assert fields["summary_freq_mhz"]["common"] is True
+assert fields["temp_vdie0"]["common"] is True
+assert fields["idle_percent"]["common"] is False
+assert fields["cpu_busy_percent"]["common"] is True
+assert fields["idle_state_usage0"]["common"] is False
+field_ids = [field["id"] for field in data["fields"]]
+assert field_ids.index("pkg_busy_percent") < field_ids.index("pkg_idle_percent")
+assert (field_ids.index("summary_freq_mhz") < field_ids.index("busy_percent") <
+        field_ids.index("ipc") < field_ids.index("power_mw"))
+assert field_ids.index("temp_vdie3") < field_ids.index("sum_idle_state0")
+assert (field_ids.index("cpu_busy_percent") < field_ids.index("cpu_ipc") <
+        field_ids.index("idle_state0"))
+assert field_ids.index("idle_state0") < field_ids.index("idle_state_usage0")
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
 assert "cycles" in pmu_events
 assert pmu_events["cycles"]["unit"] == "count/interval"
@@ -788,6 +801,13 @@ assert "pmu" not in sample["summary"]
 assert "mem_bw" not in sample["summary"]
 assert "packages" not in sample
 assert "cpus" not in sample
+summary = sample["summary"]
+assert {"freq", "busy_percent", "power"}.issubset(summary)
+assert "idle_percent" not in summary and "iowait_percent" not in summary
+assert "ctx_switches" not in summary and "energy" not in summary
+summary_keys = list(summary)
+assert (summary_keys.index("freq") < summary_keys.index("busy_percent") <
+        summary_keys.index("power"))
 PY
 if grep -E 'perf_event_open|PMU init failed|Failed to start PMU|PMU needs' \
 	"$tmp_dir/default.stderr" >/dev/null; then
@@ -816,6 +836,10 @@ assert not any(column.startswith("pmu.") for column in rows[0])
 assert "mem_bw" not in rows[0]
 assert not any(column.startswith(("summary.", "package.", "cpu."))
                for column in rows[0])
+header = rows[0]
+assert header.index("freq") < header.index("busy_percent") < header.index("power")
+assert "idle_percent" not in header and "iowait_percent" not in header
+assert "ctx_switches" not in header and "energy" not in header
 assert rows[1][0] == "9" and rows[1][6] == "SUM"
 assert len(rows[0]) == len(rows[1])
 PY
@@ -1005,8 +1029,11 @@ def finite_number(value):
 def valid_busy_idle(record):
     busy = record.get("busy_percent")
     idle = record.get("idle_percent")
-    return (finite_number(busy) and finite_number(idle) and
-            0 <= busy <= 100 and 0 <= idle <= 100 and
+    if not (finite_number(busy) and 0 <= busy <= 100):
+        return False
+    if idle is None:
+        return True
+    return (finite_number(idle) and 0 <= idle <= 100 and
             abs((busy + idle) - 100) <= 0.15)
 
 path, expected_text, tracked_text, require_freq_text = sys.argv[1:]
@@ -1033,6 +1060,12 @@ assert all(parse_rfc3339_ns(sample["timestamp_iso"])
 
 summaries = [sample.get("summary", {}) for sample in samples]
 assert any(valid_busy_idle(summary) for summary in summaries), summaries
+for summary in summaries:
+    assert "idle_percent" not in summary and "iowait_percent" not in summary
+    assert "ctx_switches" not in summary and "energy" not in summary
+    if "freq" in summary and "busy_percent" in summary and "power" in summary:
+        keys = list(summary)
+        assert keys.index("freq") < keys.index("busy_percent") < keys.index("power")
 if require_freq:
     assert any(finite_number(summary.get("freq")) and summary["freq"] > 0
                for summary in summaries), "summary Freq remained unavailable"
@@ -1052,6 +1085,16 @@ assert len(per_cpu) == tracked, (len(per_cpu), tracked)
 for cpu_id, records in per_cpu.items():
     assert any(valid_busy_idle(record) for record in records), \
         f"CPU {cpu_id} Busy/Idle remained unavailable"
+    for record in records:
+        assert {"package", "core", "node", "freq", "min", "max",
+                "governor", "boost", "busy_percent"}.issubset(record), record
+        assert "idle_percent" not in record and "iowait_percent" not in record
+        keys = list(record)
+        assert (keys.index("package") < keys.index("core") <
+                keys.index("node") < keys.index("freq") <
+                keys.index("min") < keys.index("max") <
+                keys.index("governor") < keys.index("boost") <
+                keys.index("busy_percent"))
     if require_freq:
         assert any(finite_number(record.get("freq")) and record["freq"] > 0
                    for record in records), \
@@ -1277,6 +1320,11 @@ assert all(int(row[4]) // 1_000_000_000 == int(row[3]) for row in rows[1:])
 assert all(row[6] == "SUM" for row in rows[1:])
 assert len({len(row) for row in rows}) == 1
 assert all(cell != "-" for row in rows[1:] for cell in row)
+header = rows[0]
+assert {"freq", "busy_percent", "power"}.issubset(header)
+assert "idle_percent" not in header and "iowait_percent" not in header
+assert "ctx_switches" not in header and "energy" not in header
+assert header.index("freq") < header.index("busy_percent") < header.index("power")
 PY
 
 python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/samples.csv" \
@@ -1293,11 +1341,22 @@ with open(sys.argv[1], newline="", encoding="utf-8") as stream:
     rows = list(csv.reader(stream))
 header = rows[0]
 assert {row[header.index("Scope")] for row in rows[1:]} == {"SUM", "CPU"}
-assert {"cpu.package", "cpu.core", "cpu.node", "cpu.freq"}.issubset(header)
-assert not {"cpu.min", "cpu.max", "cpu.governor", "cpu.boost"}.intersection(header)
+assert {"cpu.package", "cpu.core", "cpu.node", "cpu.freq", "cpu.min",
+        "cpu.max", "cpu.governor", "cpu.boost",
+        "cpu.busy_percent"}.issubset(header)
+assert "cpu.idle_percent" not in header and "cpu.iowait_percent" not in header
 assert "cpu.temp" not in header
 assert not any("_usage" in column or column.startswith("package.") for column in header)
 assert "summary.mem_bw" not in header
+assert "summary.idle_percent" not in header and "summary.ctx_switches" not in header
+assert {"summary.freq", "summary.busy_percent", "summary.power"}.issubset(header)
+assert (header.index("cpu.package") < header.index("cpu.core") <
+        header.index("cpu.node") < header.index("cpu.freq") <
+        header.index("cpu.min") < header.index("cpu.max") <
+        header.index("cpu.governor") < header.index("cpu.boost") <
+        header.index("cpu.busy_percent"))
+assert (header.index("summary.freq") < header.index("summary.busy_percent") <
+        header.index("summary.power"))
 assert len({len(row) for row in rows}) == 1
 PY
 
@@ -1643,8 +1702,11 @@ def finite_number(value):
 def valid_busy_idle(summary):
     busy = summary.get("busy_percent")
     idle = summary.get("idle_percent")
-    return (finite_number(busy) and finite_number(idle) and
-            0 <= busy <= 100 and 0 <= idle <= 100 and
+    if not (finite_number(busy) and 0 <= busy <= 100):
+        return False
+    if idle is None:
+        return True
+    return (finite_number(idle) and 0 <= idle <= 100 and
             abs((busy + idle) - 100) <= 0.15)
 
 path, expected_text, minimum_text = sys.argv[1:4]

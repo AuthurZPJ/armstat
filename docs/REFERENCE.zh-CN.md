@@ -167,18 +167,22 @@ CPU 不按零处理。
 
 ### PMU
 
-PMU 采集与原始计数列显示分开控制。默认、`-S`、`-a`、`-s all` 和 `-s cpu`
-快捷视图用 `cycles,instructions` 尝试提供 IPC，不增加原始计数列或 CPU 行。
-所选 N 个 CPU 需要 2N 个 perf FD。任一 CPU 组启动失败时，关闭全部自动计数器
-并隐藏 IPC，仅 `-d` 输出诊断。`-H ipc` 关闭自动采集，其他白名单只有选择
-IPC 才采集它。
-`-P`/`--no-perf` 禁止 PMU 初始化及 `--probe` 的 perf 探测；无论选项顺序，
-与显式 PMU/IPC 请求组合都报参数错误。Busy/Idle 来源规则保持不变。
+PMU 采集与原始计数列显示分开控制。常用视图（默认、`-S`、`-a`、`-s all` 和
+`-s cpu` 快捷）用 `cycles,instructions` 尝试提供 IPC；自动 IPC 不增加原始计数列
+或行层级。所选 N 个 CPU 需要 2N 个 perf FD。任一 CPU 组启动失败时，关闭全部
+自动计数器并隐藏 IPC，仅 `-d` 输出诊断。`-H ipc` 关闭自动采集，其他白名单只有
+选择 IPC 才采集它。`-P`/`--no-perf` 禁止 PMU 初始化及 `--probe` 的 perf 探测；
+无论选项顺序，与显式 PMU/IPC 请求组合都报参数错误。Busy/Idle 来源规则保持不变。
 
-显式 `-I`、`-p` 或 IPC 字段/列组请求保留诊断与不可用列。`-I` 显示原始计数
-及 IPC，单独选择 IPC 不显示原始计数。自定义 `-p` 列表抑制自动 IPC；明确
-请求 IPC 时再补入 cycles/instructions。自动启动成功后，后续无效读取仍保留
-不可用 IPC 列，PMU 有效性变化本身不改变 CSV 列。
+显式 `-I`、`-p` 或 IPC 字段/列组请求保留诊断与不可用列。`-p` 在所选基础字段后
+追加请求的原始事件列并抑制自动 IPC；`-I` 显示原始 cycles/instructions 与 IPC；
+单独选择 IPC 不显示原始计数。没有显式 `-s` 时，`-p` 与 `-I` 保留常用 SUM 列，
+并在输出 CPU 行时包含常用 CPU 列与行：`-p cycles` 显示原始 cycles 加常用 SUM/CPU
+列但不含 IPC，再加 `-I` 则追加 IPC 与原始 cycles/instructions。`-H all` 下，
+`-H all -I` 只保留 IPC 与原始 cycles/instructions，`-H all -p cycles` 只保留
+请求的原始事件。自定义 `-p` 列表抑制自动 IPC；明确请求 IPC 时再补入
+cycles/instructions。自动启动成功后，后续无效读取仍保留不可用 IPC 列，PMU
+有效性变化本身不改变 CSV 列。
 
 每个所选 CPU 打开一个 perf 事件组。区间计数使用精确整数运算计算
 `round(Δcount * Δtime_enabled / Δtime_running)`。每个有测区间的分类由时间增量
@@ -260,32 +264,105 @@ JSON/NDJSON/CSV 区间导出与随附绘图加载器使用 **schema 第 9 版**�
 
 ### 字段选择
 
-默认输出 SUM，`-a` 增加 CPU 动态指标和 Pkg/Core/Node 拓扑，省略插槽聚合行、
-频率配置与 LPI usage。`-s all` 补入这些列组。这些内置视图包含可用 IPC；
-原始 PMU 计数始终需要显式请求。
-`MemBW` 需要显式 `-s membw`（或 `mem`）、`-s mem_bw`，可与其他选择组合，如
-`-s all,membw`。默认、`-S`、`-a` 和 `-s all` 均不会自动启用它。
-`freq` 选择当前频率/UncoreFreq，`freq-config` 选择 Min/Max/Governor/Boost，
-`idle` 选择驻留与 Busy/Idle/IOWait，`idle-usage` 选择每 CPU 状态进入速率。
-`temp` 选择汇总温度槽位；稳定 ID `temp_vdie0`–`temp_vdie3`（JSON 别名
-`temp0`–`temp3`）是可靠的选择方式。运行时文本表头使用已发现传感器 label，
-JSON/CSV key 仍为 `temp0`–`temp3`。`--list` 是静态元数据，报告默认 `TempN`
-label。温度仅存在于汇总层级；字段注册表和导出中不存在逐 CPU 或逐核温度字段。
+常用列就是默认视图，不需要额外参数或后缀。注册表为每个字段标记 `common`。
+人读顺序固定：
 
-列组不区分大小写，优先于精确稳定 ID；稳定 ID 又优先于文本/JSON 别名。
-重名别名选择字段但不展开行层级。稳定 CPU 字段 ID 及
-cpu/core/numa/freq-config/idle-usage 列组启用 CPU 行，插槽字段 ID 与 pkg/package
+- **SUM 常用列**：`summary_freq_mhz`（`Freq`）、`uncore_freq`（`UncoreFreq`）、
+  `busy_percent`（`Busy%`）、`ipc`（`IPC`）、`power_mw`（`Power`）、
+  `temp_vdie0`–`temp_vdie3`（`Temp0`–`Temp3`；已发现传感器槽位）、
+  `sum_idle_state0`–`sum_idle_state7`（`LPI-0`–`LPI-7`；已发现 cpuidle 状态，
+  最多 8 个）。
+- **CPU 常用列**（在 `CPU` 行标识之后）：`package`（`Pkg`）、`core`（`Core`）、
+  `numa_node`（`Node`）、`freq_mhz`（`Freq`）、`min_freq_mhz`（`Min`）、
+  `max_freq_mhz`（`Max`）、`governor`（`Governor`）、`boost`（`Boost`）、
+  `cpu_busy_percent`（`Busy%`）、`cpu_ipc`（`IPC`）、`idle_state0`–`idle_state7`
+  （`LPI-0`–`LPI-7`）。
+
+注册表当前有 58 个字段：插槽 6（全部非常用）、汇总 24（17 常用 + 7 非常用）、
+CPU 28（18 常用 + 10 非常用）；共 35 个常用字段。常用字段仅在来源存在时出现：
+`uncore_freq` 需要唯一 devfreq 来源，温度槽位需要已发现传感器，LPI 状态需要已
+发现 cpuidle 状态，IPC 需要自动 PMU 初始化成功。`-P` 隐藏 IPC；`-H` 可隐藏任意
+已选字段或列组。
+
+| 调用 | SUM | CPU 行 | 插槽行 | 非常用列 |
+|---|---|---|---|---|
+| 默认、`-S` | 常用 SUM | 无 | 无 | 无 |
+| `-a`（无显式 `-s`） | 常用 SUM | 常用 CPU | 无 | 无 |
+| `-s cpu` | 无（见说明） | 常用 CPU | 无 | 无 |
+| `-s all` | 常用 + 非常用基础列，但无 `MemBW` | 常用 + 非常用基础列 | 全部 6 个 | 汇总 Idle%/IOWait%/Energy/CtxSw/IRQs/SoftIRQs；CPU LPI usage/Idle%/IOWait% |
+| 显式 `-s` | 请求的字段 | 请求的字段 | 请求的字段 | 仅请求的字段 |
+
+`-S` 是仅汇总模式：只输出汇总层级字段，即使选择了 `-a` 或 CPU/插槽字段也抑制
+CPU 与插槽段。因此 `-S -a` 等于常用 SUM 视图，`-S -s all` 只输出完整基础视图的
+汇总侧（常用与非常用汇总基础字段），不含插槽或 CPU 行。在 `-S` 下没有任何
+汇总字段的选择（例如 `-S -s cpu` 或 `-S -s pkg`）会触发启动校验失败。
+
+没有显式 `-s` 时，`-a` 输出常用 SUM 加常用 CPU 行，不含插槽行。它包含
+Min/Max/Governor/Boost 与 Pkg/Core/Node；非常用的汇总 Idle%/IOWait%/Energy/
+CtxSw/IRQs/SoftIRQs、CPU LPI usage/Idle%/IOWait%、全部插槽层级字段与插槽行、
+MemBW 与原始 PMU 仍默认排除。`-J` 追加 Energy。
+
+`-s cpu` 是仅 CPU 快捷：选择常用 CPU 列与行，不带 SUM；自动 IPC 仍作用于 CPU
+列；保留显式 `-H` 排除。独立的 `-J`、`-I`、`-p` 请求补充所需汇总与原始 PMU 列：
+`-s cpu -J` 含汇总 Energy，`-s cpu -I` 含汇总 IPC 与原始 cycles/instructions，
+`-s cpu -p ...` 追加请求的原始事件。
+
+`-s all` 选择完整基础视图：全部 6 个插槽层级字段、汇总常用与非常用基础字段、CPU
+常用与非常用基础字段。它包含 Idle%、IOWait%、Energy、CtxSw、IRQs、SoftIRQs、
+LPI usage、CPU Idle%/IOWait%、频率配置与插槽行。它绝不启用 MemBW 或原始 PMU
+计数；请用 `-s all,membw`（或 `-s membw`/`-s mem_bw`）及 `-p`/`-I` 请求。
+`-s all` 会尝试自动 IPC；`-P` 移除它，`-H` 隐藏指定字段或列组。
+
+插槽字段依次为 `pkg_id`（`Pkg`）、`pkg_freq_mhz`、`pkg_busy_percent`、
+`pkg_idle_percent`、`pkg_iowait_percent` 和 `pkg_cpu_count`（`CPUs`），全部为
+非常用且非默认。通过 `-s pkg`、`-s package`、精确插槽字段或 `-s all` 请求插槽
+行；插槽行按物理 package ID 汇总所选 CPU。
+
+首个显式 `-s` 建立白名单并替换此前视图（包括常用默认），不会自动加入常用列。
+重复 `-s` 扩展该白名单，包括 `-s all` 的完整选择，但不会恢复被 `-H` 隐藏的无关
+列组（包括此前显式请求的 PMU、IPC 或能量字段）；显式再选被隐藏的列组或字段可
+恢复。后续 `-a` 不会把显式选择切换为常用视图，而是保留既有动态扩展语义（例如
+`-s mem_bw -a` 保留 `mem_bw` 并加入动态列；该动态扩展不加入插槽行、频率配置和
+LPI usage，即使此前已请求）。`-a -s cpu` 选择 CPU 快捷；`-s cpu -a` 保持扩展
+动态视图。
+
+`-J` 把 `energy_joules` 加入常用视图：`-J`、`-J -a`、`-a -J`、`-s cpu -J` 都
+包含它。没有显式 `-s` 时，`-p` 与 `-I` 追加原始 PMU 列并保留常用 SUM 列；
+若输出 CPU 行，也包含常用 CPU 列。`-p` 抑制自动 IPC，因此 `-p cycles` 显示原始
+cycles 加常用 SUM/CPU 列但不含 IPC；再加 `-I` 则请求 IPC 并补入原始
+instructions/cycles。单独 `-I` 追加原始 cycles/instructions 与 IPC。`-P` 在常用
+视图隐藏 IPC，并与显式 PMU/IPC 请求冲突。`-p`/`-I` 把原始 PMU 列追加在所选基础
+字段之后。
+
+`-H` 从当前选择隐藏指定列组或字段；之后显式 `-s` 再选该组/字段可恢复。后续
+`-a` 会清除字段与行隐藏覆盖并重新应用视图，因此 `-a -H cpu` 移除 CPU 行，
+`-a -H freq` 移除 `summary_freq_mhz` 与 CPU `freq_mhz`（保留其他频率配置字段），
+`-H freq -a` 会重新显示 Freq。`-H all` 清空全部字段，结果与顺序有关：
+
+- 单独 `-H all`、`-a -H all`、`-J -H all`、`-s cpu -H all` 不选择任何字段或 PMU
+  事件；它们触发 `runtime.no_output_columns` 正常启动校验，不会实际产出空
+  summary/CPU 导出。
+- `-H all -a` 清除全隐藏并恢复常用视图；`-H all -a -J` 还包含 Energy。
+- `-H all -J` 仅保留 `Energy`；`-a -H all -J` 也仅保留 `Energy`；
+  `-H all -I` 仅保留 IPC 及其原始 cycles/instructions；`-H all -p cycles` 仅保留
+  请求的原始 PMU。
+- `-H all -s ...` 清除全隐藏并应用显式选择。
+
+`--help` 将默认/`-S` 概括为常用 SUM 视图、将 `-a` 概括为常用 CPU 列/行，列出常用
+SUM 与 CPU 字段，说明非常用字段需用 `-s`、`-J`/`-p`/`-I` 如何扩展常用视图，并保留
+插槽行需显式选择；其 `-a` 描述指向用 `-s all` 获取非常用字段和插槽行。
+
+列组名不区分大小写，优先于精确稳定 ID，稳定 ID 又优先于文本/JSON 别名。重名
+别名选择字段但不展开行层级。稳定 CPU 字段 ID 及 `cpu`、`core`、`numa`、
+`freq-config`、`idle-usage` 列组启用 CPU 行；插槽字段 ID 与 `pkg`/`package`
 启用插槽行。仅属 CPU 的 `Min`、`Governor`、`lpi0_usage` 等别名也启用 CPU 行。
-单独 `-s cpu` 提供常用 CPU 动态指标且不带 SUM，保留显式隐藏请求；组合选择
-按请求的字段与层级输出。独立 PMU/IPC/能量请求保留所需 SUM 输出。CPU 过滤后
-展开 CPU 行仍保留所选 CPU 的 SUM；`-s cpu` 快捷视图保持仅 CPU，插槽行按选择
-输出。全局计数器和平台传感器保留自身范围。首个 `-s` 替换之前的视图：
-`-a -s cpu` 使用 CPU 快捷视图，`-s cpu -a` 使用扩展动态视图。
-重复 `-s` 扩展白名单，包括 `-s all` 的完整选择，不会恢复被 `-H` 隐藏的无关
-列组，包括此前显式请求的 PMU、IPC 或能量字段；显式再选被隐藏的列组或字段可
-恢复。未知字段在启动时报错并提示 `armstat --list`。若初始化后所选视图只剩 CPU
-行标识而没有数据列，启动报错，并给出指向 `--list`、`--probe` 以及 `-S`/汇总
-字段的 Next 提示。已显示列的采样值不可用时，选择本身仍有效。
+
+CPU 过滤后展开 CPU 行仍保留所选 CPU 的 SUM；`-s cpu` 快捷保持仅 CPU，插槽行
+按选择输出。全局计数器和平台传感器保留自身范围。未知字段在启动时报错并提示
+`armstat --list`。若选择没有产生任何数据列或 PMU 列，启动报错并给出指向
+`--list`、`--probe` 以及 `-S`/汇总字段的 Next 提示；这包括 `-S` 下仅 CPU 行或仅
+插槽选择，以及没有后续 `-a`/`-s`/`-J`/`-I`/`-p` 的全隐藏视图。已显示列的采样值
+不可用时，选择本身仍有效。
 
 ### 稳定区间元数据
 
@@ -308,6 +385,16 @@ Duration 描述测量窗口，三个时间戳表示同一结束时刻。导出�
 日期/时区，含三位小数。表头含单位，标签、选择或宽度变化时重印；行标识宽度
 适配稀疏 package ID。`-q`/`--quiet` 只隐藏启动说明；`--quiet-all` 还省略标记、
 时间和表头，机器字段 key 不变。
+
+因此默认常用 SUM 表格以 `Timestamp`、`SUM` 为行标识，随后按人读顺序输出所选常用
+汇总表头：`Freq[MHz]`、`UncoreFreq[MHz]`、`Busy%`、`IPC[insn/cyc]`、
+`Power[mW]`、已发现温度 label、`LPI-0`...`LPI-N`。`-a` 改用区间块：SUM 段按上述
+常用顺序，随后 CPU 段的 `CPU` 行标识后依次为 `Pkg`、`Core`、`Node`、`Freq`、
+`Min`、`Max`、`Governor`、`Boost`、`Busy%`、`IPC` 与已发现 `LPI-0`...`LPI-N`。
+`-J` 在所选的汇总字段中按注册表位置加入 `Energy[J]`（位于常用汇总字段之后；若
+同时选择 Idle%/IOWait% 则在它们之后，但在 CtxSw/IRQs/SoftIRQs 之前）；
+`-p`/`-I` 在所选基础字段后追加原始 PMU 表头。`-s all` 按注册表顺序增加 Pkg 段与
+非常用字段。下文选择与宽度规则适用于所有这些视图。
 
 文本输出到可取得有效高度和宽度的终端时，默认自动重复表头。仅 SUM 视图跨区间
 累计屏幕行预算；其他视图在每个区间的各段起始打印表头，较长的 CPU/package 表在区间内
@@ -333,20 +420,35 @@ Dump 与显式 `-i`/`-n`、命令、`--probe`、`-l`、非文本格式和显式 
 ### JSON
 
 顶层数组每区间一个对象，含元数据及所选的 `summary`、`packages`、`cpus` 层级。
-插槽使用 `package` 标识，CPU 使用真实 Linux `cpu` 编号。默认与 `-S` 仅输出汇总，
-`-a` 增加 CPU 层级，`-s all` 还增加插槽层级。显式选择决定层级：`-s pkg`（或
-`package`）和 `pkg_freq_mhz` 等精确字段按需输出插槽行。CPU 的 package 拓扑仍可
-用于身份识别与绘图分组。
+插槽使用 `package` 标识，CPU 使用真实 Linux `cpu` 编号。默认与 `-S` 仅输出含常用
+SUM 字段的汇总；`-a` 增加含常用 CPU 字段的 `cpus`，不含插槽；`-s all` 还增加
+插槽与非常用基础字段。显式选择决定层级：`-s pkg`（或 `package`）和
+`pkg_freq_mhz` 等精确字段按需输出插槽行。CPU 的 package 拓扑仍可用于身份识别
+与绘图分组。
 汇总温度字段无论运行时文本 label 如何都使用 key `temp0`–`temp3`；CPU 行不含
 温度字段。
+
+注册表顺序为先全部插槽层级字段，再汇总常用/非常用，再 CPU 常用/非常用。每个
+`summary`、`packages[]` 或 `cpus[]` 对象按该层级的注册表顺序输出所选字段；
+身份 key（插槽的 `package`、CPU 的 `cpu`）最先。原始 PMU 列追加在所选基础字段
+之后。顶层段顺序不是契约，消费方应按 key 选择段。默认汇总 key 依次为 `freq`、
+`uncore_freq`（可用时）、`busy_percent`、`ipc`（自动 IPC 成功时）、`power`、
+`temp0`–`temp3`（已发现槽位）、`lpi0`–`lpi7`（已发现状态）。`-a` 的常用 CPU key
+依次为 `cpu`、`package`、`core`、`node`、`freq`、`min`、`max`、`governor`、
+`boost`、`busy_percent`、`ipc`、`lpi0`–`lpi7`（可用时）。汇总 `idle_percent`、
+`iowait_percent`、`ctx_switches`、`interrupts`、`soft_interrupts` 与 CPU
+`lpi*_usage`、`idle_percent`、`iowait_percent` 需要显式选择（基础字段可用
+`-s all`）；`energy` 由 `-J` 或 `-s all` 加入；`mem_bw` 始终为显式启用
+（`-s membw`/`-s mem_bw`），原始 PMU 需要 `-p`/`-I`。
 
 缺失数字/字符串与非有限值为 `null`，可用 Boost 为布尔值，字符串按 JSON 转义。
 正常退出时闭合数组；异常终止可能留下不完整文档。
 
 ### NDJSON
 
-`-f ndjson` 使用与 JSON 相同的区间对象和 schema，每行一个完整对象，不带外层
-数组。字符串继续按 JSON 转义，值中的换行不会拆开记录。每个样本写完刷新输出，
+`-f ndjson` 使用与 JSON 相同的区间对象、默认/常用字段选择和 schema，每行一个
+完整对象，不带外层数组。字符串继续按 JSON 转义，值中的换行不会拆开记录。每个
+样本写完刷新输出，
 采集尚未结束时也能读取；空采集不输出记录。
 
 绘图加载器按内容识别数组与 NDJSON，也支持 `.ndjson`、`.jsonl` 文件。默认严格
@@ -371,6 +473,13 @@ PMU 列为 `pmu.<event>`，混合时为 `summary.pmu.<event>` / `cpu.pmu.<event>
 缺失及不属于该行层级的单元格为空，Boost 用 0/1。温度列同样使用
 `temp0`–`temp3` 与 `temp` key。逗号、双引号、CR、LF 按 CSV
 规则转义；使用标准解析器，并按身份筛选行。
+
+元数据与身份列之后，基础列按汇总、插槽、CPU 分组，各层级内所选字段按注册表
+顺序排列。默认 CSV 为 `Scope` 加常用 SUM key（`freq`、可用时的 `uncore_freq`、
+`busy_percent`、`ipc`、`power`、`temp0`–`temp3`、`lpi0`–`lpi7`）；`-a` 使用混合
+布局，先是常用汇总字段，再是常用 CPU 字段（无插槽字段）；`-s all` 增加汇总
+非常用字段、全部 6 个插槽层级字段与 CPU 非常用基础字段。原始 PMU 列追加在所选基础
+字段之后。`-J` 在所选的汇总字段中按注册表位置加入 `energy`。
 
 输出层级和有序列须与首次表头一致。能力变化改变布局时，在写入该区间前返回
 错误；CPU 成员变化且布局不变时可继续。字段可能变化时，重新采集 CSV 或使用
@@ -470,7 +579,7 @@ stderr，可能交错；请用 `-o FILE` 避免统计也混入 stderr，并只�
 两者都支持 `-o -` 写到 stdout。`--list` 文本的字段行末尾带 `groups=` 列，
 列出逗号分隔的列组名（无列组时为 `-`）；JSON 字段携带同名的 `groups` 数组。
 文本 `--list` 保持紧凑，并增加提示：使用 `-f json` 查询字段描述、JSON 路径、
-可用性、列组角色与 PMU 事件语义。
+可用性、common 标记、列组角色与 PMU 事件语义；文本不逐行打印 common 标记。
 
 `--probe` 文本以 `armstat probe` 和 `probe_schema_version: 2` 开头；JSON 顶层
 使用同一版本。文本为 `key: value` 行；缺失的可选身份与拓扑值打印
@@ -557,7 +666,8 @@ PMU 发现为 open-only。文本报告 `pmu_cycles`（`yes`/`no`）、`pmu_probe
 
 `--list` 文本打印内置列组、精确字段（稳定 ID、层级、类型、单位、文本标签、
 JSON key、列组）和 PMU 事件，并增加提示 `Use -f json for field descriptions,
-JSON paths, availability, group roles, and PMU event semantics.` JSON 输出
+JSON paths, availability, common flags, group roles, and PMU event semantics.`
+文本不逐行打印 `common` 标记；JSON 是权威元数据视图。JSON 输出
 `list_schema_version: 2`：
 
 - `groups`：对象数组，每项含 `name`、`aliases`、`description`、`field_group`
@@ -567,15 +677,27 @@ JSON paths, availability, group roles, and PMU event semantics.` JSON 输出
   `pmu` 与 `membw` 为 opt-in，不包含在 `-a`/`-s all` 中；`all` 自身的
   `included_in_all` 为 false。
 - `fields`：对象数组，每项含 `id`、`scope`、`type`、`unit` 或 null、`label`、
-  `json_key`、`json_path`、`description`、`availability` 和 `groups`。
-  `json_path` 相对单个区间对象（`summary.<json_key>`、`packages[].<json_key>`、
-  `cpus[].<json_key>`；身份字段为 `packages[].package` 与 `cpus[].cpu`）。
-  `availability` 为 null 或平台/来源前提条件字符串；null 表示无特殊前提，并不
-  保证每个样本都有值。`description` 是面向工具/agent 的简明英文语义。
+  `json_key`、`json_path`、`description`、`availability`、`common`（布尔值）和
+  `groups`。`json_path` 相对单个区间对象（`summary.<json_key>`、
+  `packages[].<json_key>`、`cpus[].<json_key>`；身份字段为
+  `packages[].package` 与 `cpus[].cpu`）。`availability` 为 null 或平台/来源
+  前提条件字符串；null 表示无特殊前提，并不保证每个样本都有值。`description`
+  是面向工具/agent 的简明英文语义。`common` 仅在字段属于默认常用视图时为 true；
+  消费方应使用该标记而不是硬编码当前常用集合。
 - `pmu_events`：对象数组，每项含 `name`、`description`、`unit` 与 `json_paths`
   （`summary.pmu.<name>`、`cpus[].pmu.<name>`）。
-- `notes`：字符串数组，说明列组/选择规则、可用性、PMU/CSV 路径、列组角色与
-  schema 版本提醒。
+- `notes`：9 条字符串，说明列组/选择规则、可用性、PMU/CSV 路径、列组角色、
+  常用默认视图与 schema 版本提醒。第 8 条说明默认/`-S` 输出常用 SUM 字段、
+  `-a` 增加常用 CPU 字段，以及 `-s all` 包含非常用基础字段但 MemBW 和原始 PMU
+  仍为显式启用。
+
+字段与 notes 按人读顺序输出。当前共 58 个字段（35 个常用）：插槽 6（全部
+非常用；`Pkg`、`Freq`、`Busy%`、`Idle%`、`IOWait%`、`CPUs`）、汇总 24（17 个
+常用，顺序为 Freq、UncoreFreq、Busy%、IPC、Power、Temp0–3、LPI-0–7；随后 7 个
+非常用：Idle%、IOWait%、Energy、MemBW、CtxSw、IRQs、SoftIRQs）、CPU 28
+（18 个常用，顺序为 Pkg、Core、Node、Freq、Min、Max、Governor、Boost、Busy%、
+IPC、LPI-0–7；随后 10 个非常用：LPI usage 0–7、Idle%、IOWait%）。另有 16 个
+列组、17 个内置 PMU 事件和 9 条 notes。
 
 它读取字段注册表，不初始化采集，也不探测平台。测量/视图选项可接受但不改变
 列表；非法值或非法组合仍会报错。`--list` 只接受 text/json 格式、支持 `-o`，
@@ -592,13 +714,16 @@ manifest 侧车。它仅用于区间采集：与 `-o`、`--probe`、`--list`、`
 模式冲突。已存在的路径（包括空目录）会在采集前被拒绝，绝不覆盖。采集默认
 NDJSON；显式 `-f text`、`-f json`、`-f ndjson` 或 `-f csv` 分别选择
 `capture.txt`、`capture.json`、`capture.ndjson` 或 `capture.csv`。有界采集用
-`-n N`；需要将中断的有界采集视为失败时加 `--require-complete`。
+`-n N`；需要将中断的有界采集视为失败时加 `--require-complete`。采集遵循与其他
+区间输出相同的视图规则：没有 `-a`/`-s` 时仅含常用 SUM 列；`-a` 增加常用 CPU 行，
+`-s ...`/`-s all` 增加请求的 CPU、插槽或非常用字段；`fields.json` 记录同一字段
+注册表的 `common` 元数据。
 
 | 文件 | 内容 |
 |---|---|
 | `capture.{ndjson,json,csv,txt}` | 区间导出：JSON 数组、NDJSON 行、CSV 行或文本。JSON/NDJSON/CSV 使用 `schema_version: 9`；文本没有 schema 版本字段。 |
 | `probe.json` | 平台探测报告（`probe_schema_version: 2`），在采集前生成。 |
-| `fields.json` | 静态列表元数据（`list_schema_version: 2`）。 |
+| `fields.json` | 静态列表元数据（`list_schema_version: 2`），含每个字段的 `common` 标记与人读顺序。 |
 | `version.txt` | 与 `armstat -v` 相同的文本。 |
 | `manifest.json` | `manifest_schema_version: 1`；通过 `.tmp` 文件与 rename 原子写入。 |
 
@@ -675,20 +800,23 @@ JSON/NDJSON；命令模式机器格式应配合 `-o`。manifest schema 见
 
 [schemas/README.md](../schemas/README.md) 是详细验证指南（示例、形状说明与
 限制），不要在用户文档中重复。list 与 interval schema 从实时 `--list -f json`
-v2 元数据生成，使字段注册表、JSON 路径、层级与类型只有单一来源；probe、诊断与
-manifest schema 是 [scripts/generate_schemas.py](../scripts/generate_schemas.py)
-中的静态模板。生成器只依赖 Python 标准库；验证示例使用可选的 `jsonschema` 包。
+v2 元数据生成，使字段注册表、JSON 路径、层级、类型、`common` 标记与字段顺序
+只有单一来源；probe、诊断与 manifest schema 是
+[scripts/generate_schemas.py](../scripts/generate_schemas.py) 中的静态模板。
+生成器只依赖 Python 标准库；验证示例使用可选的 `jsonschema` 包。
 
 interval schema 校验的是**单个区间对象**而非 JSON 数组：对 JSON 导出数组的每个
 元素或 NDJSON 的每一非空行分别校验；命令模式 JSON 使用同一对象形状。CSV、文本、
 raw 快照与文本诊断不在这五个 schema 的覆盖范围内。schema 使用
 `additionalProperties: false`；增加字段或层级需要重新生成 schema（不兼容时
 提升契约版本）。它们只校验结构、版本、身份与可空性，不校验指标算术、跨字段
-公式、候选计数一致性、时间戳一致性或平台行为。list schema 不硬编码字段 ID/
-数量；新增字段时必须重新生成 interval schema。诊断 schema 逐条校验，不能证明
-result 行存在或 stdout/stderr 未混流。采集前失败的证据包可能没有 manifest；
-存在 manifest 时，其中 `status` 与 `capture.complete` 是写出者记录的结果，不是
-schema 重新推导的。
+公式、候选计数一致性、时间戳一致性或平台行为。list schema 要求每个字段带布尔
+`common`，但不硬编码字段 ID、数量或 common 值；新增字段或改变人读顺序时必须重新
+生成 interval schema。`common`、字段顺序与默认视图语义仍属于
+`list_schema_version: 2`；JSON 对象成员顺序对校验器没有语义，但生成的 interval
+属性按注册表人读顺序排列。诊断 schema 逐条校验，不能证明 result 行存在或
+stdout/stderr 未混流。采集前失败的证据包可能没有 manifest；存在 manifest 时，
+其中 `status` 与 `capture.complete` 是写出者记录的结果，不是 schema 重新推导的。
 
 生成使用 `make schemas`；校验已签入文件使用 `make schema-check`（`make test`
 也会执行）。源码树中的生成器支持 `--armstat PATH`、`--list-json FILE`（互斥
@@ -715,7 +843,7 @@ armstat 可执行文件按 `--armstat`、`ARMSTAT_BIN`、`PATH` 中的 `'armstat
 
 | 工具 | 参数 | 行为与限制 |
 |---|---|---|
-| `armstat_list` | `timeout_seconds`（默认 30，范围 0.1–90000） | 运行 `armstat --list -f json`；仅静态元数据，不探测平台。接受 list v1 或 v2。`structuredContent` 直接是 list 文档。 |
+| `armstat_list` | `timeout_seconds`（默认 30，范围 0.1–90000） | 运行 `armstat --list -f json`；仅静态元数据，不探测平台。接受 list v1 或 v2；v2 字段含 `common` 与人读顺序元数据。`structuredContent` 直接是 list 文档。 |
 | `armstat_probe` | 可选 `cpu`、`busy_source`（`auto`/`procstat`/`schedstat`/`task-clock`）、`pmu_events`、`ipc`、`no_perf`、`timeout_seconds`（默认 60） | 运行 `armstat --probe -f json --diagnostics=json` 并附带选择参数。若旧版 armstat 拒绝 `--diagnostics`，则去掉该参数重试，返回 `diagnostics_fallback: true` 与文本诊断。open-only 探测；返回 kind `armstat_probe`、`probe`、`diagnostics`、`result`、命令元数据与耗时。 |
 | `armstat_capture` | 必填 `iterations` 1–3600；`interval` 0.000001–86400，默认 1.0；`iterations * interval <= 86400`；`format` 为 `json`（默认）、`ndjson` 或 `csv`；可选 `show`、`hide`、`cpu`、`pmu_events`、`ipc`、`no_perf`、`busy_source`、`timeout_seconds` | 强制 `--diagnostics=json`、`--require-complete`、有界 `-n`，并用临时文件接收 `-o`；默认超时为 `min(90000, max(10, duration + 10))` 秒。解析记录并返回 `records`、`raw`、`diagnostics`、`result`、区间计数、命令元数据与耗时。未完成、超时、无法解析或失败时返回 `isError: true` 与结构化错误（`incomplete_capture`、`armstat_timeout`、`invalid_output`、`armstat_failed` 或 `unsupported_option`）。 |
 | `armstat_bundle` | 必填 `iterations`（1–3600）与新的 `directory`；其余选择/interval/format 参数同 capture，`format` 默认 `ndjson`；`timeout_seconds` 同上 | 运行 `armstat --bundle DIR ... --diagnostics=json --require-complete`。启动前拒绝已存在路径。返回 kind `armstat_bundle`、解析后的 `manifest`、`manifest_path`、相对 `files`/`file_details`、诊断、result、计数与耗时。错误包括 `bundle_unsupported`（旧版 armstat）、`bundle_missing`、`bundle_empty`、`bundle_unreadable`、`manifest_missing`、`manifest_invalid`、`incomplete_capture` 与 `armstat_timeout`。超时/失败可能留下不完整证据包目录；重试前请移除。 |
@@ -726,6 +854,10 @@ armstat 可执行文件按 `--armstat`、`ARMSTAT_BIN`、`PATH` 中的 `'armstat
 ...}`（可用时附带 command、exit、diagnostics、result 与部分输出）；参数语义
 错误使用 `invalid_arguments`，二进制解析失败使用 `armstat_not_found`、
 `armstat_not_executable` 或 `armstat_spawn_error`，协议级问题使用 JSON-RPC 错误。
+MCP capture 与 bundle 遵循 CLI 选择规则。没有选择参数时，`armstat_capture` 与
+`armstat_bundle` 只采集常用 SUM 视图；传 `show` 列组/字段（例如 `show: "cpu"`
+取常用 CPU 行，`show: "all"` 取完整基础视图）、`hide`、`pmu_events`、`ipc`
+可改变选择。`armstat_bundle` 写出的 `fields.json` 含相同 `common` 元数据。
 MCP capture 写临时输出文件并在解析后清理；MCP bundle 持久
 写入指定证据包目录。适配器不提供 command 模式工具，不自行实现遥测；真实
 probe/capture 数据需要 ARM64 Linux 数据源：在非 ARM 主机上 `armstat_list` 仍可
@@ -755,8 +887,8 @@ CLI 契约的本地 stdio 适配器，不是远程采集器或守护进程。虚
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install matplotlib
-armstat -S -a -f json -o summary.json -i 1 -n 60
-armstat -S -a -f ndjson -o summary.ndjson -i 1
+armstat -S -f json -o summary.json -i 1 -n 60
+armstat -S -f ndjson -o summary.ndjson -i 1
 armstat -a -f csv -o cpus.csv -i 1 -n 60
 armstat-plot-summary summary.json --y power --y2 temp0
 armstat-plot-cpu cpus.csv --preset busy --top 8
@@ -766,6 +898,16 @@ armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
   --start-time 2026-03-28T10:40:00+08:00 \
   --end-time 2026-03-28T10:45:00+08:00
 ```
+
+默认导出只含常用字段。汇总预设 `freq`、`power`、`temp`、`power-temp` 在来源
+存在时可直接使用默认常用导出；`idle-lpi` 需要 `idle_percent` 与已导出的 LPI
+状态字段，`sysstat` 需要 `ctx_switches`、`interrupts`、`soft_interrupts`
+（以及可选的 `mem_bw`）。这些
+需要用 `-s idle`、`-s sysstat`（或 `-s all`；若 MemBW 也应进入 `sysstat` 图则用
+`-s all,membw`）采集。CPU 预设 `freq`、`busy`、`ipc` 可使用 `-a` 常用 CPU 行；
+CPU `idle`/`iowait` 需要 CPU 的 idle 字段，例如 `-s cpu,idle` 或 `-s all`。
+预设仍按字段解析，缺字段时保持原有报错行为；`--list-fields` 可查看导出包含的
+字段。
 
 源码入口为 `python3 scripts/plot_sum.py`、`python3 scripts/plot_cpu.py`。两者
 接受一个或多个输入，也接受包含所需层级的混合 JSON/NDJSON/CSV。使用各自的
@@ -792,7 +934,8 @@ label 取文件 stem。重复名称（包括显式重复）自动编号；空 la
 
 汇总对比在每个输入上解析预设或 `--y`/`--y2`，并要求解析出的字段一致。若可选的
 `uncore_freq` 或 `mem_bw` 只存在于一个采集，`freq`、`sysstat` 等预设可能在输入间
-解析出不同字段，此时会报错并建议使用匹配的导出或显式字段。
+解析出不同字段；`idle-lpi` 与 `sysstat` 还需要其非常用字段已被采集。此时会报错并
+建议使用匹配的导出或显式字段。
 CPU 对比先对每个输入应用 `--cpu-filter`，再叠加所选 CPU ID 的交集；交集为空
 会报错。所有输入都没有主字段数据的公共 CPU 会报告并跳过；某个输入缺少主字段
 或副字段曲线时也会报告并跳过，且每个请求字段至少要保留一条曲线。
@@ -910,7 +1053,8 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 目标测试还检查选项、输出失败、probe 文本 schema 2 与 JSON 结构（身份、拓扑、
 空闲状态名、cpufreq、候选来源、温度传感器与 PMU）、raw dump 温度行、输出和
 字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` requested events
-探测、`-P` JSON 探测、list v2 JSON 元数据与文本 `groups=`、区间/list/probe 的
+探测、`-P` JSON 探测、list v2 JSON 的 `common` 元数据与字段顺序、默认与 `-a`
+常用字段集/顺序、文本 `groups=`、区间/list/probe 的
 `-o -` 且不创建 `-` 文件、`-H all` 下的探测独立性、文本/JSON/CSV、时间戳、
 缺失值、资源用量、INT/TERM/HUP/QUIT 在 `-n 0` 下的优雅停止、`-n N` 有界部分
 捕获（JSON/NDJSON/CSV 输出合法、样本少于 N、stderr 完成数量与样本数一致）、

@@ -70,21 +70,29 @@ static void select_token(const char *token)
 	assert(parse_column_option(token, 1) == 0);
 }
 
-static void test_static_default_column_state_inherits_group_visibility(void)
+static void test_default_columns_are_common_sum(void)
 {
 	struct field_desc *power = require_field("power_mw");
 
+	reset_columns();
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
-	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
-	assert(scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
-	assert(scope_has_field(FIELD_SCOPE_CPU, "package"));
-	assert(!scope_has_field(FIELD_SCOPE_CPU, "min"));
-	assert(!scope_has_field(FIELD_SCOPE_CPU, "governor"));
-	assert(!scope_has_field(FIELD_SCOPE_CPU, "lpi0_usage"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "power"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ipc"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "lpi0"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "lpi7"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "iowait_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "energy"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-	assert(section_emit_package() == 0);
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "lpi0_usage"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
+	assert(section_emit_package() == 0);
 	assert(power->scope == FIELD_SCOPE_SYSTEM);
+	assert(power->common == 1);
 }
 
 static void test_field_registry_keys_are_unique(void)
@@ -114,7 +122,8 @@ static void test_hide_exact_field_keeps_group_alive(void)
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
 
 	reset_columns();
-	enable_freq_config(1);
+	set_all_columns_enabled(1);
+	clear_field_overrides();
 	parse_column_option("boost", 0);
 
 	assert(show_freq == 1);
@@ -212,6 +221,9 @@ static void test_temp_and_idle_field_metadata(void)
 	struct field_desc *cpu_lpi0_usage = require_field("idle_state_usage0");
 
 	assert((summary_temp->group_mask & FIELD_GROUP_TEMP) != 0);
+	assert(summary_temp->common == 1);
+	assert(cpu_lpi0->common == 1);
+	assert(cpu_lpi0_usage->common == 0);
 	assert(summary_temp->series == FIELD_SERIES_SUMMARY_TEMP);
 	assert(summary_temp->series_index == 0);
 	assert(summary_temp->enabled_ptr == &show_temp);
@@ -369,7 +381,7 @@ static void test_stable_ids_select_one_scope_and_aliases_keep_rows_opt_in(void)
 	assert(section_emit_cpu() == 1);
 	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
 
-	reset_columns();
+	select_token("idle");
 	assert(parse_column_option("idle_percent", 0) == 0);
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "idle_percent"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
@@ -379,6 +391,7 @@ static void test_residency_and_usage_hiding_preserves_the_other_family(void)
 {
 	reset_columns();
 	set_all_columns_enabled(1);
+	clear_field_overrides();
 	assert(parse_column_option("idle_state_usage0", 0) == 0);
 	assert_requested_mask(FIELD_SCOPE_CPU, FIELD_SERIES_IDLE_STATE_USAGE,
 			      0xfeU);
@@ -389,6 +402,7 @@ static void test_residency_and_usage_hiding_preserves_the_other_family(void)
 
 	reset_columns();
 	set_all_columns_enabled(1);
+	clear_field_overrides();
 	assert(parse_column_option("idle_state0", 0) == 0);
 	assert_requested_mask(FIELD_SCOPE_CPU, FIELD_SERIES_IDLE_STATE_RESIDENCY,
 			      0xfeU);
@@ -405,6 +419,7 @@ static void test_residency_and_usage_hiding_preserves_the_other_family(void)
 
 	reset_columns();
 	set_all_columns_enabled(1);
+	clear_field_overrides();
 	assert(parse_column_option("idle-usage", 0) == 0);
 	assert_requested_mask(FIELD_SCOPE_CPU, FIELD_SERIES_IDLE_STATE_USAGE,
 			      0U);
@@ -462,8 +477,8 @@ static void test_no_perf_hides_ipc_without_narrowing_selected_metrics(void)
 		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "ipc"));
 		assert(!scope_has_field(FIELD_SCOPE_CPU, "ipc"));
 		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq") == (i != 3));
-		assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
-		assert(scope_has_field(FIELD_SCOPE_CPU, "busy_percent"));
+		assert(scope_has_field(FIELD_SCOPE_CPU, "freq") == (i != 0));
+		assert(scope_has_field(FIELD_SCOPE_CPU, "busy_percent") == (i != 0));
 		assert(section_emit_cpu() == (i != 0));
 		assert(section_emit_default_summary() == (i != 3));
 		assert(section_emit_package() == (i == 2));
@@ -473,7 +488,7 @@ static void test_no_perf_hides_ipc_without_narrowing_selected_metrics(void)
 int main(void)
 {
 	test_field_registry_keys_are_unique();
-	test_static_default_column_state_inherits_group_visibility();
+	test_default_columns_are_common_sum();
 	test_hide_exact_field_keeps_group_alive();
 	test_show_exact_field_whitelists_only_that_field();
 	test_show_exact_package_field_enables_package_section();

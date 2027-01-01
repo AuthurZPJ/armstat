@@ -6,8 +6,8 @@
  *   - column visibility: the show_* flags + idle-state/temp-series override
  *     bitmasks that decide which fields appear in output
  *   - field registry: the all_fields[] descriptor table tying field ids to
- *     their group, scope, series, type, unit, precision, enabled flag, and
- *     value getter
+ *     their group, scope, series, type, unit, precision, common/default-view
+ *     flag, enabled flag, and value getter
  *
  * Written by armstat_cli.c (via the enable_* setters and override API) and
  * read by sample_cache.c (demand-driven sampling), the formatter_section
@@ -19,6 +19,7 @@
  *   - idle-state and summary-temp series visibility + override bitmasks
  *   - idle-state label storage (updated from cpuidle state names)
  *   - the field descriptor table (all_fields[]) and its query API
+ *   - common/default-view field selection (select_common_fields())
  *   - field_is_effectively_enabled() — the one decision a reader should ask
  *
  * NOT RESPONSIBLE FOR:
@@ -131,6 +132,7 @@ struct field_desc {
 	int *enabled_ptr;         /* Pointer to show_* variable */
 	const char *description;  /* Concise English semantics for tools and AI */
 	const char *availability; /* Special platform prerequisite, or NULL */
+	int common;               /* Included in the default common view */
 
 	/* Getter functions - based on type */
 	union {
@@ -211,8 +213,11 @@ void set_cpu_row_hide_override(int hidden);
 int cpu_row_hide_override_active(void);
 void set_package_row_hide_override(int hidden);
 int package_row_hide_override_active(void);
-/* Fill a CPU-only view without overriding explicit hide requests. */
-void select_default_cpu_fields(void);
+/* Scope bitmask helper for select_common_fields(). */
+#define FIELD_SCOPE_MASK(scope) (1U << (scope))
+/* Add common fields for the given scopes (and optional energy) to the
+ * selection; explicit hide overrides still win. */
+void select_common_fields(unsigned int scopes, int include_energy);
 /* Hide automatic IPC after startup failure; runtime failures retain the layout. */
 void set_ipc_field_availability(int available);
 

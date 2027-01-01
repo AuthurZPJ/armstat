@@ -14,13 +14,16 @@ and IPC through Linux procfs, sysfs, hwmon, and perf interfaces.
 The initial target is Huawei Kunpeng; each deployment model needs physical
 hardware acceptance testing.
 .PP
-Default output contains one \fBSUM\fR row.
-\fB-a\fR adds CPU rows and live metrics, including CPU topology.
-\fB-s all\fR selects the full base view with package rows, configuration,
-and idle-state usage rates.
-\fB-S\fR emits only the summary. Explicit \fB-s\fR selection determines
-which scopes are emitted. Built-in views include IPC when automatic PMU
-initialization succeeds; raw event counters require an explicit request.
+Default output contains one \fBSUM\fR row with common columns only, in human
+reading order: Freq, UncoreFreq, Busy%, IPC, Power, Temp0-3 (discovered
+sensors), and LPI-0..N (discovered cpuidle states). \fB-S\fR selects the same
+summary-only common view. \fB-a\fR adds common CPU rows (Pkg, Core, Node, Freq,
+Min, Max, Governor, Boost, Busy%, IPC, LPI-0..N) and no package rows.
+\fB-s all\fR selects the full base view with package rows, uncommon fields,
+configuration, and idle-state usage rates; MemBW and raw PMU counters remain
+explicit opt-in. Explicit \fB-s\fR selection replaces the common default.
+Built-in views include IPC when automatic PMU initialization succeeds; raw
+event counters require an explicit request. See COLUMN SELECTION.
 .SH OPTIONS
 .TP
 .BI \-i ", " \-\-interval " seconds"
@@ -73,12 +76,18 @@ requests. \fB-q\fR and \fB-N\fR do not alter the body; use \fB-n 1\fR for one
 interval sample.
 .TP
 .B \-S, \-\-Summary
-Emit one SUM row/object per interval.
+Emit only summary-scope fields. With no \fB-s\fR this is the common SUM view;
+\fB-S\fR suppresses CPU and package sections even with \fB-a\fR or CPU/package
+selections. A selection with no summary field under \fB-S\fR fails startup.
 .TP
 .B \-a, \-\-all
-Expand live metrics with CPU rows and Pkg/Core/Node topology. Omit package
-aggregate rows, Min/Max/Governor/Boost, and LPI usage rates; use \fB-s all\fR
-for the full base view. Both attempt IPC without displaying raw event counters.
+Add CPU common columns and rows (use \fB-s all\fR for uncommon fields and
+package rows). Without an explicit \fB-s\fR, common SUM plus common CPU rows
+are emitted, with no package rows. Common CPU columns include Pkg, Core, Node,
+Freq, Min, Max, Governor, Boost, Busy%, IPC, and discovered LPI-0..N. Uncommon
+Idle%/IOWait%, sysstat, LPI usage, package rows, MemBW, and raw PMU remain
+excluded unless requested or \fB-s all\fR is used. Automatic IPC does not add
+raw counters; \fB-P\fR hides IPC and \fB-J\fR adds Energy.
 .TP
 .BI \-f ", " \-\-format " format"
 Output format: \fBtext\fR (default), \fBjson\fR, \fBndjson\fR, or \fBcsv\fR.
@@ -86,37 +95,53 @@ Output format: \fBtext\fR (default), \fBjson\fR, \fBndjson\fR, or \fBcsv\fR.
 .TP
 .BI \-s ", " \-\-show " items"
 Select comma-separated groups or exact fields. The first option starts a
-whitelist, retaining explicit \fB-p\fR, \fB-I\fR, and \fB-J\fR requests.
-Repeated options form a union, including \fB-s all\fR, without restoring
-unrelated groups hidden by \fB-H\fR; an explicit later selection of a hidden
-group or field restores it.
+whitelist and replaces the common default, retaining explicit \fB-p\fR,
+\fB-I\fR, and \fB-J\fR requests. Repeated options form a union, including
+\fB-s all\fR, without restoring unrelated groups hidden by \fB-H\fR; an
+explicit later selection of a hidden group or field restores it. \fB-s cpu\fR
+is the CPU common shortcut without SUM. A later \fB-a\fR keeps the existing
+live-extension behavior instead of switching to the common \fB-a\fR view.
 .TP
 .BI \-H ", " \-\-hide " items"
 Hide comma-separated groups or exact fields. A later explicit \fB-s\fR
-selection of the same group or field restores it.
+selection of the same group or field restores it, while a later \fB-a\fR
+clears earlier hide overrides and reapplies the view. Hide after \fB-a\fR to
+exclude fields, for example \fB-a -H freq\fR; \fB-H freq -a\fR shows Freq
+again. \fB-H all\fR clears every field: \fB-H all\fR alone, \fB-a -H all\fR,
+\fB-J -H all\fR, and \fB-s cpu -H all\fR select nothing and fail startup with
+\fBruntime.no_output_columns\fR. Order matters: \fB-H all -a\fR restores the
+common view, \fB-H all -J\fR leaves only Energy, \fB-H all -I\fR leaves IPC
+and raw cycles/instructions, and \fB-H all -p cycles\fR leaves only raw cycles.
 .TP
 .BI \-p ", " \-\-pmu-events " events"
 Select comma-separated PMU events. Unknown or duplicate names and lists over
-16 events are startup errors. Unavailable known events remain visible.
-Suppress automatic IPC; add \fB-I\fR or explicitly select IPC to request it.
+16 events are startup errors. Unavailable known events remain visible. Raw PMU
+columns are appended after selected base fields and automatic IPC is suppressed;
+add \fB-I\fR or explicitly select IPC to request it. Without an explicit
+\fB-s\fR, common SUM/CPU columns are retained (common CPU rows are included,
+without IPC unless \fB-I\fR is also given).
 .TP
 .B \-I, \-\-ipc
 Show raw cycles/instructions counts and IPC; supplement custom lists with
-both events.
+both events. Without an explicit \fB-s\fR, adds them to the common SUM/CPU
+view; with \fB-H all\fR only IPC and raw PMU remain.
 .TP
 .B \-J, \-\-Joules
-Add estimated interval energy in J alongside power in mW.
+Add estimated interval energy in J alongside power in mW. Adds Energy to
+common views (including \fB-J -a\fR, \fB-a -J\fR, and \fB-s cpu -J\fR);
+\fB-H all -J\fR leaves only Energy.
 .TP
 .B \-l, \-\-list
 List groups, exact fields (with a groups= column), and PMU events as static
 metadata. Text is compact and adds a hint to use \fB-f json\fR. \fB-f json\fR
 emits \fBlist_schema_version: 2\fR with group objects (roles and opt-in
-policy), field metadata (json_path, description, availability, groups), PMU
-event metadata, and notes; \fB-o\fR writes the listing. It does not initialize
-collection or probe the platform. Measurement/view options are accepted but
-ignored; invalid values or combinations still fail parsing. Accepts only
-text/json and conflicts with \fB--probe\fR, \fB-D\fR, command mode, and
-non-text/json formats. Static output uses TempN labels. See PROBE AND LIST.
+policy), field metadata (json_path, description, availability, common, groups),
+PMU event metadata, and notes; \fB-o\fR writes the listing. It does not
+initialize collection or probe the platform. Measurement/view options are
+accepted but ignored; invalid values or combinations still fail parsing.
+Accepts only text/json and conflicts with \fB--probe\fR, \fB-D\fR, command
+mode, and non-text/json formats. Static output uses TempN labels. See PROBE AND
+LIST.
 .TP
 .B \-P, \-\-no-perf
 Disable perf-backed PMU collection and perf probing in \fB--probe\fR.
@@ -170,6 +195,29 @@ Print version and exit.
 .B \-h, \-\-help
 Print command-line help and exit.
 .SH COLUMN SELECTION
+Common columns are the default output; no extra flag or suffix is required.
+Common SUM fields, in human reading order, are Freq, UncoreFreq, Busy%, IPC,
+Power, Temp0-3 (discovered sensors), and LPI-0..N (discovered cpuidle states,
+at most 8). Common CPU fields, after the CPU row key, are Pkg, Core, Node, Freq,
+Min, Max, Governor, Boost, Busy%, IPC, and LPI-0..N. IPC, UncoreFreq,
+temperature slots, and LPI states appear only when available and discovered;
+\fB-P\fR hides IPC.
+.PP
+Default mode and \fB-S\fR emit common SUM only. \fB-a\fR adds common CPU rows
+and no package rows. \fB-s cpu\fR is the CPU common shortcut without SUM;
+independent \fB-J\fR, \fB-I\fR, and \fB-p\fR retain the required summary
+columns (\fB-s cpu -J\fR includes summary Energy, \fB-s cpu -I\fR includes
+summary IPC plus raw cycles/instructions). \fB-s all\fR selects the full base
+view: package rows and summary/CPU common and uncommon base fields, including
+Idle%, IOWait%, Energy, CtxSw, IRQs, SoftIRQs, LPI usage, CPU Idle%/IOWait%,
+and frequency configuration; it never enables MemBW or raw PMU counters. Use
+\fB-s all,membw\fR, \fB-s membw\fR/\fB-s mem_bw\fR, and \fB-p\fR/\fB-I\fR
+for those. Uncommon SUM columns are Idle%, IOWait%, Energy, MemBW, CtxSw, IRQs,
+and SoftIRQs; uncommon CPU columns are LPI-N_usage, Idle%, and IOWait%. All six
+package-scope fields (Pkg, Freq, Busy%, Idle%, IOWait%, CPUs) are uncommon;
+request package rows with \fB-s pkg\fR/\fB-s package\fR, an exact package
+field, or \fB-s all\fR.
+.PP
 Groups are \fBcpu\fR, \fBpkg/package\fR, \fBcore\fR, \fBnuma/node\fR,
 \fBfreq\fR, \fBfreq-config\fR, \fBidle\fR, \fBidle-usage\fR, \fBpower\fR,
 \fBtemp\fR, \fBpmu\fR, \fBsysstat/irq\fR, \fBmembw/mem\fR, \fBipc\fR,
@@ -181,22 +229,47 @@ aliases do not expand row scopes; CPU-only aliases such as \fBMin\fR and
 Min/Max/Governor/Boost; \fBidle\fR selects LPI residency and Busy/Idle/IOWait;
 \fBidle-usage\fR selects state-entry rates. Core, numa, freq-config, and
 idle-usage enable CPU rows. \fBMemBW\fR is opt-in via \fB-s membw\fR (or
-\fBmem\fR) or \fB-s mem_bw\fR; default, \fB-S\fR, \fB-a\fR, and \fB-s all\fR do
-not enable it. \fB-s cpu\fR alone supplies common per-CPU metrics without SUM;
-CPU rows never include temperature. Combined selections use requested fields and
-scopes, preserve explicit \fB-H\fR exclusions, and independent
-\fB-p\fR/\fB-I\fR/
-\fB-J\fR requests retain required SUM. The first \fB-s\fR replaces earlier views
-(\fB-a -s cpu\fR = CPU shortcut; \fB-s cpu -a\fR = expanded live view).
-Package rows are hidden by default; select \fBpkg\fR, \fBpackage\fR, or an exact
-field such as \fBpkg_freq_mhz\fR. Unknown items, malformed or empty CPU lists,
-and selections that cannot emit any row fail at startup; empty selections print
-Next hints for \fB--list\fR, \fB--probe\fR, and \fB-S\fR/summary fields.
-\fB--cpu\fR filters collection and CPU-derived aggregates, including perf
-resources; global counters and platform sensors retain their own scope. The
-summary covers filtered CPUs and remains visible with expanded CPU rows; \fB-s
-cpu\fR stays CPU-only. Use \fB-S --cpu\fR for a filtered summary alone. The
-source-tree reference gives the full selection contract.
+\fBmem\fR) or \fB-s mem_bw\fR; default, \fB-S\fR, \fB-a\fR, and \fB-s all\fR
+do not enable it. CPU rows never include temperature.
+.PP
+The first explicit \fB-s\fR starts a whitelist and replaces the common default;
+common columns are not added automatically. Repeated \fB-s\fR options form a
+union, including \fB-s all\fR, without restoring unrelated groups hidden by
+\fB-H\fR. A later \fB-a\fR keeps the existing live-extension behavior instead of
+switching to the common \fB-a\fR view (for example, \fB-s mem_bw -a\fR keeps
+\fBmem_bw\fR and adds live columns; that path adds no package rows, frequency
+configuration, or LPI usage). \fB-a -s cpu\fR is the CPU shortcut;
+\fB-s cpu -a\fR is the expanded live view.
+.PP
+\fB-J\fR adds Energy to common views (\fB-J\fR, \fB-J -a\fR, \fB-a -J\fR,
+\fB-s cpu -J\fR). \fB-p\fR appends raw PMU columns and suppresses automatic IPC;
+\fB-I\fR appends raw cycles/instructions and IPC. Without explicit \fB-s\fR,
+\fB-p\fR/\fB-I\fR retain common SUM and include common CPU rows; \fB-p\fR
+alone omits IPC. Raw PMU columns follow selected base fields. \fB-P\fR hides IPC
+in common views and conflicts with explicit PMU/IPC requests.
+.PP
+\fB-H\fR hides named groups or fields. A later explicit \fB-s\fR selection of
+the same group or field restores it; a later \fB-a\fR clears earlier hide
+overrides and reapplies the view (\fB-a -H freq\fR hides Freq,
+\fB-H freq -a\fR shows it). \fB-H all\fR clears every field. \fB-H all\fR
+alone, \fB-a -H all\fR, \fB-J -H all\fR, and \fB-s cpu -H all\fR select
+nothing and fail startup with \fBruntime.no_output_columns\fR. Order matters:
+\fB-H all -a\fR restores common; \fB-H all -a -J\fR also includes Energy;
+\fB-H all -J\fR and \fB-a -H all -J\fR leave only Energy; \fB-H all -I\fR
+leaves only IPC and raw cycles/instructions; \fB-H all -p cycles\fR leaves only
+raw cycles; any later \fB-s\fR clears the all-hide and applies the explicit
+selection.
+.PP
+Package rows are hidden in the default and \fB-a\fR views; select \fBpkg\fR,
+\fBpackage\fR, or an exact field such as \fBpkg_freq_mhz\fR, or use
+\fB-s all\fR. Unknown items, malformed or empty CPU lists, and selections that
+cannot emit any row fail at startup; empty selections print Next hints for
+\fB--list\fR, \fB--probe\fR, and \fB-S\fR/summary fields. \fB--cpu\fR filters
+collection and CPU-derived aggregates, including perf resources; global
+counters and platform sensors retain their own scope. The summary covers
+filtered CPUs and remains visible with expanded CPU rows; \fB-s cpu\fR stays
+CPU-only. Use \fB-S --cpu\fR for a filtered summary alone. The source-tree
+reference gives the full selection contract.
 
 .SH COMMAND MODE
 Use an explicit \fB--\fR before the command and its arguments. Initialize
@@ -311,19 +384,25 @@ instructions divided by cycles with valid named events and nonzero cycles. The
 source-tree reference documents exact sources, formulas, and missing-data rules.
 
 .SH PMU EVENTS
-Default, \fB-S\fR, \fB-a\fR, \fB-s all\fR, and \fB-s cpu\fR views attempt IPC
-using cycles and instructions without enabling raw counter columns or extra CPU
-rows; with N selected CPUs this needs 2N perf file descriptors. If any CPU event
-group fails initialization, automatic IPC is hidden and counters closed,
-silently
-unless \fB-d\fR is enabled. \fB-H ipc\fR suppresses automatic collection; other
-\fB-s\fR whitelists collect IPC only when selected. Explicit \fB-I\fR, \fB-p\fR,
-and IPC field/group requests report failures and retain unavailable columns;
-\fB-s ipc\fR or \fB-s cpu_ipc\fR collects the required pair without raw
-counters.
-\fB-p\fR alone keeps only its requested list; explicit IPC supplements it with
-cycles and instructions. After automatic initialization, later invalid reads
-retain IPC as unavailable, preserving CSV layout.
+Common views (default, \fB-S\fR, \fB-a\fR, \fB-s all\fR, and \fB-s cpu\fR)
+attempt IPC using cycles and instructions; automatic IPC does not enable raw
+counter columns or expand row scopes. With N selected CPUs this needs 2N perf
+file descriptors. If any CPU event group fails initialization, automatic IPC is
+hidden and counters closed, silently unless \fB-d\fR is enabled. \fB-H ipc\fR
+suppresses automatic collection; other \fB-s\fR whitelists collect IPC only
+when selected. \fB-P\fR disables perf-backed collection and conflicts with
+explicit PMU/IPC requests. Explicit \fB-I\fR, \fB-p\fR, and IPC field/group
+requests report failures and retain unavailable columns; \fB-s ipc\fR or
+\fB-s cpu_ipc\fR collects the required pair without raw counters.
+\fB-p\fR appends raw event columns after selected base fields and suppresses
+automatic IPC. Without an explicit \fB-s\fR, \fB-p\fR and \fB-I\fR retain
+common SUM and include common CPU rows unless \fB-S\fR suppresses them.
+\fB-p cycles\fR has raw cycles plus common SUM/CPU columns without IPC, and
+adding \fB-I\fR adds IPC and raw
+cycles/instructions. With \fB-H all\fR, \fB-H all -I\fR leaves IPC and raw
+cycles/instructions, while \fB-H all -p cycles\fR leaves only raw cycles. After
+automatic initialization, later invalid reads retain IPC as unavailable,
+preserving CSV layout.
 .PP
 Raw events require 0x or 0X plus hexadecimal digits within 64 bits; signs and
 embedded whitespace are invalid. Unknown or duplicate names and lists over 16
@@ -375,12 +454,16 @@ PMU/IPC requests.
 .PP
 \fB--list\fR is static metadata; it does not initialize collection or probe the
 platform. Text lists groups, exact fields (with a groups= column), and PMU
-events, plus a hint to use \fB-f json\fR. \fB-f json\fR emits
-\fBlist_schema_version: 2\fR with group objects (name, aliases, description,
-field_group, row_group, enables_cpu_rows, included_in_all, opt_in), field
-metadata (id, scope, type, unit, label, json_key, json_path, description,
-availability, groups), PMU event metadata (name, description, unit, json_paths),
-and notes; \fB-o\fR writes it. Measurement/view options are accepted but
+events, plus a hint to use \fB-f json\fR for field descriptions, JSON paths,
+availability, common flags, group roles, and PMU event semantics. \fB-f json\fR
+emits \fBlist_schema_version: 2\fR with group objects (name, aliases,
+description, field_group, row_group, enables_cpu_rows, included_in_all, opt_in),
+field metadata (id, scope, type, unit, label, json_key, json_path, description,
+availability, common, groups), PMU event metadata (name, description, unit,
+json_paths), and nine notes; \fB-o\fR writes it. Fields are emitted package 6,
+summary 24, CPU 28 with common fields before uncommon fields in each scope; the
+current registry has 58 fields (35 common), 16 groups, and 17 PMU events. Text
+does not print a per-row common flag. Measurement/view options are accepted but
 ignored; invalid values or combinations still fail parsing. \fB--list\fR
 accepts only text/json and conflicts with \fB--probe\fR, \fB-D\fR, command
 mode, and non-text/json formats. Static output uses TempN labels; runtime
@@ -399,21 +482,28 @@ timestamp_iso; timestamps describe sample end and timestamp_iso is local RFC
 with nine fractional digits.
 .PP
 JSON is an array of interval objects with selected summary, packages, and cpus
-sections; default output includes only summary, \fB-a\fR adds cpus, and \fB-s
-all\fR
-also includes packages. Package/CPU objects use package and cpu identity keys;
-unavailable values are null, Boost is boolean, strings are escaped, and
-non-finite numbers become null. NDJSON uses same objects, one object
-per line without array brackets; every sample is flushed and an empty capture
-produces no records. \fB--recover-tail\fR lets plotting helpers discard one
-incomplete final line without a newline and report it on stderr; earlier
+sections. Default and \fB-S\fR include only summary with common SUM fields in
+registry order; \fB-a\fR adds \fBcpus\fR with common CPU fields and no
+packages; \fB-s all\fR also includes packages and uncommon base fields.
+Package/CPU objects use package and cpu identity keys; selected fields follow
+registry order within each object, and raw PMU columns follow selected base
+fields. Unavailable values are null, Boost is boolean, strings are escaped, and
+non-finite numbers become null. NDJSON uses same objects and selection, one
+object per line without array brackets; every sample is flushed and an empty
+capture produces no records. \fB--recover-tail\fR lets plotting helpers discard
+one incomplete final line without a newline and report it on stderr; earlier
 corruption and complete malformed records remain errors, and JSON/CSV reject the
 option. Sample flushing does not guarantee persistence through a power failure.
 .PP
 CSV has a header. Default/summary-only output uses Scope=SUM; package-only uses
 Package; CPU-only uses CPU; mixed uses Scope,CPU,Package with SUM, PKG, and
 CPU rows. Mixed columns use summary./package./cpu. prefixes; compact columns
-use JSON keys. Unavailable/out-of-scope cells are empty; use a CSV parser.
+use JSON keys. After metadata and identity columns, base columns are grouped
+summary, package, then CPU in registry order; default summary-only carries
+common SUM fields, \fB-a\fR carries common summary/CPU fields, and \fB-s all\fR
+adds uncommon and package base fields. Raw PMU columns follow selected base
+fields.
+Unavailable/out-of-scope cells are empty; use a CSV parser.
 CSV layout changes stop capture before the affected interval; CPU membership may
 change if layout stays fixed. Existing targets open only after initialization,
 baseline collection, and buffer allocation succeed; later errors retain the
@@ -422,6 +512,16 @@ share verified cpufreq policies under a time budget; failed/expired
 Min/Max/Governor/Boost values are unavailable, and slow refresh does not
 guarantee
 updates within five seconds.
+.PP
+Default exports contain common fields only. Summary presets freq, power, temp,
+and power-temp resolve from default common exports when sources exist; idle-lpi
+requires idle_percent plus LPI state fields, and sysstat requires ctx_switches,
+interrupts, and soft_interrupts, so capture with \fB-s idle\fR and
+\fB-s sysstat\fR (or
+\fB-s all\fR; use \fB-s all,membw\fR if MemBW should also feed sysstat). CPU
+idle/iowait presets need CPU idle fields, for example \fB-s cpu,idle\fR or
+\fB-s all\fR; CPU freq/busy/ipc work with \fB-a\fR common rows. Missing preset
+fields still error; use \fB--list-fields\fR to inspect an export.
 .PP
 Bundled plotting helpers accept one or more inputs. Multiple inputs overlay
 captures; repeat \fB--label\fR once per input (defaults to stems, duplicates
@@ -526,8 +626,10 @@ armstat --list -f json -o fields.json
 armstat --diagnostics=json --require-complete -S -f json -o capture.json -i 1 -n 5
 armstat --bundle evidence -a -f ndjson -i 1 -n 300
 armstat -q -- sleep 2
+armstat -s freq,idle
 armstat -s cpu
 armstat -s all
+armstat -H all -J
 armstat-mcp --self-test
 armstat-plot-summary before.json after.json --preset freq --label before --label after
 armstat-plot-cpu before.csv after.csv --y busy --start-time 2026-03-28T10:40:00+08:00

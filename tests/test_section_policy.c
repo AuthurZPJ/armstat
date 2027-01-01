@@ -268,7 +268,7 @@ static void test_summary_rejects_cpu_only_selection(void)
 static void test_idle_collection_masks_follow_emitted_sections(void)
 {
 	reset_policy_state();
-	check_idle_collection_masks(0x3U, 0U);
+	check_idle_collection_masks(0xffU, 0U);
 
 	clear_columns();
 	CHECK(parse_column_option("lpi0", 1) == 0);

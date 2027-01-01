@@ -94,6 +94,59 @@ data = json.loads(
 Draft202012Validator(schema).validate(data)
 ```
 
+### List v2 fields, groups, and common columns
+
+`armstat --list -f json` is the generated field registry used to interpret
+interval exports. Each `fields[]` entry contains:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `id` | string | Stable CLI field ID (`-s`/`-H`). |
+| `scope` | `summary`, `package`, or `cpu` | Output section and row scope. |
+| `type` | `int`, `number`, `string`, or `boolean` | JSON scalar type. |
+| `unit` | string or null | Display unit; null when dimensionless. |
+| `label` | string | Text column header. |
+| `json_key` | string | Interval JSON key within the field's scope. |
+| `json_path` | string | Full path in one interval object (`summary.<key>`, `packages[].<key>`, or `cpus[].<key>`). |
+| `description` | string | English semantics for tools and AI. |
+| `availability` | string or null | Special platform/source prerequisite; null means no special source requirement. Transient read failures can still yield null values. |
+| `common` | boolean | True when the field belongs to the default common view. |
+| `groups` | string[] | `-s`/`-H` logical column groups that include the field. |
+
+Fields are emitted in human reading order, scope by scope: package fields
+first (`Pkg`, `Freq`, `Busy%`, `Idle%`, `IOWait%`, `CPUs`), then summary common
+fields (`Freq`, `UncoreFreq`, `Busy%`, `IPC`, `Power`, `Temp0-3`,
+`LPI-0..7`), summary uncommon fields (`Idle%`, `IOWait%`, `Energy`, `MemBW`,
+`CtxSw`, `IRQs`, `SoftIRQs`), then CPU common fields (`Pkg`, `Core`, `Node`,
+`Freq`, `Min`, `Max`, `Governor`, `Boost`, `Busy%`, `IPC`, `LPI-0..7`) and CPU
+uncommon fields (`LPI usage 0..7`, `Idle%`, `IOWait%`). Package fields are not
+common. The current registry has 58 fields (35 common), 17 PMU events, 16
+groups, and 9 notes.
+
+`common` marks the default views and is a required boolean in the list schema;
+consumers should use it instead of hard-coding the current field set:
+
+- default and `-S`: common SUM fields only;
+- `-a`: common SUM plus common CPU rows, with no package rows;
+- `-s cpu`: the CPU common columns only (the `-s cpu` shortcut);
+- `-s all`: the full base view, including uncommon fields and package rows;
+  `MemBW` and raw PMU counters remain explicit opt-in (`-s membw`/`-s mem_bw`,
+  `-p`, and `-I`);
+- `-J` adds `energy_joules` to common views; `-p`/`-I` append raw PMU columns
+  and, without an explicit `-s`, include CPU common rows; `-P` hides IPC;
+- `-H` hides selected fields or groups while preserving explicit selections.
+  `-H all` clears every field; without a later explicit selection such as
+  `-a`, `-s ...`, `-J`, `-I`, or `-p`, startup fails with
+  `runtime.no_output_columns` instead of writing empty summary/CPU sections.
+  Order matters: `-H all -a` restores the common view, while `-a -H all`
+  leaves no output; `-H all -J` keeps only Energy, and `-H all -I` keeps only
+  IPC and raw PMU counters.
+
+`list_schema_version` remains 2: `common`, the human-readable field order, and
+the default-view semantics are metadata within the v2 list contract. The
+interval schema follows the registry's field order for its property definitions,
+but JSON object member order is not semantically significant to validators.
+
 ### Probe
 
 ```python
@@ -187,9 +240,12 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
   contract version if the change is incompatible).
 - List v2 and interval v9 are generated from the live `--list -f json` field
   registry. The list schema validates the registry structure (group, field, PMU
-  metadata, notes); it does not hard-code the current field IDs or counts, so a
-  v2-compatible metadata addition can validate, but the interval schema must be
-  regenerated for new fields to be accepted in interval exports.
+  metadata, notes, and each field's `common` boolean); it does not hard-code the
+  current field IDs, counts, or `common` values, so a v2-compatible metadata
+  addition can validate, but the interval schema must be regenerated for new
+  fields to be accepted in interval exports. Field order is metadata, not a
+  schema constraint; the generated interval property order follows the
+  registry's human reading order.
 - The schemas validate JSON shape and version/nullability rules, not metric
   arithmetic, cross-field formulas, candidate-count consistency, timestamp
   agreement, or platform behavior. `jsonschema`'s optional `format` keyword is
@@ -237,7 +293,8 @@ Defaults: `--armstat ./armstat` and `--out-dir schemas/` (resolved relative to
 the repository root when `--out-dir` is omitted). `--armstat` and `--list-json`
 are mutually exclusive; if neither is supplied the default `./armstat` binary
 is run with `--list -f json`. The generator requires `list_schema_version: 2`
-and validates the list metadata before writing; it refuses mismatched versions
-or inconsistent `scope`/`json_path` mappings. It exits nonzero on errors and
-`--check` exits nonzero if any generated schema differs from disk. The
-generator does not write or update this README.
+and validates the list metadata before writing, including the required boolean
+`common` flag on every field; it refuses mismatched versions or inconsistent
+`scope`/`json_path` mappings. It exits nonzero on errors and `--check` exits
+nonzero if any generated schema differs from disk. The generator does not write
+or update this README.

@@ -61,6 +61,7 @@ FIELD_KEYS = {
     "json_path",
     "description",
     "availability",
+    "common",
     "groups",
 }
 PMU_KEYS = {"name", "description", "unit", "json_paths"}
@@ -195,6 +196,8 @@ def _validate_list_metadata(data: Any) -> None:
         for key in ("label", "json_key", "json_path", "description"):
             if not isinstance(field[key], str):
                 raise SchemaError(f"{context}.{key} must be a string")
+        if type(field["common"]) is not bool:
+            raise SchemaError(f"{context}.common must be boolean")
         if not field["json_key"]:
             raise SchemaError(f"{context}.json_key must not be empty")
         prefix = SCOPE_PREFIX[field["scope"]]
@@ -270,6 +273,15 @@ def build_list_schema(data: Dict[str, Any]) -> Dict[str, Any]:
             "json_path": {"type": "string", "minLength": 1},
             "description": {"type": "string"},
             "availability": {"type": ["string", "null"]},
+            "common": {
+                "type": "boolean",
+                "description": (
+                    "True when the field is part of the default common view: "
+                    "default and -S show common SUM fields, -a adds common CPU "
+                    "fields, and -s all includes uncommon base fields while "
+                    "MemBW and raw PMU remain opt-in."
+                ),
+            },
             "groups": {
                 "type": "array",
                 "minItems": 1,
@@ -298,7 +310,9 @@ def build_list_schema(data: Dict[str, Any]) -> Dict[str, Any]:
     return _document(
         "armstat --list JSON output (list_schema_version 2)",
         "Static field and group registry emitted by armstat --list -f json. "
-        "This is a single JSON document; measurement options do not change it.",
+        "This is a single JSON document; measurement options do not change it. "
+        "Fields are ordered by scope in human reading order with common fields "
+        "first; each field's common boolean marks the default common view.",
         {
             "type": "object",
             "required": ["list_schema_version", "groups", "fields", "pmu_events", "notes"],

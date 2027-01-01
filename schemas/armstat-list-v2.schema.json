@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "armstat --list JSON output (list_schema_version 2)",
-  "description": "Static field and group registry emitted by armstat --list -f json. This is a single JSON document; measurement options do not change it.",
+  "description": "Static field and group registry emitted by armstat --list -f json. This is a single JSON document; measurement options do not change it. Fields are ordered by scope in human reading order with common fields first; each field's common boolean marks the default common view.",
   "type": "object",
   "required": [
     "list_schema_version",
@@ -106,6 +106,7 @@
       "description": "A stable field ID and its output mapping and grouping metadata.",
       "required": [
         "availability",
+        "common",
         "description",
         "groups",
         "id",
@@ -161,6 +162,10 @@
             "string",
             "null"
           ]
+        },
+        "common": {
+          "type": "boolean",
+          "description": "True when the field is part of the default common view: default and -S show common SUM fields, -a adds common CPU fields, and -s all includes uncommon base fields while MemBW and raw PMU remain opt-in."
         },
         "groups": {
           "type": "array",

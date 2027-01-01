@@ -90,6 +90,55 @@
           ],
           "description": "Uncore frequency from the matching devfreq device, in MHz (summary only; current point sample)."
         },
+        "busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean busy percentage across valid selected CPU samples (100 minus idle)."
+        },
+        "ipc": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Instructions per cycle for the interval (aggregate instructions divided by cycles)."
+        },
+        "power": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Package power averaged from the interval endpoints, in milliwatts."
+        },
+        "temp0": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 0 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp1": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 1 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp2": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 2 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp3": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 3 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
         "lpi0": {
           "type": [
             "number",
@@ -160,48 +209,6 @@
           ],
           "description": "Mean iowait percentage across valid selected CPU samples from /proc/stat."
         },
-        "busy_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Mean busy percentage across valid selected CPU samples (100 minus idle)."
-        },
-        "power": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Package power averaged from the interval endpoints, in milliwatts."
-        },
-        "temp0": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Temperature of discovered sensor slot 0 in degrees Celsius (stable summary slot; text headers use the discovered label)."
-        },
-        "temp1": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Temperature of discovered sensor slot 1 in degrees Celsius (stable summary slot; text headers use the discovered label)."
-        },
-        "temp2": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Temperature of discovered sensor slot 2 in degrees Celsius (stable summary slot; text headers use the discovered label)."
-        },
-        "temp3": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Temperature of discovered sensor slot 3 in degrees Celsius (stable summary slot; text headers use the discovered label)."
-        },
         "energy": {
           "type": [
             "number",
@@ -237,13 +244,6 @@
           ],
           "description": "Soft interrupts serviced during the interval (delta of /proc/stat softirq)."
         },
-        "ipc": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Instructions per cycle for the interval (aggregate instructions divided by cycles)."
-        },
         "pmu": {
           "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",
           "oneOf": [
@@ -276,19 +276,19 @@
           ],
           "description": "Mean current frequency of valid tracked CPU samples in the package, in MHz (point samples, not an interval average)."
         },
-        "idle_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Mean idle percentage across valid tracked CPU samples in the package."
-        },
         "busy_percent": {
           "type": [
             "number",
             "null"
           ],
           "description": "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle)."
+        },
+        "idle_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Mean idle percentage across valid tracked CPU samples in the package."
         },
         "iowait_percent": {
           "type": [
@@ -373,6 +373,20 @@
             "null"
           ],
           "description": "Whether cpufreq boost is enabled for the CPU (1 = enabled, 0 = disabled)."
+        },
+        "busy_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Busy percentage of the CPU during the interval (100 minus idle)."
+        },
+        "ipc": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Instructions per cycle for the CPU during the interval (instructions divided by cycles)."
         },
         "lpi0": {
           "type": [
@@ -499,20 +513,6 @@
             "null"
           ],
           "description": "Iowait percentage of the CPU during the interval from /proc/stat."
-        },
-        "busy_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Busy percentage of the CPU during the interval (100 minus idle)."
-        },
-        "ipc": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Instructions per cycle for the CPU during the interval (instructions divided by cycles)."
         },
         "pmu": {
           "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",
