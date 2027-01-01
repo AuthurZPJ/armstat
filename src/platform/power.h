@@ -4,6 +4,8 @@
 
 #define POWER_SYSFS_PATH_LEN 512
 #define POWER_MAX_CANDIDATES 16
+#define MAX_POWER_METERS 6
+#define MAX_TEMP_SENSORS 16
 
 /* ============================================================================
  * POWER FACADE
@@ -17,8 +19,8 @@ void close_power(void);
 
 /* Raw power / temperature readings */
 
-/* Checked package-power read. Returns 0 on success, -1 if unavailable. */
-int read_total_power_mw(long long *power_mw);
+/* Checked per-meter power read (mW). Returns 0 on success, -1 if unavailable. */
+int read_power_meter_mw(int index, long long *power_mw);
 
 /* Checked bulk read; valid_mask bit N marks temps[N] as current. */
 int read_all_temps_checked(int *temps, unsigned int *valid_mask,
@@ -30,7 +32,10 @@ int read_all_temps_checked(int *temps, unsigned int *valid_mask,
  * Temperature sensors are exposed in dense slots in discovery order:
  * thermal_zoneN/temp then hwmon tempN_input. Temperatures are never assigned
  * to individual CPUs. Slot count is the highest used slot plus one; sensor
- * count is the number of present sensors.
+ * count is the number of present sensors. Labels prefer the discovered
+ * sensor label (thermal zone type or hwmon tempN_label) and otherwise fall
+ * back to thermal_zoneN or tempM; up to 16 summary temperature fields
+ * temp0..temp15 map to these slots.
  */
 int get_temp_slot_count(void);
 int get_temp_sensor_count(void);
@@ -40,49 +45,26 @@ const char *get_temp_policy_name(void);
 const char *get_temp_sensor_label(int slot);
 const char *get_temp_sensor_path(int slot);
 const char *get_temp_sensor_source(int slot);
-const char *get_package_power_source_path(void);
-int get_package_power_candidate_count(void);
-const char *get_package_power_candidate_path(int index);
+int get_power_meter_count(void);
+int has_power_meter(int index);
+const char *get_power_meter_label(int index);
+const char *get_power_meter_source_path(int index);
+int get_power_meter_candidate_count(void);
+const char *get_power_meter_candidate_path(int index);
 
 /* Whether per-core power telemetry is available on this platform. */
 int get_per_core_power_support(void);
 
 /* ============================================================================
  * POWER INTERVAL MODULE (power_interval.c)
- * Interval-based power/energy calculations
+ * Interval-based per-meter power calculations
  * ============================================================================ */
 
-/* Energy in Joules */
-double get_interval_energy_joules(void);  /* Joules for last interval */
-void reset_energy(void);
-
-/* Interval-based statistics */
-void update_power_interval_stats(unsigned long long delta_us,
+/* Interval-based per-meter power statistics */
+void reset_power_interval(void);
+void update_power_interval_stats(int index, unsigned long long delta_us,
 				 unsigned long long current_power,
 				 int current_valid);
-double get_interval_avg_power_mw(void);
-
-/* ============================================================================
- * MEMORY BANDWIDTH MODULE (membw.c)
- * Memory bandwidth tracking
- * ============================================================================ */
-
-/* Update memory bandwidth interval stats */
-void update_mem_bw_interval_stats(unsigned long long delta_us,
-				  unsigned long long mem_bw_counter,
-				  int counter_valid);
-void reset_mem_bw(void);
-
-/* Get interval memory bandwidth (MiB/s) */
-double get_interval_mem_bw(void);
-
-/* Check if memory bandwidth is supported */
-int get_mem_bw_support(void);
-const char *get_mem_bw_source_path(void);
-int get_mem_bw_candidate_count(void);
-const char *get_mem_bw_candidate_path(int index);
-
-/* Checked raw counter read. Returns 0 on success, -1 if unavailable. */
-int read_mem_bw_raw_checked(unsigned long long *counter);
+double get_interval_avg_power_mw(int index);
 
 #endif /* ARMSTAT_POWER_H */

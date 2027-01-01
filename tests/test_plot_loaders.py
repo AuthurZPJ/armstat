@@ -43,6 +43,7 @@ plot_cpu = load_module("plot_cpu", SCRIPTS / "plot_cpu.py")
 armstat_loader = sys.modules["armstat_loader"]
 plot_utils = load_module("plot_utils", SCRIPTS / "plot_utils.py")
 plot_render = sys.modules["plot_render"]
+plot_core = sys.modules["plot_core"]
 
 
 class PlotLoaderTests(unittest.TestCase):
@@ -390,7 +391,7 @@ class PlotLoaderTests(unittest.TestCase):
                 if suffix == "json":
                     path.write_text(json.dumps([{
                         "schema_version": 9, "interval": 1,
-                        "summary": {"freq": 99, "power": 1000},
+                        "summary": {"freq": 99, "power00": 1000},
                         "cpus": [{"cpu": 0, "freq": 100, "package": 0,
                                   "idle_percent": 90.0,
                                   "pmu": {"cycles": 10, "instructions": 20}},
@@ -400,7 +401,7 @@ class PlotLoaderTests(unittest.TestCase):
                     }]), encoding="utf-8")
                 else:
                     path.write_text(
-                        "schema_version,interval,Scope,CPU,Package,summary.freq,summary.power,"
+                        "schema_version,interval,Scope,CPU,Package,summary.freq,summary.power00,"
                         "cpu.freq,cpu.package,cpu.idle_percent,cpu.pmu.cycles,cpu.pmu.instructions\n"
                         "9,1,SUM,,,99,1000,,,,,\n"
                         "9,1,CPU,0,,,,100,0,90.0,10,20\n"
@@ -428,7 +429,7 @@ class PlotLoaderTests(unittest.TestCase):
                                     encoding="utf-8")
                 result = subprocess.run(
                     [sys.executable, str(SCRIPTS / "plot_cpu.py"), str(path),
-                     "--y", "freq", "--cpu-filter", "99"],
+                     "--y", "freq", "--cpu", "99"],
                     text=True, capture_output=True,
                 )
                 self.assertEqual(result.returncode, 1)
@@ -510,12 +511,12 @@ class PlotLoaderTests(unittest.TestCase):
             path = Path(tmpdir) / "oversized.json"
             path.write_text(json.dumps([
                 {"schema_version": 9, "interval": 1,
-                 "summary": {"power": 10 ** 400}},
+                 "summary": {"power00": 10 ** 400}},
                 {"schema_version": 9, "interval": 2,
-                 "summary": {"power": 1000}},
+                 "summary": {"power00": 1000}},
             ]), encoding="utf-8")
             series = armstat_loader.load_summary_series(path)
-            values = plot_sum.extract_series(series.rows, "power")
+            values = plot_sum.extract_series(series.rows, "power00")
             self.assertTrue(math.isnan(values[0]))
             self.assertEqual(values[1], 1000)
 
@@ -528,13 +529,32 @@ class PlotLoaderTests(unittest.TestCase):
             self.assertEqual(parent.read_text(encoding="utf-8"), "keep me")
 
     def test_field_units_cover_power_and_lpi_usage(self):
-        self.assertEqual(plot_sum.field_axis_label(["power"]), "power (mW)")
+        for index in range(6):
+            field = f"power{index:02d}"
+            with self.subTest(field=field):
+                self.assertEqual(plot_sum.field_axis_label([field]),
+                                 f"{field} (mW)")
+                self.assertEqual(plot_core.field_unit(field), "mW")
+                self.assertEqual(
+                    plot_core.field_display_label(field),
+                    f"Power{index + 1}",
+                )
+        self.assertEqual(
+            plot_sum.field_axis_label(
+                ["power00", "power01"], raw_labels=False
+            ),
+            "Power1, Power2 (mW)",
+        )
+        self.assertEqual(
+            plot_core.field_unit("power"), "mW"
+        )
+        self.assertEqual(plot_core.field_display_label("power"), "Power")
         self.assertEqual(
             plot_cpu.field_axis_label(["lpi0_usage"]), "lpi0_usage (/s)"
         )
         self.assertEqual(
-            plot_sum.field_axis_label(["unknown", "power"]),
-            "unknown, power (mW)",
+            plot_sum.field_axis_label(["unknown", "power00"]),
+            "unknown, power00 (mW)",
         )
 
     def test_p1_busy_bounds_and_cpu_irq_units_and_aliases(self):
@@ -677,21 +697,21 @@ class PlotLoaderTests(unittest.TestCase):
 
     def test_non_finite_values_are_not_exposed_as_fields(self):
         fields = armstat_loader.collect_numeric_fields([
-            {"power": float("inf"), "temp0": 45.0}
+            {"power00": float("inf"), "temp0": 45.0}
         ])
 
-        self.assertNotIn("power", fields)
+        self.assertNotIn("power00", fields)
         self.assertIn("temp0", fields)
 
     def test_non_finite_values_become_plot_gaps(self):
         rows = [
-            {"power": 10.0},
-            {"power": float("inf")},
-            {"power": "-inf"},
-            {"power": 40.0},
+            {"power00": 10.0},
+            {"power00": float("inf")},
+            {"power00": "-inf"},
+            {"power00": 40.0},
         ]
 
-        values = plot_sum.extract_series(rows, "power")
+        values = plot_sum.extract_series(rows, "power00")
         smoothed = plot_sum.smooth_series(values, 2)
 
         self.assertEqual(values[0], 10.0)
@@ -995,7 +1015,8 @@ class PlotLoaderTests(unittest.TestCase):
                 "timestamp_ns": 1774665600123456789,
                 "summary": {
                     "freq": 2200.0,
-                    "uncore_freq": 1600.0,
+                    "uncore00": 1600.0,
+                    "uncore01": 1700.0,
                     "busy_percent": 1.0,
                     "temp0": 45.0,
                 },
@@ -1009,7 +1030,9 @@ class PlotLoaderTests(unittest.TestCase):
 
         self.assertEqual(series.x_label, "time (UTC)")
         self.assertIn("freq", series.numeric_fields)
-        self.assertIn("uncore_freq", series.numeric_fields)
+        self.assertIn("uncore00", series.numeric_fields)
+        self.assertIn("uncore01", series.numeric_fields)
+        self.assertNotIn("uncore_freq", series.numeric_fields)
         self.assertNotIn("duration_us", series.numeric_fields)
         self.assertEqual(len(series.rows), 1)
         self.assertEqual(series.x_values[0].microsecond, 123457)
@@ -1026,7 +1049,7 @@ class PlotLoaderTests(unittest.TestCase):
                 "timestamp": 1774665600,
                 "summary": {
                     "freq": 2200.0,
-                    "uncore_freq": 1600.0,
+                    "uncore00": 1600.0,
                 },
             }
         ]
@@ -1037,22 +1060,909 @@ class PlotLoaderTests(unittest.TestCase):
             series = plot_sum.load_summary_series(path)
             left_fields, right_fields, _ = plot_sum.resolve_preset(series, "freq")
 
-        self.assertEqual(left_fields, ["freq", "uncore_freq"])
+        self.assertEqual(left_fields, ["freq", "uncore00"])
         self.assertEqual(right_fields, [])
+
+    def test_summary_overview_groups_available_uncore_in_freq_panel(self):
+        def series(fields):
+            return plot_sum.SeriesData(
+                x_values=[1],
+                x_label="sample",
+                rows=[{field: 1.0 for field in fields}],
+                numeric_fields=list(fields),
+            )
+
+        panels, skipped = plot_sum.build_summary_overview(series([
+            "freq", "uncore00", "uncore01", "power02", "power00",
+            "power05", "temp0", "ipc", "busy_percent",
+        ]))
+        expected_panels = [
+            ["freq", "uncore00", "uncore01"],
+            ["power00", "power02", "power05"],
+            ["temp0"],
+            ["ipc"],
+            ["busy_percent"],
+        ]
+        self.assertEqual(panels, expected_panels)
+        self.assertEqual(skipped, [])
+
+        panels, skipped = plot_sum.build_summary_overview(series([
+            "uncore03", "uncore00", "busy_percent",
+        ]))
+        self.assertEqual(
+            panels, [["uncore00", "uncore03"], ["busy_percent"]]
+        )
+        self.assertEqual(skipped, ["Freq", "Power", "Temp", "IPC"])
+
+        throttle_panels, throttle_title = plot_sum.resolve_preset_panels(
+            series([
+                "freq", "uncore00", "uncore01", "power02", "power00",
+                "power05", "temp0", "ipc", "busy_percent",
+            ]),
+            "throttle",
+        )
+        self.assertEqual(throttle_panels, expected_panels)
+        self.assertEqual(throttle_title, "Throttle")
+
+    def test_summary_temp_overview_throttle_and_preset_cover_all_slots(self):
+        def series(fields):
+            return plot_sum.SeriesData(
+                x_values=[1], x_label="sample",
+                rows=[{field: 1.0 for field in fields}],
+                numeric_fields=list(fields),
+            )
+
+        all_temps = [f"temp{index}" for index in range(16)]
+        full_fields = [
+            "freq", "power00", *all_temps, "ipc", "busy_percent",
+        ]
+        expected_panels = [
+            ["freq"], ["power00"], all_temps, ["ipc"], ["busy_percent"],
+        ]
+        panels, skipped = plot_sum.build_summary_overview(
+            series(full_fields)
+        )
+        self.assertEqual(panels, expected_panels)
+        self.assertEqual(skipped, [])
+        throttle_panels, throttle_title = plot_sum.resolve_preset_panels(
+            series(full_fields), "throttle"
+        )
+        self.assertEqual(throttle_panels, expected_panels)
+        self.assertEqual(throttle_title, "Throttle")
+        self.assertEqual(
+            plot_sum.resolve_preset(series(full_fields), "temp"),
+            (all_temps, [], "Temp"),
+        )
+
+        sparse = series(["freq", "temp4", "temp7", "temp15"])
+        panels, skipped = plot_sum.build_summary_overview(sparse)
+        self.assertEqual(panels, [["freq"], ["temp4", "temp7", "temp15"]])
+        self.assertEqual(skipped, ["Power", "IPC", "Busy%"])
+        self.assertEqual(
+            plot_sum.resolve_preset(sparse, "temp"),
+            (["temp4", "temp7", "temp15"], [], "Temp"),
+        )
+
+        # A slot exported as null in the window is not added to the overview.
+        null_slot = plot_sum.SeriesData(
+            x_values=[1], x_label="sample",
+            rows=[{"temp0": 45.0, "temp4": None}],
+            numeric_fields=["temp0"],
+        )
+        panels, skipped = plot_sum.build_summary_overview(null_slot)
+        self.assertEqual(panels, [["temp0"]])
+        self.assertEqual(
+            skipped, ["Freq", "Power", "IPC", "Busy%"]
+        )
+        self.assertEqual(
+            plot_sum.resolve_preset(null_slot, "temp"),
+            (["temp0"], [], "Temp"),
+        )
+
+        # A literal legacy "temp" field is not one of the temp0..temp15 slots.
+        legacy = series(["freq", "temp"])
+        panels, skipped = plot_sum.build_summary_overview(legacy)
+        self.assertEqual(panels, [["freq"]])
+        self.assertEqual(skipped, ["Power", "Temp", "IPC", "Busy%"])
+        with self.assertRaisesRegex(
+            SystemExit, "does not contain any summary temperature field"
+        ):
+            plot_sum.resolve_preset(legacy, "temp")
+
+    def test_summary_power_preset_includes_numeric_power_meters_in_order(self):
+        data = [
+            {
+                "schema_version": 9,
+                "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "power05": 15000.0,
+                    "power02": 12000.0,
+                    "power01": None,
+                    "power00": 10000.0,
+                },
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "summary.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            series = plot_sum.load_summary_series(path)
+            left_fields, right_fields, title = plot_sum.resolve_preset(
+                series, "power"
+            )
+            with patch.object(
+                sys, "argv",
+                ["plot_sum.py", str(path), "--preset", "power"],
+            ), patch.object(plot_sum, "plot_summary") as render, \
+                    patch("sys.stdout", io.StringIO()):
+                self.assertEqual(plot_sum.main(), 0)
+
+        self.assertEqual(
+            plot_sum.PRESET_FIELDS["power"],
+            ["power00", "power01", "power02", "power03", "power04",
+             "power05"],
+        )
+        self.assertEqual(left_fields, ["power00", "power02", "power05"])
+        self.assertEqual(right_fields, [])
+        self.assertEqual(title, "Power")
+        self.assertEqual(
+            render.call_args.args[1],
+            ["power00", "power02", "power05"],
+        )
+
+        only_third = plot_sum.SeriesData(
+            x_values=[1], x_label="sample",
+            rows=[{"power03": 13000.0}],
+            numeric_fields=["power03"],
+        )
+        self.assertEqual(
+            plot_sum.resolve_preset(only_third, "power"),
+            (["power03"], [], "Power"),
+        )
+        self.assertEqual(
+            plot_sum.resolve_preset_panels(only_third, "throttle")[0],
+            [["power03"]],
+        )
+
+        # Present power fields with no numeric values are not a valid preset.
+        no_values = plot_sum.SeriesData(
+            x_values=[1], x_label="sample",
+            rows=[{"power00": None, "power01": None}],
+            numeric_fields=[],
+            available_fields=["power00", "power01"],
+        )
+        with self.assertRaisesRegex(
+            SystemExit,
+            r"does not contain any numeric summary power field "
+            r"\(power00\.\.power05\); the 'power' preset requires at least "
+            r"one\..*Capture with "
+            r"'armstat -S -f json -o summary\.json'.*Use --list-fields",
+        ):
+            plot_sum.resolve_preset(no_values, "power")
+
+    def test_summary_freq_preset_includes_multiple_uncore_uids_in_order(self):
+        data = [
+            {
+                "schema_version": 9,
+                "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "uncore03": 1803.0,
+                    "uncore01": 1801.0,
+                    "uncore00": 1800.0,
+                },
+            }
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "summary.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            series = plot_sum.load_summary_series(path)
+            left_fields, right_fields, title = plot_sum.resolve_preset(
+                series, "freq"
+            )
+            with patch.object(
+                sys, "argv",
+                ["plot_sum.py", str(path), "--preset", "freq"],
+            ), patch.object(plot_sum, "plot_summary") as render, \
+                    patch("sys.stdout", io.StringIO()):
+                self.assertEqual(plot_sum.main(), 0)
+
+        self.assertEqual(
+            plot_sum.PRESET_FIELDS["freq"],
+            ["freq", "uncore00", "uncore01", "uncore02", "uncore03"],
+        )
+        self.assertEqual(
+            left_fields, ["freq", "uncore00", "uncore01", "uncore03"]
+        )
+        self.assertEqual(right_fields, [])
+        self.assertEqual(title, "Freq")
+        self.assertEqual(
+            render.call_args.args[1],
+            ["freq", "uncore00", "uncore01", "uncore03"],
+        )
+
+    def test_uncore_uid_fields_labels_aliases_and_hints(self):
+        for uid in range(4):
+            field = f"uncore{uid:02d}"
+            with self.subTest(field=field):
+                self.assertEqual(plot_core.field_unit(field), "MHz")
+                self.assertEqual(
+                    plot_core.field_display_label(field), f"Uncore{uid:02d}"
+                )
+                self.assertEqual(
+                    plot_sum.field_list_label(field), f"{field} [MHz]"
+                )
+        self.assertEqual(plot_core.field_unit("uncore_freq"), "MHz")
+        self.assertEqual(
+            plot_core.field_display_label("uncore_freq"), "UncoreFreq"
+        )
+
+        available = [
+            "freq", "uncore00", "uncore01", "uncore02", "uncore03",
+        ]
+        for alias in (
+            "uncore", "uncorefreq", "uncoremhz", "uncore_freq",
+            "uncore00", "Uncore00",
+        ):
+            with self.subTest(alias=alias):
+                self.assertEqual(
+                    armstat_loader.resolve_field_name(alias, available),
+                    "uncore00",
+                )
+                self.assertEqual(
+                    armstat_loader.canonicalize_csv_key(alias), "uncore00"
+                )
+        self.assertEqual(
+            armstat_loader.resolve_field_name("uncore03", available),
+            "uncore03",
+        )
+
+        with self.assertRaisesRegex(
+            SystemExit,
+            r"Did you mean 'uncore00'\? Capture with "
+            r"'armstat -S -f json -o summary.json'",
+        ):
+            armstat_loader.resolve_field_name(
+                "uncore", ["freq", "busy_percent"], kind="summary"
+            )
+        with self.assertRaisesRegex(
+            SystemExit,
+            "Capture with 'armstat -S -f json -o summary.json'",
+        ) as context:
+            armstat_loader.resolve_field_name(
+                "uncore00", ["freq", "busy_percent"], kind="summary"
+            )
+        self.assertNotIn("Did you mean", str(context.exception))
+
+        for requested in ("uncore00", "uncore", "uncore_freq"):
+            with self.subTest(cpu_requested=requested):
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    "Summary-only field; plot it with "
+                    "'armstat-plot summary' and a summary export",
+                ):
+                    armstat_loader.resolve_field_name(
+                        requested, ["freq", "busy_percent"], kind="cpu"
+                    )
+
+    def test_power_meter_fields_labels_aliases_hints_and_energy_removed(self):
+        for index in range(6):
+            field = f"power{index:02d}"
+            with self.subTest(field=field):
+                self.assertEqual(plot_core.field_unit(field), "mW")
+                self.assertEqual(
+                    plot_core.field_display_label(field),
+                    f"Power{index + 1}",
+                )
+                self.assertEqual(
+                    plot_sum.field_list_label(field), f"{field} [mW]"
+                )
+        # Legacy raw fields remain readable; canonical IDs are power00..05.
+        self.assertEqual(plot_core.field_unit("power"), "mW")
+        self.assertEqual(plot_core.field_display_label("power"), "Power")
+
+        available = [
+            "freq", "power00", "power01", "power02", "power05",
+        ]
+        for alias in (
+            "power", "power_mw", "power(mw)", "Power", "power00",
+            "POWER00", "power05",
+        ):
+            expected = "power05" if alias.lower() == "power05" else "power00"
+            with self.subTest(alias=alias):
+                self.assertEqual(
+                    armstat_loader.resolve_field_name(alias, available),
+                    expected,
+                )
+                self.assertEqual(
+                    armstat_loader.canonicalize_csv_key(
+                        f"summary.{alias}"
+                    ),
+                    expected,
+                )
+        self.assertEqual(
+            armstat_loader.resolve_field_name("power02", available),
+            "power02",
+        )
+
+        with self.assertRaisesRegex(
+            SystemExit,
+            r"Did you mean 'power00'\? Capture with "
+            r"'armstat -S -f json -o summary.json'",
+        ):
+            armstat_loader.resolve_field_name(
+                "power", ["freq", "busy_percent"], kind="summary"
+            )
+        with self.assertRaisesRegex(
+            SystemExit,
+            "Capture with 'armstat -S -f json -o summary.json'",
+        ) as context:
+            armstat_loader.resolve_field_name(
+                "power00", ["freq", "busy_percent"], kind="summary"
+            )
+        self.assertNotIn("Did you mean", str(context.exception))
+
+        for requested in ("power00", "power", "power_mw", "power(mw)"):
+            with self.subTest(cpu_requested=requested):
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    "Summary-only field; plot it with "
+                    "'armstat-plot summary' and a summary export",
+                ):
+                    armstat_loader.resolve_field_name(
+                        requested, ["freq", "busy_percent"], kind="cpu"
+                    )
+
+        # Energy and its aliases are gone: no labels, units, aliases, or hints.
+        self.assertNotIn("energy", plot_core.FIELD_UNITS)
+        self.assertNotIn("energy", plot_core.FIELD_LABELS)
+        self.assertNotIn("Energy", plot_core.FIELD_LABELS.values())
+        self.assertIsNone(plot_core.field_unit("energy"))
+        self.assertEqual(plot_core.field_display_label("energy"), "energy")
+        for alias in ("energy", "joules", "energy_joules"):
+            self.assertNotIn(alias, armstat_loader.FIELD_ALIASES)
+        for kind in ("summary", "cpu"):
+            for requested in ("energy", "joules", "energy_joules"):
+                with self.subTest(kind=kind, requested=requested):
+                    with self.assertRaises(SystemExit) as context:
+                        armstat_loader.resolve_field_name(
+                            requested, ["freq", "power00", "busy_percent"],
+                            kind=kind,
+                        )
+                    message = str(context.exception)
+                    self.assertIn(
+                        f"Unknown field '{requested}'", message
+                    )
+                    self.assertNotIn("Did you mean", message)
+                    self.assertNotIn("Capture with", message)
+                    self.assertNotIn("armstat -S -s energy", message)
+                    self.assertNotIn("Summary-only", message)
+
+        self.assertNotIn("energy", plot_sum.PRESET_NAMES)
+        self.assertNotIn("energy", plot_sum.PRESET_FIELDS)
+        self.assertNotIn("energy", plot_sum.SUMMARY_HELP_EPILOG.lower())
+        self.assertNotIn("joule", plot_sum.SUMMARY_HELP_EPILOG.lower())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            path = root / "summary.json"
+            path.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "power00": 10000.0,
+                    "power01": 11000.0,
+                    "power02": 12000.0,
+                },
+            }]), encoding="utf-8")
+            projected = armstat_loader.load_summary_series(
+                path, fields=["power"]
+            )
+            self.assertEqual(projected.numeric_fields, ["power00"])
+            self.assertEqual(projected.rows[0]["power00"], 10000.0)
+            self.assertNotIn("power01", projected.rows[0])
+
+            legacy_path = root / "legacy-summary.json"
+            legacy_path.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {"freq": 2200.0, "power": 10000.0},
+            }]), encoding="utf-8")
+            legacy = armstat_loader.load_summary_series(
+                legacy_path, fields=["power"]
+            )
+            self.assertEqual(legacy.numeric_fields, ["power"])
+            self.assertEqual(
+                armstat_loader.resolve_field_name(
+                    "power", armstat_loader.field_candidates(legacy),
+                    kind="summary",
+                ),
+                "power",
+            )
+            self.assertEqual(
+                plot_core.field_display_label("power"), "Power"
+            )
+
+            legacy_csv = root / "legacy-summary.csv"
+            legacy_csv.write_text(
+                "schema_version,interval,Scope,power\n"
+                "9,1,SUM,10000\n", encoding="utf-8",
+            )
+            csv_series = armstat_loader.load_summary_series(
+                legacy_csv, fields=["power_mw"]
+            )
+            self.assertEqual(csv_series.numeric_fields, ["power00"])
+            self.assertEqual(csv_series.rows[0]["power00"], "10000")
+
+    def test_mem_bw_removed_from_fields_aliases_hints_and_legacy_exports(self):
+        # MemBW metadata, aliases, and capture hints are gone.
+        self.assertNotIn("mem_bw", plot_core.FIELD_UNITS)
+        self.assertNotIn("MiB/s", plot_core.FIELD_UNITS.values())
+        self.assertNotIn("mem_bw", plot_core.FIELD_LABELS)
+        self.assertNotIn("MemBW", plot_core.FIELD_LABELS.values())
+        self.assertIsNone(plot_core.field_unit("mem_bw"))
+        self.assertEqual(plot_core.field_display_label("mem_bw"), "mem_bw")
+        self.assertEqual(plot_sum.field_list_label("mem_bw"), "mem_bw")
+        for alias in ("mem", "mem_bw", "membw"):
+            self.assertNotIn(alias, armstat_loader.FIELD_ALIASES)
+        self.assertNotIn("mem_bw", armstat_loader.FIELD_ALIASES.values())
+
+        for kind in ("summary", "cpu"):
+            for requested in ("mem_bw", "membw", "mem"):
+                with self.subTest(kind=kind, requested=requested):
+                    with self.assertRaises(SystemExit) as context:
+                        armstat_loader.resolve_field_name(
+                            requested,
+                            ["freq", "power00", "busy_percent"],
+                            kind=kind,
+                        )
+                    message = str(context.exception)
+                    self.assertIn(f"Unknown field '{requested}'", message)
+                    self.assertNotIn("Did you mean", message)
+                    self.assertNotIn("Capture with", message)
+                    self.assertNotIn("armstat -S -s membw", message)
+                    self.assertNotIn("Summary-only", message)
+
+        self.assertNotIn("membw", plot_sum.PRESET_NAMES)
+        self.assertNotIn("mem_bw", plot_sum.PRESET_NAMES)
+        self.assertNotIn("mem_bw", plot_sum.PRESET_FIELDS)
+        self.assertNotIn(
+            "mem_bw",
+            [
+                field
+                for fields in plot_sum.PRESET_FIELDS.values()
+                for field in fields
+            ],
+        )
+        self.assertNotIn("mem_bw", plot_sum.SUMMARY_OVERVIEW_FIELDS)
+        self.assertNotIn("membw", plot_sum.SUMMARY_OVERVIEW_FIELDS)
+        self.assertNotIn("membw", plot_cpu.PRESET_NAMES)
+        self.assertNotIn("mem_bw", plot_cpu.PRESET_NAMES)
+        for help_text in (
+            plot_sum.SUMMARY_HELP_EPILOG.lower(),
+            plot_cpu.CPU_HELP_EPILOG.lower(),
+        ):
+            self.assertNotIn("membw", help_text)
+            self.assertNotIn("mem_bw", help_text)
+            self.assertNotIn("memory bandwidth", help_text)
+            self.assertNotIn("mib/s", help_text)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary_path = root / "summary.json"
+            summary_path.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "power00": 10000.0,
+                    "busy_percent": 12.0,
+                },
+            }]), encoding="utf-8")
+            current = plot_sum.load_summary_series(summary_path)
+            listed = io.StringIO()
+            with patch("sys.stdout", listed):
+                plot_sum.list_fields(current)
+            summary_listing = listed.getvalue()
+            for token in ("mem_bw", "membw", "MemBW", "MiB/s"):
+                self.assertNotIn(token, summary_listing)
+
+            cpu_path = root / "cpus.json"
+            cpu_path.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "cpus": [{
+                    "cpu": 0, "package": 0, "core": 0, "node": 0,
+                    "freq": 2200.0, "busy_percent": 2.0,
+                }],
+            }]), encoding="utf-8")
+            current_cpus = plot_cpu.load_cpu_series(cpu_path)
+            cpu_listed = io.StringIO()
+            with patch("sys.stdout", cpu_listed):
+                plot_cpu.list_fields(current_cpus)
+            cpu_listing = cpu_listed.getvalue()
+            for token in ("mem_bw", "membw", "MemBW", "MiB/s"):
+                self.assertNotIn(token, cpu_listing)
+
+            # Legacy CSV headers are not canonicalized to a current field.
+            self.assertEqual(
+                armstat_loader.canonicalize_csv_key("summary.mem_bw"),
+                "mem_bw",
+            )
+            self.assertEqual(
+                armstat_loader.canonicalize_csv_key("summary.membw"),
+                "membw",
+            )
+            legacy_csv = root / "legacy-mem-bw.csv"
+            legacy_csv.write_text(
+                "schema_version,interval,Scope,freq,mem_bw\n"
+                "9,1,SUM,2200.00,1234.50\n",
+                encoding="utf-8",
+            )
+            legacy = plot_sum.load_summary_series(legacy_csv)
+            self.assertEqual(legacy.numeric_fields, ["freq", "mem_bw"])
+            self.assertEqual(legacy.rows[0]["mem_bw"], "1234.50")
+            self.assertEqual(
+                plot_sum.build_summary_overview(legacy),
+                ([["freq"]], ["Power", "Temp", "IPC", "Busy%"]),
+            )
+            self.assertEqual(
+                plot_sum.resolve_preset(legacy, "freq"),
+                (["freq"], [], "Freq"),
+            )
+            throttle_stderr = io.StringIO()
+            with patch("sys.stderr", throttle_stderr):
+                throttle_panels, throttle_title = (
+                    plot_sum.resolve_preset_panels(legacy, "throttle")
+                )
+            self.assertEqual(throttle_panels, [["freq"]])
+            self.assertEqual(throttle_title, "Throttle")
+            self.assertNotIn("MemBW", throttle_stderr.getvalue())
+            self.assertNotIn("mem_bw", throttle_stderr.getvalue())
+            with self.assertRaises(SystemExit) as context:
+                armstat_loader.resolve_field_name(
+                    "membw", armstat_loader.field_candidates(legacy),
+                    kind="summary",
+                )
+            self.assertIn("Unknown field 'membw'", str(context.exception))
+
+            # Legacy summary JSON records do not auto-select mem_bw either.
+            legacy_json = root / "legacy-mem-bw.json"
+            legacy_json.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "power00": 10000.0,
+                    "busy_percent": 12.0,
+                    "mem_bw": 1234.5,
+                },
+            }]), encoding="utf-8")
+            legacy_series = plot_sum.load_summary_series(legacy_json)
+            self.assertIn("mem_bw", legacy_series.numeric_fields)
+            self.assertEqual(
+                plot_sum.build_summary_overview(legacy_series),
+                ([["freq"], ["power00"], ["busy_percent"]],
+                 ["Temp", "IPC"]),
+            )
+            self.assertEqual(
+                plot_sum.resolve_preset(legacy_series, "power"),
+                (["power00"], [], "Power"),
+            )
+            self.assertEqual(
+                plot_sum.resolve_preset(legacy_series, "freq"),
+                (["freq"], [], "Freq"),
+            )
+
+            only_mem_bw = root / "only-mem-bw.json"
+            only_mem_bw.write_text(json.dumps([{
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {"mem_bw": 1234.5},
+            }]), encoding="utf-8")
+            with self.assertRaises(SystemExit) as context:
+                plot_sum.build_summary_overview(
+                    plot_sum.load_summary_series(only_mem_bw)
+                )
+            message = str(context.exception)
+            self.assertIn(
+                "does not contain any numeric data for the summary overview "
+                "(Freq/Uncore, Power, Temp, IPC, Busy%)",
+                message,
+            )
+            self.assertNotIn("MemBW", message)
+            self.assertNotIn("mem_bw", message)
+
+    def test_temperature_fields_labels_aliases_and_hints(self):
+        self.assertEqual(
+            plot_core.TEMP_FIELDS,
+            tuple(f"temp{index}" for index in range(16)),
+        )
+        self.assertEqual(plot_sum.PRESET_TEMP_FIELDS, plot_core.TEMP_FIELDS)
+        self.assertEqual(
+            plot_sum.PRESET_FIELDS["temp"], list(plot_core.TEMP_FIELDS)
+        )
+        self.assertEqual(
+            plot_sum.PRESET_FIELDS["throttle"],
+            [
+                "freq", *plot_core.UNCORE_FIELDS, *plot_core.POWER_FIELDS,
+                *plot_core.TEMP_FIELDS, "ipc", "busy_percent",
+            ],
+        )
+        for index in range(16):
+            field = f"temp{index}"
+            with self.subTest(field=field):
+                self.assertEqual(plot_core.field_unit(field), "degC")
+                self.assertEqual(
+                    plot_core.field_display_label(field),
+                    f"Temp{index + 1}",
+                )
+                self.assertEqual(
+                    plot_sum.field_list_label(field),
+                    f"{field} [degC]",
+                )
+                self.assertEqual(
+                    plot_sum.field_axis_label([field], raw_labels=False),
+                    f"Temp{index + 1} (degC)",
+                )
+        self.assertEqual(plot_core.field_unit("temp"), "degC")
+        self.assertEqual(plot_core.field_display_label("temp"), "Temp")
+        self.assertEqual(
+            plot_sum.field_axis_label(
+                ["temp0", "temp1"], raw_labels=False
+            ),
+            "Temp1, Temp2 (degC)",
+        )
+
+        available = ["freq", *plot_core.TEMP_FIELDS]
+        for index in range(16):
+            for alias in (f"temp{index}", f"TEMP{index}", f"Temp{index}"):
+                with self.subTest(alias=alias):
+                    self.assertEqual(
+                        armstat_loader.resolve_field_name(alias, available),
+                        f"temp{index}",
+                    )
+        for index in range(4):
+            for alias in (
+                f"vdie{index}",
+                f"vdie{index}(c)",
+                f"temp_vdie{index}",
+            ):
+                with self.subTest(alias=alias):
+                    self.assertEqual(
+                        armstat_loader.resolve_field_name(alias, available),
+                        f"temp{index}",
+                    )
+                    self.assertEqual(
+                        armstat_loader.canonicalize_csv_key(alias),
+                        f"temp{index}",
+                    )
+                    self.assertEqual(
+                        armstat_loader.canonicalize_csv_key(
+                            f"summary.{alias}"
+                        ),
+                        f"temp{index}",
+                    )
+        self.assertEqual(
+            armstat_loader.canonicalize_csv_key("summary.temp15"),
+            "temp15",
+        )
+        self.assertEqual(
+            armstat_loader.resolve_field_name(
+                "temp_vdie3", ["freq", "temp3", "temp4"]
+            ),
+            "temp3",
+        )
+
+        # A bare temp/temperature request lists every available slot in slot
+        # order, and a single slot becomes the suggestion.
+        with self.assertRaises(SystemExit) as context:
+            armstat_loader.resolve_field_name("temp", available)
+        message = str(context.exception)
+        self.assertNotIn("Did you mean", message)
+        self.assertIn(
+            "Available temperature fields: "
+            + ", ".join(f"temp{index}" for index in range(16))
+            + ".",
+            message,
+        )
+        with self.assertRaises(SystemExit) as context:
+            armstat_loader.resolve_field_name(
+                "temp", ["freq", "temp15", "temp4", "temp0"]
+            )
+        self.assertIn(
+            "Available temperature fields: temp0, temp4, temp15.",
+            str(context.exception),
+        )
+        with self.assertRaisesRegex(SystemExit, r"Did you mean 'temp7'\?"):
+            armstat_loader.resolve_field_name("temp", ["freq", "temp7"])
+        with self.assertRaises(SystemExit) as context:
+            armstat_loader.resolve_field_name("temp16", available)
+        message = str(context.exception)
+        self.assertNotIn("Did you mean", message)
+        self.assertIn(
+            "Available temperature fields: temp0, temp1, ", message
+        )
+
+        # Temperature is summary-only: summary and CPU requests both point at
+        # the summary temp preset instead of suggesting another metric.
+        for requested in (
+            "temp", "temperature", "temp0", "temp4", "temp15",
+            "vdie0", "temp_vdie3",
+        ):
+            with self.subTest(summary_requested=requested):
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    "Temperature is a summary-only field; use "
+                    "'armstat-plot summary --preset temp'",
+                ):
+                    armstat_loader.resolve_field_name(
+                        requested, ["freq", "busy_percent"], kind="summary"
+                    )
+            with self.subTest(cpu_requested=requested):
+                with self.assertRaises(SystemExit) as context:
+                    armstat_loader.resolve_field_name(
+                        requested, ["freq", "busy_percent"], kind="cpu"
+                    )
+                self.assertIn(
+                    "Temperature is a summary-only field; use "
+                    "'armstat-plot summary --preset temp' with a summary "
+                    "export.",
+                    str(context.exception),
+                )
+
+    def test_temperature_fields_loader_csv_and_legacy_aliases(self):
+        all_temps = [f"temp{index}" for index in range(16)]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary = {
+                "schema_version": 9, "interval": 1,
+                "timestamp": 1774665600,
+                "summary": {
+                    "freq": 2200.0,
+                    "power00": 100000.0,
+                    **{
+                        f"temp{index}": 40.0 + index
+                        for index in range(16)
+                    },
+                    "ipc": 1.2,
+                    "busy_percent": 10.0,
+                },
+            }
+            json_path = root / "summary.json"
+            json_path.write_text(json.dumps([summary]), encoding="utf-8")
+            series = plot_sum.load_summary_series(json_path)
+            self.assertEqual(
+                series.numeric_fields,
+                [
+                    "busy_percent", "freq", "ipc", "power00",
+                    *all_temps,
+                ],
+            )
+            self.assertEqual(
+                [field for field in series.available_fields
+                 if field.startswith("temp")],
+                all_temps,
+            )
+            self.assertEqual(
+                plot_sum.resolve_preset(series, "temp"),
+                (all_temps, [], "Temp"),
+            )
+            panels, title = plot_sum.resolve_preset_panels(
+                series, "throttle"
+            )
+            self.assertEqual(
+                panels,
+                [
+                    ["freq"], ["power00"], all_temps,
+                    ["ipc"], ["busy_percent"],
+                ],
+            )
+            self.assertEqual(title, "Throttle")
+
+            listed = io.StringIO()
+            with patch("sys.stdout", listed):
+                plot_sum.list_fields(series)
+            listed_temps = [
+                line.strip().split()[0]
+                for line in listed.getvalue().splitlines()
+                if line.strip().startswith("temp")
+            ]
+            self.assertEqual(listed_temps, all_temps)
+
+            projected = armstat_loader.load_summary_series(
+                json_path,
+                fields=["vdie0", "temp_vdie1", "temp4", "temp15"],
+            )
+            self.assertEqual(
+                projected.numeric_fields,
+                ["temp0", "temp1", "temp4", "temp15"],
+            )
+            self.assertEqual(projected.rows[0]["temp0"], 40.0)
+            self.assertEqual(projected.rows[0]["temp4"], 44.0)
+            self.assertEqual(projected.rows[0]["temp15"], 55.0)
+
+            csv_path = root / "summary.csv"
+            temp_columns = ",".join(all_temps)
+            temp_values = ",".join(
+                f"{40.0 + index:.2f}" for index in range(16)
+            )
+            csv_path.write_text(
+                "schema_version,interval,timestamp,timestamp_iso,Scope,"
+                f"freq,{temp_columns}\n"
+                "9,1,1774665600,2026-03-28T10:40:00+0800,SUM,"
+                f"2200.00,{temp_values}\n",
+                encoding="utf-8",
+            )
+            csv_series = plot_sum.load_summary_series(csv_path)
+            self.assertEqual(
+                csv_series.numeric_fields, ["freq", *all_temps]
+            )
+            self.assertEqual(csv_series.rows[0]["temp0"], "40.00")
+            self.assertEqual(csv_series.rows[0]["temp15"], "55.00")
+            self.assertEqual(
+                plot_sum.resolve_preset(csv_series, "temp"),
+                (all_temps, [], "Temp"),
+            )
+
+            legacy_csv = root / "legacy-temp.csv"
+            legacy_csv.write_text(
+                "schema_version,interval,timestamp,timestamp_iso,Scope,"
+                "freq,vdie0,temp_vdie1,temp_vdie3,temp4,temp15\n"
+                "9,1,1774665600,2026-03-28T10:40:00+0800,SUM,"
+                "2200.00,40.00,41.00,43.00,44.00,55.00\n",
+                encoding="utf-8",
+            )
+            legacy_series = plot_sum.load_summary_series(legacy_csv)
+            self.assertEqual(
+                legacy_series.numeric_fields,
+                ["freq", "temp0", "temp1", "temp3", "temp4", "temp15"],
+            )
+            self.assertEqual(legacy_series.rows[0]["temp0"], "40.00")
+            self.assertEqual(legacy_series.rows[0]["temp1"], "41.00")
+            self.assertEqual(legacy_series.rows[0]["temp3"], "43.00")
+            alias_projected = armstat_loader.load_summary_series(
+                legacy_csv, fields=["vdie0", "temp_vdie1"]
+            )
+            self.assertEqual(
+                alias_projected.numeric_fields, ["temp0", "temp1"]
+            )
+            self.assertEqual(
+                plot_sum.resolve_preset(legacy_series, "temp"),
+                (["temp0", "temp1", "temp3", "temp4", "temp15"], [], "Temp"),
+            )
 
     def test_summary_presets_reject_missing_required_fields(self):
         series = plot_sum.SeriesData(
             x_values=[1],
             x_label="sample",
-            rows=[{"temp0": 45.0}],
-            numeric_fields=["temp0"],
+            rows=[{"temp4": 45.0, "temp15": 46.0}],
+            numeric_fields=["temp4", "temp15"],
         )
 
-        for preset in (
-            "freq", "power", "power-temp", "idle-lpi", "busy-bounds", "sysstat"
-        ):
+        for preset in ("freq", "power", "busy", "ipc"):
             with self.subTest(preset=preset), self.assertRaises(SystemExit):
                 plot_sum.resolve_preset(series, preset)
+        panels, title = plot_sum.resolve_preset_panels(series, "throttle")
+        self.assertEqual(panels, [["temp4", "temp15"]])
+        self.assertEqual(title, "Throttle")
+        empty_series = plot_sum.SeriesData(
+            x_values=[1], x_label="sample", rows=[{}], numeric_fields=[]
+        )
+        with self.assertRaises(SystemExit):
+            plot_sum.resolve_preset_panels(empty_series, "throttle")
+        with self.assertRaises(SystemExit) as context:
+            plot_sum.resolve_preset(empty_series, "temp")
+        self.assertIn("temp0..temp15", str(context.exception))
+        self.assertEqual(
+            plot_sum.resolve_preset(series, "temp"),
+            (["temp4", "temp15"], [], "Temp"),
+        )
 
     def test_json_sample_range_recomputes_retained_numeric_fields(self):
         data = [
@@ -1064,7 +1974,7 @@ class PlotLoaderTests(unittest.TestCase):
             {
                 "schema_version": 9,
                 "interval": 2,
-                "summary": {"freq": None, "power": 120000.0},
+                "summary": {"freq": None, "power00": 120000.0},
             },
         ]
 
@@ -1074,9 +1984,9 @@ class PlotLoaderTests(unittest.TestCase):
             series = plot_sum.load_summary_series(path, "2:2")
 
         self.assertNotIn("freq", series.numeric_fields)
-        self.assertIn("power", series.numeric_fields)
+        self.assertIn("power00", series.numeric_fields)
         self.assertIn("freq", series.available_fields)
-        self.assertIn("power", series.available_fields)
+        self.assertIn("power00", series.available_fields)
 
     def test_sample_range_rejects_start_beyond_input(self):
         data = [
@@ -1088,20 +1998,6 @@ class PlotLoaderTests(unittest.TestCase):
             path.write_text(json.dumps(data), encoding="utf-8")
             with self.assertRaises(SystemExit):
                 plot_sum.load_summary_series(path, "3:4")
-
-    def test_sysstat_preset_treats_memory_bandwidth_as_optional(self):
-        fields = ["ctx_switches", "interrupts", "soft_interrupts"]
-        series = plot_sum.SeriesData(
-            x_values=[1],
-            x_label="sample",
-            rows=[{field: 1 for field in fields}],
-            numeric_fields=fields,
-        )
-
-        left_fields, right_fields, _ = plot_sum.resolve_preset(series, "sysstat")
-
-        self.assertEqual(left_fields, fields)
-        self.assertEqual(right_fields, [])
 
     def test_summary_csv_loader_accepts_canonical_fields(self):
         content = (
@@ -1155,7 +2051,7 @@ class PlotLoaderTests(unittest.TestCase):
 
     def test_summary_csv_loader_accepts_mixed_scope_csv(self):
         content = (
-            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power,package.freq,cpu.freq,summary.pmu.cycles,cpu.pmu.cycles\n"
+            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power00,package.freq,cpu.freq,summary.pmu.cycles,cpu.pmu.cycles\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,SUM,,,120000,,,999,\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,PKG,,0,,2200.00,,,\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,CPU,0,,,,2200.00,,123\n"
@@ -1167,12 +2063,12 @@ class PlotLoaderTests(unittest.TestCase):
             series = plot_sum.load_summary_series(path)
 
         self.assertEqual(len(series.rows), 1)
-        self.assertIn("power", series.numeric_fields)
+        self.assertIn("power00", series.numeric_fields)
         self.assertIn("pmu.cycles", series.numeric_fields)
 
     def test_summary_csv_range_counts_only_summary_rows(self):
         content = (
-            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power,package.freq,cpu.freq\n"
+            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power00,package.freq,cpu.freq\n"
             "9,1,1774665600,1774665600100000000,,SUM,,,100,,\n"
             "9,1,1774665600,1774665600100000000,,PKG,,0,,2200,\n"
             "9,1,1774665600,1774665600100000000,,CPU,0,,,,2200\n"
@@ -1187,7 +2083,7 @@ class PlotLoaderTests(unittest.TestCase):
             series = plot_sum.load_summary_series(path, "2:2")
 
         self.assertEqual(len(series.rows), 1)
-        self.assertEqual(series.rows[0]["power"], "200")
+        self.assertEqual(series.rows[0]["power00"], "200")
 
     def test_cpu_json_loader_accepts_schema_version(self):
         data = [
@@ -1252,7 +2148,7 @@ class PlotLoaderTests(unittest.TestCase):
 
     def test_cpu_csv_loader_accepts_mixed_scope_csv(self):
         content = (
-            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power,package.freq,cpu.freq,summary.pmu.cycles,cpu.pmu.cycles\n"
+            "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,Scope,CPU,Package,summary.power00,package.freq,cpu.freq,summary.pmu.cycles,cpu.pmu.cycles\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,SUM,,,120000,,,999,\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,PKG,,0,,2200.00,,,\n"
             "9,1,1774665600,1774665600123456789,2026-03-28T10:40:00.123456789+0800,CPU,0,,,,2200.00,,123\n"
@@ -1348,6 +2244,45 @@ class PlotLoaderTests(unittest.TestCase):
         self.assertEqual(groups, {(0, 1): [1]})
         self.assertEqual(skipped_groups, [(0, 0)])
 
+    def test_keep_last_samples_trims_loaded_series(self):
+        summary = armstat_loader.SeriesData(
+            x_values=[1, 2, 3, 4],
+            x_label="sample",
+            rows=[{"freq": float(index)} for index in range(1, 5)],
+            numeric_fields=["freq"],
+            available_fields=["freq", "power00"],
+        )
+        trimmed = armstat_loader.keep_last_samples(summary, 2)
+        self.assertEqual(trimmed.x_values, [3, 4])
+        self.assertEqual(
+            trimmed.rows, [{"freq": 3.0}, {"freq": 4.0}]
+        )
+        self.assertEqual(trimmed.available_fields, ["freq", "power00"])
+        for count in (4, 9, None):
+            with self.subTest(count=count):
+                self.assertIs(
+                    armstat_loader.keep_last_samples(summary, count),
+                    summary,
+                )
+        with self.assertRaises(ValueError):
+            armstat_loader.keep_last_samples(summary, 0)
+
+        cpu = armstat_loader.CpuSeriesData(
+            x_values=[1, 2, 3],
+            x_label="sample",
+            samples=[{0: {"freq": float(index)}} for index in range(1, 4)],
+            cpu_ids=[0],
+            numeric_fields=["freq"],
+            available_fields=["freq"],
+        )
+        trimmed_cpu = armstat_loader.keep_last_samples(cpu, 2)
+        self.assertEqual(trimmed_cpu.x_values, [2, 3])
+        self.assertEqual(
+            trimmed_cpu.samples,
+            [{0: {"freq": 2.0}}, {0: {"freq": 3.0}}],
+        )
+        self.assertEqual(trimmed_cpu.cpu_ids, [0])
+
 
 class PlotBehaviorRegressionTests(unittest.TestCase):
     BASE = 1774665600
@@ -1389,26 +2324,23 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
     def test_cpu_preset_names_and_removed_temp_guidance(self):
         self.assertEqual(
             plot_cpu.PRESET_NAMES,
-            ("freq", "idle", "busy", "iowait", "ipc", "irq"),
+            ("freq", "busy", "ipc", "hotspot"),
         )
         self.assertNotIn("temp", plot_cpu.PRESETS)
         self.assertEqual(
             plot_sum.PRESET_NAMES,
-            (
-                "freq", "power", "temp", "power-temp", "idle-lpi",
-                "busy-bounds", "sysstat",
-            ),
+            ("freq", "power", "temp", "busy", "ipc", "throttle"),
         )
         self.assertEqual(plot_cpu.parse_cpu_preset("FREQ"), "freq")
         with self.assertRaisesRegex(
             argparse.ArgumentTypeError,
             "CPU temperature is summary-only.*"
-            "armstat-plot-summary --preset temp",
+            "armstat-plot summary --preset temp",
         ):
             plot_cpu.parse_cpu_preset("temp")
         with self.assertRaisesRegex(
             argparse.ArgumentTypeError,
-            r"invalid choice: 'bogus'.*freq, idle, busy, iowait, ipc, irq",
+            r"invalid choice: 'bogus'.*freq, busy, ipc, hotspot",
         ):
             plot_cpu.parse_cpu_preset("bogus")
 
@@ -1420,7 +2352,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
         with self.assertRaisesRegex(
             SystemExit,
             "CPU temperature is summary-only.*"
-            "armstat-plot-summary --preset temp",
+            "armstat-plot summary --preset temp",
         ):
             plot_cpu.resolve_preset(series, "temp")
         with self.assertRaisesRegex(SystemExit, "Unknown CPU preset 'bogus'"):
@@ -1443,7 +2375,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             self.assertEqual(exc.code, 2)
             self.assertFalse(render.called)
             self.assertIn("CPU temperature is summary-only", stderr)
-            self.assertIn("armstat-plot-summary --preset temp", stderr)
+            self.assertIn("armstat-plot summary --preset temp", stderr)
 
     def test_field_resolution_suggestions_and_summary_only_hints(self):
         with self.assertRaisesRegex(SystemExit, r"Did you mean 'freq'\?"):
@@ -1470,12 +2402,15 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             armstat_loader.resolve_field_name(
                 "irq", ["freq", "busy_percent"]
             )
-        for requested in ("temp", "temp0", "temperature"):
+        for requested in (
+            "temp", "temperature", "temp0", "temp4", "temp15",
+            "vdie0", "temp_vdie3",
+        ):
             with self.subTest(requested=requested):
                 with self.assertRaisesRegex(
                     SystemExit,
                     "Temperature is a summary-only field; use "
-                    "'armstat-plot-summary --preset temp'",
+                    "'armstat-plot summary --preset temp'",
                 ):
                     armstat_loader.resolve_field_name(
                         requested, ["freq", "busy_percent"]
@@ -1497,6 +2432,10 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             for field, pattern in (
                 ("frq", r"Did you mean 'freq'\?"),
                 ("temp", "Temperature is a summary-only field"),
+                ("temp4", "Temperature is a summary-only field"),
+                ("temp15", "Temperature is a summary-only field"),
+                ("vdie0", "Temperature is a summary-only field"),
+                ("temp_vdie3", "Temperature is a summary-only field"),
                 ("idle", r"Did you mean 'idle_percent'\?"),
                 ("irq", "per-CPU IRQ needs 'armstat -s sysstat'"),
             ):
@@ -1514,12 +2453,14 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 [{
                     "schema_version": 9, "interval": 1,
                     "timestamp": self.BASE,
-                    "summary": {"freq": 2200.0, "power": 120000.0},
+                    "summary": {"freq": 2200.0, "power00": 120000.0},
                 }],
             )
             for field, pattern in (
                 ("irq", "For summary interrupts use 'interrupts'"),
                 ("temp", "Temperature is a summary-only field"),
+                ("temp4", "Temperature is a summary-only field"),
+                ("temp15", "Temperature is a summary-only field"),
                 ("frq", r"Did you mean 'freq'\?"),
             ):
                 with self.subTest(summary_field=field):
@@ -1547,6 +2488,51 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             self.assertIsInstance(exc, SystemExit)
             self.assertIn("Did you mean 'interrupts'?", str(exc))
             self.assertFalse(render.called)
+
+            summary_temp_path = self.write_json(
+                root, "summary-temp-all.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {
+                        "freq": 2200.0,
+                        **{
+                            f"temp{index}": 40.0 + index
+                            for index in range(16)
+                        },
+                    },
+                }],
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_temp_path), "--y", "temp"],
+                "plot_summary",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            message = str(exc)
+            self.assertNotIn("Did you mean", message)
+            self.assertIn(
+                "Available temperature fields: "
+                + ", ".join(f"temp{index}" for index in range(16))
+                + ".",
+                message,
+            )
+            self.assertFalse(render.called)
+
+            # Legacy vdie/temp_vdie spellings still select temp0..temp3.
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [
+                    str(summary_temp_path),
+                    "--y", "vdie0", "--y2", "temp_vdie3",
+                ],
+                "plot_summary",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["temp0"])
+            self.assertEqual(args[2], ["temp3"])
+            self.assertEqual(args[4], "Temp1 vs Temp4")
 
     def test_export_field_availability_and_missing_value_errors(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1645,7 +2631,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
                         [str(cpu_path), *arguments,
-                         "--cpu-filter", "1"],
+                         "--cpu", "1"],
                         "plot_cpu_series",
                     )
                     self.assertRegex(
@@ -1666,7 +2652,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     "summary": {
                         "freq": 2200.0,
                         "busy_percent": 1.0,
-                        "power": 120000.0,
+                        "power00": 120000.0,
                     },
                 }],
             )
@@ -1767,6 +2753,104 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 "Available temperature fields: temp0, temp1, temp2, temp3.",
                 message,
             )
+            all_temps = [f"temp{index}" for index in range(16)]
+            with self.assertRaises(SystemExit) as context:
+                armstat_loader.resolve_field_name("temp", all_temps)
+            message = str(context.exception)
+            self.assertNotIn("Did you mean", message)
+            self.assertIn(
+                "Available temperature fields: "
+                + ", ".join(all_temps) + ".",
+                message,
+            )
+            with self.assertRaises(SystemExit) as context:
+                armstat_loader.resolve_field_name("temp16", all_temps)
+            message = str(context.exception)
+            self.assertNotIn("Did you mean", message)
+            self.assertIn(
+                "Available temperature fields: temp0, temp1, ", message
+            )
+
+    def test_mem_bw_removed_from_cli_fields_presets_and_overview(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary_path = self.write_json(
+                root, "summary.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {
+                        "freq": 2200.0,
+                        "power00": 120000.0,
+                        "busy_percent": 12.0,
+                    },
+                }],
+            )
+            cpu_path = self.write_json(
+                root, "cpus.json",
+                self.cpu_export([{
+                    "cpu": 0, "package": 0, "core": 0, "node": 0,
+                    "freq": 2200.0, "busy_percent": 2.0,
+                }]),
+            )
+            for module, path, target in (
+                (plot_sum, summary_path, "plot_summary"),
+                (plot_cpu, cpu_path, "plot_cpu_series"),
+            ):
+                for field in ("mem_bw", "membw"):
+                    with self.subTest(
+                        module=module.__name__, field=field
+                    ):
+                        exc, render, _stdout, stderr = self.run_main(
+                            module, [str(path), "--y", field], target
+                        )
+                        self.assertIsInstance(exc, SystemExit)
+                        message = str(exc)
+                        self.assertIn(f"Unknown field '{field}'", message)
+                        self.assertNotIn("Did you mean", message)
+                        self.assertNotIn("Capture with", message)
+                        self.assertFalse(render.called)
+                        self.assertNotIn("MemBW", stderr)
+            for module, path, target in (
+                (plot_sum, summary_path, "plot_summary"),
+                (plot_cpu, cpu_path, "plot_cpu_series"),
+            ):
+                with self.subTest(preset_module=module.__name__):
+                    exc, render, _stdout, stderr = self.run_main(
+                        module, [str(path), "--preset", "membw"], target
+                    )
+                    self.assertIsInstance(exc, SystemExit)
+                    self.assertEqual(exc.code, 2)
+                    self.assertFalse(render.called)
+                    self.assertIn("invalid choice: 'membw'", stderr)
+
+            legacy_path = self.write_json(
+                root, "legacy-summary.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {
+                        "freq": 2200.0,
+                        "busy_percent": 12.0,
+                        "mem_bw": 1234.5,
+                    },
+                }],
+            )
+            exc, render, _stdout, stderr = self.run_main(
+                plot_sum, [str(legacy_path)], "plot_summary"
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["freq"])
+            self.assertEqual(args[2], ["busy_percent"])
+            self.assertEqual(args[4], "Summary Overview")
+            self.assertIn(
+                "Warning: default summary overview skipped unavailable "
+                "fields: Power, Temp, IPC.",
+                stderr,
+            )
+            self.assertNotIn("MemBW", stderr)
+            self.assertNotIn("mem_bw", stderr)
 
     def test_summary_comparison_reports_data_gaps_per_input(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1784,14 +2868,23 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 )
 
             full = write_summary(
-                "full.json", {"freq": 2200.0, "temp0": 45.0, "temp1": None}
+                "full.json", {
+                    "freq": 2200.0, "temp0": 45.0, "temp1": None,
+                    "temp4": 49.0, "temp15": 60.0,
+                }
             )
             gap = write_summary(
-                "gap.json", {"freq": None, "temp0": None, "temp1": None}
+                "gap.json", {
+                    "freq": None, "temp0": None, "temp1": None,
+                    "temp4": None, "temp15": None,
+                }
             )
             gap_more = write_summary(
                 "gap-more.json",
-                {"freq": None, "temp0": None, "temp1": None, "temp2": None},
+                {
+                    "freq": None, "temp0": None, "temp1": None,
+                    "temp2": None, "temp4": None, "temp15": None,
+                },
             )
 
             exc, render, _stdout, stderr = self.run_main(
@@ -1809,11 +2902,10 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
 
             # B exports temp0/temp1 keys but both are null in the window; the
-            # comparison aligns to A's numeric temp0 and warns rather than
-            # reporting that the preset resolves to different fields.
+            # explicit field is still resolved and only B's line is skipped.
             exc, render, _stdout, stderr = self.run_main(
                 plot_sum,
-                [str(full), str(gap), "--preset", "temp",
+                [str(full), str(gap), "--y", "temp0",
                  "--label", "A", "--label", "B"],
                 "plot_summary_comparison",
             )
@@ -1828,41 +2920,23 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             self.assertEqual(args[2], ["temp0"])
             self.assertEqual(args[3], [])
 
-            lpi_full = write_summary(
-                "lpi-full.json",
-                {
-                    "busy_percent": 1.0,
-                    "idle_percent": 99.0,
-                    "lpi0": 50.0,
-                    "lpi1": None,
-                },
-            )
-            lpi_gap = write_summary(
-                "lpi-gap.json",
-                {
-                    "busy_percent": 1.0,
-                    "idle_percent": 99.0,
-                    "lpi0": None,
-                    "lpi1": None,
-                },
-            )
+            # High temperature slots follow the same per-input gap handling.
             exc, render, _stdout, stderr = self.run_main(
                 plot_sum,
-                [str(lpi_full), str(lpi_gap), "--preset", "idle-lpi",
+                [str(full), str(gap), "--y", "temp15",
                  "--label", "A", "--label", "B"],
                 "plot_summary_comparison",
             )
             self.assertIsNone(exc)
             self.assertTrue(render.called)
             self.assertIn(
-                "Warning: skipping summary 'lpi0' lines with no numeric "
+                "Warning: skipping summary 'temp15' lines with no numeric "
                 "data: B",
                 stderr,
             )
-            self.assertEqual(
-                render.call_args.args[2],
-                ["busy_percent", "idle_percent", "lpi0"],
-            )
+            args = render.call_args.args
+            self.assertEqual(args[2], ["temp15"])
+            self.assertEqual(args[3], [])
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_sum,
@@ -1876,16 +2950,6 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 "Field 'freq' has no numeric values in the selected samples "
                 "and time range of any input",
             )
-            self.assertFalse(render.called)
-
-            exc, render, _stdout, _stderr = self.run_main(
-                plot_sum,
-                [str(gap), str(gap_more), "--preset", "temp",
-                 "--label", "A", "--label", "B"],
-                "plot_summary_comparison",
-            )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertIn("no numeric values", str(exc))
             self.assertFalse(render.called)
 
     def test_preset_missing_field_capture_hints(self):
@@ -1908,10 +2972,9 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
              "Capture with 'armstat --with-cpu"),
             ("busy", ("freq",),
              "Capture with 'armstat --with-cpu"),
-            ("idle", ("freq",), "Capture CPU idle rows"),
-            ("iowait", ("freq",), "Capture CPU iowait rows"),
             ("ipc", ("freq",), "Capture PMU events"),
-            ("irq", ("freq",), "Capture CPU IRQ rows"),
+            ("hotspot", ("freq",),
+             "Capture with 'armstat --with-cpu"),
         )
         for preset, fields, hint in cpu_cases:
             with self.subTest(preset=preset):
@@ -1920,29 +2983,41 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 message = str(context.exception)
                 self.assertIn(preset, message)
                 self.assertIn("Use --list-fields", message)
-        for preset, hint in (
-            ("idle-lpi", "Capture idle statistics"),
-            ("busy-bounds", "Capture idle statistics"),
-            ("sysstat", "Capture sysstat summary rows"),
+        for preset, fields, hint in (
+            ("freq", ("busy_percent",), "Capture with 'armstat -S -f json"),
+            ("power", ("freq",), "Capture with 'armstat -S -f json"),
+            ("busy", ("freq",), "Capture with 'armstat -S -f json"),
+            ("ipc", ("freq",), "Capture PMU events"),
         ):
             with self.subTest(summary_preset=preset):
                 with self.assertRaisesRegex(SystemExit, hint) as context:
-                    plot_sum.resolve_preset(
-                        summary_series(["freq"]), preset
-                    )
+                    if preset == "throttle":
+                        plot_sum.resolve_preset_panels(
+                            summary_series(fields), preset
+                        )
+                    else:
+                        plot_sum.resolve_preset(
+                            summary_series(fields), preset
+                        )
                 message = str(context.exception)
                 self.assertIn(preset, message)
-                self.assertIn("armstat -S -s", message)
-        for preset in ("temp", "power-temp"):
+                self.assertIn("Use --list-fields", message)
+        for preset in ("temp",):
             with self.subTest(temp_preset=preset):
                 with self.assertRaisesRegex(
                     SystemExit,
                     "does not contain any summary temperature field",
                 ) as context:
-                    plot_sum.resolve_preset(
-                        summary_series(["power"]), preset
-                    )
+                    if preset == "throttle":
+                        plot_sum.resolve_preset_panels(
+                            summary_series(["power00", "freq"]), preset
+                        )
+                    else:
+                        plot_sum.resolve_preset(
+                            summary_series(["power00"]), preset
+                        )
                 self.assertIn("temperature sensors", str(context.exception))
+                self.assertIn("temp0..temp15", str(context.exception))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1955,11 +3030,11 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
-                [str(cpu_path), "--preset", "irq"],
+                [str(cpu_path), "--preset", "ipc"],
                 "plot_cpu_series",
             )
             self.assertIsInstance(exc, SystemExit)
-            self.assertIn("Capture CPU IRQ rows", str(exc))
+            self.assertIn("Capture PMU events", str(exc))
             self.assertFalse(render.called)
             summary_path = self.write_json(
                 root, "summary.json",
@@ -1971,125 +3046,173 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             exc, render, _stdout, _stderr = self.run_main(
                 plot_sum,
-                [str(summary_path), "--preset", "busy-bounds"],
+                [str(summary_path), "--preset", "throttle"],
                 "plot_summary",
             )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertIn("Capture idle statistics", str(exc))
-            self.assertFalse(render.called)
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["freq"])
+            self.assertEqual(args[4], "Throttle")
+            self.assertIn(
+                "Warning: throttle preset skipped unavailable fields: "
+                "Power, Temp, IPC, Busy%.",
+                _stderr,
+            )
 
-    def test_summary_busy_bounds_preset_resolves_and_rejects_missing(self):
-        fields = [
-            "total_busy_percent",
-            "any_busy_min_percent",
-            "any_busy_max_percent",
-        ]
-        series = plot_sum.SeriesData(
+    def test_summary_busy_and_throttle_presets(self):
+        busy_series = plot_sum.SeriesData(
             x_values=[1], x_label="sample",
-            rows=[{field: 1.0 for field in fields}],
-            numeric_fields=fields,
+            rows=[{"busy_percent": 12.0}],
+            numeric_fields=["busy_percent"],
         )
-        left, right, title = plot_sum.resolve_preset(series, "busy-bounds")
-        self.assertEqual(left, fields)
+        left, right, title = plot_sum.resolve_preset(busy_series, "busy")
+        self.assertEqual(left, ["busy_percent"])
         self.assertEqual(right, [])
-        self.assertEqual(title, "armstat summary: busy bounds")
+        self.assertEqual(title, "Busy%")
 
-        for missing_index, missing_field in enumerate(fields):
-            partial = [
-                field for index, field in enumerate(fields)
-                if index != missing_index
-            ]
-            with self.subTest(missing=missing_field):
-                partial_series = plot_sum.SeriesData(
-                    x_values=[1], x_label="sample",
-                    rows=[{field: 1.0 for field in partial}],
-                    numeric_fields=partial,
-                )
-                with self.assertRaisesRegex(
-                    SystemExit,
-                    f"requires fields missing.*{missing_field}",
-                ) as context:
-                    plot_sum.resolve_preset(
-                        partial_series, "busy-bounds"
-                    )
-                self.assertIn(
-                    "Capture idle statistics", str(context.exception)
-                )
+        throttle_series = plot_sum.SeriesData(
+            x_values=[1], x_label="sample",
+            rows=[{
+                "freq": 2200.0, "temp0": 45.0, "temp1": 46.0,
+                "temp4": 49.0, "temp15": 60.0,
+                "power02": 120002.0, "power00": 120000.0,
+                "power05": 120005.0, "ipc": 1.4,
+                "busy_percent": 12.0,
+            }],
+            numeric_fields=[
+                "freq", "temp0", "temp1", "temp4", "temp15", "power02",
+                "power00", "power05", "ipc", "busy_percent",
+            ],
+        )
+        panels, title = plot_sum.resolve_preset_panels(
+            throttle_series, "throttle"
+        )
+        self.assertEqual(
+            panels,
+            [["freq"], ["power00", "power02", "power05"],
+             ["temp0", "temp1", "temp4", "temp15"], ["ipc"],
+             ["busy_percent"]],
+        )
+        self.assertEqual(title, "Throttle")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = self.write_json(
-                Path(tmpdir), "summary.json",
+            root = Path(tmpdir)
+            busy_path = self.write_json(
+                root, "busy.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {"busy_percent": 12.0},
+                }],
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(busy_path), "--preset", "busy"],
+                "plot_summary",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["busy_percent"])
+            self.assertEqual(args[2], [])
+            self.assertEqual(args[4], "Busy%")
+
+            throttle_path = self.write_json(
+                root, "throttle.json",
                 [{
                     "schema_version": 9, "interval": 1,
                     "timestamp": self.BASE,
                     "summary": {
-                        "freq": 2200.0,
-                        "total_busy_percent": 120.0,
-                        "any_busy_min_percent": 60.0,
-                        "any_busy_max_percent": 100.0,
+                        "freq": 2200.0, "temp0": 45.0, "temp1": 46.0,
+                        "temp4": 49.0, "temp15": 60.0,
+                        "power02": 120002.0, "power00": 120000.0,
+                        "power05": 120005.0, "ipc": 1.4,
+                        "busy_percent": 12.0,
                     },
                 }],
             )
             exc, render, _stdout, _stderr = self.run_main(
                 plot_sum,
-                [str(path), "--preset", "busy-bounds"],
-                "plot_summary",
+                [str(throttle_path), "--preset", "throttle"],
+                "plot_summary_panels",
             )
             self.assertIsNone(exc)
             args = render.call_args.args
-            self.assertEqual(args[1], fields)
-            self.assertEqual(args[2], [])
-            self.assertEqual(args[4], "armstat summary: busy bounds")
+            self.assertEqual(
+                args[1],
+                [["freq"], ["power00", "power02", "power05"],
+                 ["temp0", "temp1", "temp4", "temp15"], ["ipc"],
+                 ["busy_percent"]],
+            )
+            self.assertEqual(args[3], "Throttle")
+            self.assertEqual(
+                args[2], root / "throttle__preset_throttle.png"
+            )
 
-    def test_cpu_irq_preset_and_capture_hint(self):
-        series = plot_cpu.CpuSeriesData(
+    def test_cpu_ipc_and_hotspot_presets(self):
+        ipc_series = plot_cpu.CpuSeriesData(
             x_values=[1], x_label="sample",
-            samples=[{0: {"irq": 42.0, "freq": 2200.0}}],
-            cpu_ids=[0], numeric_fields=["freq", "irq"],
+            samples=[{0: {"freq": 2200.0, "ipc": 1.4}}],
+            cpu_ids=[0], numeric_fields=["freq", "ipc"],
         )
-        left, right, title = plot_cpu.resolve_preset(series, "irq")
-        self.assertEqual(left, "irq")
+        left, right, title = plot_cpu.resolve_preset(ipc_series, "ipc")
+        self.assertEqual(left, "ipc")
         self.assertIsNone(right)
-        self.assertEqual(title, "armstat CPUs: IRQ")
-
-        missing = plot_cpu.CpuSeriesData(
-            x_values=[1], x_label="sample",
-            samples=[{0: {"freq": 2200.0}}],
-            cpu_ids=[0], numeric_fields=["freq"],
-        )
-        with self.assertRaisesRegex(
-            SystemExit, "Capture CPU IRQ rows"
-        ) as context:
-            plot_cpu.resolve_preset(missing, "irq")
-        self.assertIn("armstat -s sysstat", str(context.exception))
+        self.assertEqual(title, "CPU IPC")
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = self.write_json(
-                Path(tmpdir), "cpus.json",
+            root = Path(tmpdir)
+            ipc_path = self.write_json(
+                root, "ipc.json",
                 self.cpu_export([{
                     "cpu": 0, "package": 0, "core": 0, "node": 0,
-                    "freq": 2200.0, "irq": 42.0,
+                    "freq": 2200.0, "ipc": 1.4,
                 }]),
             )
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
-                [str(path), "--preset", "irq"],
+                [str(ipc_path), "--preset", "ipc"],
                 "plot_cpu_series",
             )
             self.assertIsNone(exc)
             args = render.call_args.args
-            self.assertEqual(args[2], "irq")
+            self.assertEqual(args[2], "ipc")
             self.assertIsNone(args[3])
-            self.assertEqual(args[5], "armstat CPUs: IRQ")
+            self.assertEqual(args[5], "CPU IPC")
 
-    def test_no_field_error_lists_presets_and_help_epilogs(self):
+            hotspot_path = self.write_json(
+                root, "hotspot.json",
+                self.cpu_export([
+                    {
+                        "cpu": cpu, "package": 0, "core": cpu, "node": 0,
+                        "freq": 2000.0 + cpu,
+                        "busy_percent": 10.0 + cpu,
+                    }
+                    for cpu in range(10)
+                ]),
+            )
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu,
+                [str(hotspot_path), "--preset", "hotspot"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], list(range(2, 10)))
+            self.assertEqual(args[2], "busy_percent")
+            self.assertEqual(args[3], "freq")
+            self.assertEqual(
+                args[5],
+                "CPU Hotspot (top 8 of 10 CPUs by max)",
+            )
+            self.assertNotIn("Warning", stderr)
+
+    def test_no_numeric_field_error_lists_presets_and_help_epilogs(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             cpu_path = self.write_json(
                 root, "cpus.json",
                 self.cpu_export([{
                     "cpu": 0, "package": 0, "core": 0, "node": 0,
-                    "freq": 2200.0,
                 }]),
             )
             exc, render, _stdout, _stderr = self.run_main(
@@ -2097,7 +3220,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             self.assertIsInstance(exc, SystemExit)
             self.assertIn(
-                "Available presets: freq, idle, busy, iowait, ipc, irq",
+                "numeric data for the CPU overview",
                 str(exc),
             )
             self.assertFalse(render.called)
@@ -2106,7 +3229,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 [{
                     "schema_version": 9, "interval": 1,
                     "timestamp": self.BASE,
-                    "summary": {"freq": 2200.0},
+                    "summary": {},
                 }],
             )
             exc, render, _stdout, _stderr = self.run_main(
@@ -2114,8 +3237,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             self.assertIsInstance(exc, SystemExit)
             self.assertIn(
-                "Available presets: freq, power, temp, power-temp, "
-                "idle-lpi, busy-bounds, sysstat",
+                "numeric data for the summary overview",
                 str(exc),
             )
             self.assertFalse(render.called)
@@ -2125,21 +3247,37 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 "Common tasks:",
                 "Preset captures:",
                 "Selection and limits:",
+                "Extensions (optional):",
                 "Time window:",
-                "--max-cpus N",
                 "CPU rows never carry temperature",
-                "armstat-plot-summary --preset temp",
-                "standalone 'core' or 'package'",
-                "At most 8 CPUs or groups",
+                "summary temp0..temp15",
+                "armstat-plot summary --preset temp",
+                "Select CPUs like armstat -c",
+                "representatives, not aggregation",
+                "With no --preset/--y",
+                "plots with more than 8 CPUs",
+                "--top N",
+                "rank by max of the primary field",
+                "estimated line count",
+                "hotspot",
+                "--raw-labels",
+                "Multiple INPUTs",
+                "--last",
             )),
             ("plot_sum.py", (
                 "Common tasks:",
                 "Preset captures:",
+                "Extensions (optional):",
                 "Time window:",
-                "busy-bounds",
-                "idle-lpi",
+                "throttle",
+                "With no --preset/--y",
+                "default overview fields",
+                "--stats",
+                "--raw-labels",
                 "whole-second --end-time includes that entire second",
                 "Temperature is a summary-only field",
+                "temp0..temp15 / Temp1..Temp16",
+                "--last",
             )),
         ):
             with self.subTest(script=script):
@@ -2151,7 +3289,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 for phrase in phrases:
                     self.assertIn(phrase, result.stdout)
 
-    def test_group_by_topology_hint_and_rank_by_requires_top(self):
+    def test_group_by_topology_hint_and_rank_by_behavior(self):
         def series(fields):
             return plot_cpu.CpuSeriesData(
                 x_values=[1], x_label="sample",
@@ -2195,9 +3333,9 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 "plot_cpu_series",
             )
             self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
+            self.assertIn(
+                "--rank-by is only meaningful together with --top.",
                 str(exc),
-                "--rank-by is only meaningful together with --top",
             )
             self.assertFalse(render.called)
 
@@ -2249,12 +3387,12 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             ("1,", "empty list item"),
             ("1,,2", "empty list item"),
             ("0-3,", "empty list item"),
-            ("0-1..3", "Invalid --cpu-filter token"),
-            ("0..3-5", "Invalid --cpu-filter token"),
-            ("0-1-3", "Invalid --cpu-filter token"),
-            ("0...3", "Invalid --cpu-filter token"),
-            ("-1", "Invalid --cpu-filter token"),
-            ("a", "Invalid --cpu-filter token"),
+            ("0-1..3", "Invalid -c/--cpu token"),
+            ("0..3-5", "Invalid -c/--cpu token"),
+            ("0-1-3", "Invalid -c/--cpu token"),
+            ("0...3", "Invalid -c/--cpu token"),
+            ("-1", "Invalid -c/--cpu token"),
+            ("a", "Invalid -c/--cpu token"),
             ("1024", "between 0 and 1023"),
             ("0-1024", "between 0 and 1023"),
             ("1023-1024", "between 0 and 1023"),
@@ -2284,22 +3422,43 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
-                [str(path), "--y", "freq", "--cpu-filter", "0..2"],
+                [str(path), "--y", "freq", "--cpu", "0..2"],
                 "plot_cpu_series",
             )
             self.assertIsNone(exc)
             self.assertEqual(render.call_args.args[1], [0, 1, 2])
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(path), "--y", "freq", "-c", "0,2"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[1], [0, 2])
+
+            exc, render, _stdout, cli_stderr = self.run_main(
+                plot_cpu,
+                [str(path), "--y", "freq", "--cpu-filter", "0"],
+                "plot_cpu_series",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertEqual(exc.code, 2)
+            self.assertIn(
+                "unrecognized arguments: --cpu-filter", cli_stderr
+            )
+            self.assertFalse(render.called)
+
             for expr, pattern in (
                 ("3-0", "ascending"),
                 ("1024", "between 0 and 1023"),
-                ("0-1..3", "Invalid --cpu-filter token"),
+                ("0-1..3", "Invalid -c/--cpu token"),
                 ("0,core", "must be used alone"),
             ):
                 with self.subTest(cli_filter=expr):
                     exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
                         [str(path), "--y", "freq",
-                         "--cpu-filter", expr],
+                         "--cpu", expr],
                         "plot_cpu_series",
                     )
                     self.assertIsInstance(exc, SystemExit)
@@ -2353,7 +3512,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             )
             exc, render, _stdout, cli_stderr = self.run_main(
                 plot_cpu,
-                [str(path), "--y", "freq", "--cpu-filter", "0,9"],
+                [str(path), "--y", "freq", "--cpu", "0,9"],
                 "plot_cpu_series",
             )
             self.assertIsNone(exc)
@@ -2401,7 +3560,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
                         [str(path), "--y", "freq",
-                         "--cpu-filter", keyword],
+                         "--cpu", keyword],
                         "plot_cpu_series",
                     )
                     self.assertIsNone(exc)
@@ -2418,7 +3577,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
                 [str(path), str(other), "--y", "freq",
-                 "--cpu-filter", "core"],
+                 "--cpu", "core"],
                 "plot_cpu_comparison",
             )
             self.assertIsInstance(exc, SystemExit)
@@ -2430,7 +3589,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
                         [str(path), "--y", "freq",
-                         "--cpu-filter", f"0,{keyword}"],
+                         "--cpu", f"0,{keyword}"],
                         "plot_cpu_series",
                     )
                     self.assertIsInstance(exc, SystemExit)
@@ -2464,7 +3623,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
                         [str(no_topology), "--y", "freq",
-                         "--cpu-filter", keyword],
+                         "--cpu", keyword],
                         "plot_cpu_series",
                     )
                     self.assertIsInstance(exc, SystemExit)
@@ -2474,7 +3633,7 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                     )
                     self.assertFalse(render.called)
 
-    def test_cpu_max_cpus_limit_single_grouped_and_comparison(self):
+    def test_cpu_explicit_selection_and_line_guard(self):
         self.assertEqual(plot_cpu.DEFAULT_CPU_PLOT_LIMIT, 8)
         rows = [
             {
@@ -2486,27 +3645,46 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
-            ten = self.write_json(
-                root, "ten.json", self.cpu_export(rows)
+            ten = self.write_json(root, "ten.json", self.cpu_export(rows))
+
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu, [str(ten)],
+                "plot_cpu_series",
             )
-            ten2 = self.write_json(
-                root, "ten2.json", self.cpu_export(rows)
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[1], list(range(2, 10)))
+            self.assertEqual(
+                render.call_args.args[4],
+                root / "ten__top8_cpu2-9_8cpus__overview.png",
+            )
+            self.assertEqual(
+                render.call_args.args[5],
+                "CPU Overview (top 8 of 10 CPUs by max Busy%)",
+            )
+            self.assertIn(
+                "Warning: default CPU overview skipped unavailable fields: "
+                "IPC.",
+                stderr,
             )
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu, [str(ten), "--y", "freq"],
                 "plot_cpu_series",
             )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
-                str(exc),
-                "selected plot contains 10 CPUs, exceeding --max-cpus 8",
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[1], list(range(2, 10)))
+            self.assertEqual(
+                render.call_args.args[4],
+                root / "ten__top8_cpu2-9_8cpus__freq.png",
             )
-            self.assertFalse(render.called)
+            self.assertEqual(
+                render.call_args.args[5],
+                "CPU Freq (top 8 of 10 CPUs by avg Freq)",
+            )
 
-            exc, render, _stdout, _stderr = self.run_main(
+            exc, render, _stdout, stderr = self.run_main(
                 plot_cpu,
-                [str(ten), "--y", "freq", "--max-cpus", "10"],
+                [str(ten), "--y", "freq", "--cpu", "0-9"],
                 "plot_cpu_series",
             )
             self.assertIsNone(exc)
@@ -2515,8 +3693,10 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 render.call_args.args[4],
                 root / "ten__cpu0-9_10cpus__freq.png",
             )
+            self.assertEqual(render.call_args.args[5], "CPU Freq")
+            self.assertNotIn("Warning", stderr)
 
-            exc, render, _stdout, _stderr = self.run_main(
+            exc, render, _stdout, stderr = self.run_main(
                 plot_cpu,
                 [str(ten), "--y", "freq", "--top", "8"],
                 "plot_cpu_series",
@@ -2527,44 +3707,27 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 render.call_args.args[4],
                 root / "ten__top8_cpu2-9_8cpus__freq.png",
             )
+            self.assertEqual(
+                render.call_args.args[5],
+                "CPU Freq (top 8 of 10 CPUs by avg Freq)",
+            )
+            self.assertNotIn("Warning", stderr)
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
                 [str(ten), "--y", "freq", "--top", "9"],
                 "plot_cpu_series",
             )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
-                str(exc),
-                "selected top 9 CPUs exceed --max-cpus 8",
-            )
-            self.assertFalse(render.called)
-
-            exc, render, _stdout, _stderr = self.run_main(
-                plot_cpu,
-                [str(ten), "--y", "freq", "--top", "9",
-                 "--max-cpus", "9"],
-                "plot_cpu_series",
-            )
             self.assertIsNone(exc)
             self.assertEqual(render.call_args.args[1], list(range(1, 10)))
+            self.assertEqual(
+                render.call_args.args[5],
+                "CPU Freq (top 9 of 10 CPUs by avg Freq)",
+            )
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
                 [str(ten), "--y", "freq", "--group-by", "core"],
-                "plot_group_series",
-            )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
-                str(exc),
-                "grouped plot contains 10 groups, exceeding --max-cpus 8",
-            )
-            self.assertFalse(render.called)
-
-            exc, render, _stdout, _stderr = self.run_main(
-                plot_cpu,
-                [str(ten), "--y", "freq", "--group-by", "core",
-                 "--max-cpus", "10"],
                 "plot_group_series",
             )
             self.assertIsNone(exc)
@@ -2573,41 +3736,72 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 render.call_args.args[5],
                 root / "ten__core_10groups__freq.png",
             )
+            self.assertEqual(render.call_args.args[6], "CPU Freq by core")
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
                 [str(ten), "--y", "freq", "--group-by", "core",
-                 "--top", "8"],
+                 "--aggregate", "max", "--top", "4"],
                 "plot_group_series",
             )
             self.assertIsNone(exc)
-            self.assertEqual(len(render.call_args.args[1]), 8)
+            self.assertEqual(len(render.call_args.args[1]), 4)
             self.assertEqual(
                 render.call_args.args[5],
-                root / "ten__top8_core_8groups__freq.png",
+                root / "ten__top4_core_4groups__freq.png",
+            )
+            self.assertEqual(
+                render.call_args.args[6],
+                "CPU Freq by core (top 4 of 10 groups by avg Freq)",
             )
 
-            exc, render, _stdout, _stderr = self.run_main(
-                plot_cpu,
-                [str(ten), "--y", "freq", "--group-by", "core",
-                 "--top", "9"],
-                "plot_group_series",
+            thirteen = self.write_json(
+                root, "thirteen.json",
+                self.cpu_export([
+                    {
+                        "cpu": cpu, "package": 0, "core": cpu, "node": 0,
+                        "freq": 2000.0 + cpu,
+                        "busy_percent": 10.0 + cpu,
+                    }
+                    for cpu in range(13)
+                ]),
             )
-            self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
-                str(exc),
-                "selected top 9 groups exceed --max-cpus 8",
-            )
-            self.assertFalse(render.called)
-
-            exc, render, _stdout, _stderr = self.run_main(
+            exc, render, _stdout, stderr = self.run_main(
                 plot_cpu,
-                [str(ten), "--y", "freq", "--group-by", "core",
-                 "--top", "9", "--max-cpus", "9"],
-                "plot_group_series",
+                [str(thirteen), "--y", "freq", "--y2", "busy_percent",
+                 "--cpu", "0-12"],
+                "plot_cpu_series",
             )
             self.assertIsNone(exc)
-            self.assertEqual(len(render.call_args.args[1]), 9)
+            self.assertIn(
+                "Warning: this plot can draw up to 26 lines "
+                "(13 CPUs × 1 input(s) × 2 field(s))",
+                stderr,
+            )
+
+            exc, render, _stdout, cli_stderr = self.run_main(
+                plot_cpu,
+                [str(ten), "--y", "freq", "--max-cpus", "4"],
+                "plot_cpu_series",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertEqual(exc.code, 2)
+            self.assertIn("unrecognized arguments: --max-cpus", cli_stderr)
+            self.assertFalse(render.called)
+
+    def test_cpu_comparison_limits(self):
+        rows = [
+            {
+                "cpu": cpu, "package": 0, "core": cpu, "node": 0,
+                "freq": 2000.0 + cpu,
+                "busy_percent": 10.0 + cpu,
+            }
+            for cpu in range(10)
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ten = self.write_json(root, "ten.json", self.cpu_export(rows))
+            ten2 = self.write_json(root, "ten2.json", self.cpu_export(rows))
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
@@ -2615,47 +3809,617 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 "plot_cpu_comparison",
             )
             self.assertIsInstance(exc, SystemExit)
-            self.assertRegex(
+            self.assertIn(
+                "The comparison contains 10 common CPUs, exceeding the "
+                "comparison limit of 8.",
                 str(exc),
-                "comparison contains 10 common CPUs, exceeding "
-                "--max-cpus 8",
             )
             self.assertFalse(render.called)
-
-            exc, render, _stdout, cli_stderr = self.run_main(
-                plot_cpu,
-                [str(ten), str(ten2), "--y", "freq", "--max-cpus", "10"],
-                "plot_cpu_comparison",
-            )
-            self.assertIsNone(exc)
-            self.assertEqual(render.call_args.args[2], list(range(10)))
-            self.assertNotIn("Warning", cli_stderr)
 
             exc, render, _stdout, _stderr = self.run_main(
                 plot_cpu,
                 [str(ten), str(ten2), "--y", "freq",
-                 "--cpu-filter", "0..3"],
+                 "--cpu", "0-7"],
                 "plot_cpu_comparison",
             )
             self.assertIsNone(exc)
-            self.assertEqual(render.call_args.args[2], [0, 1, 2, 3])
+            self.assertEqual(render.call_args.args[2], list(range(8)))
+            self.assertEqual(
+                render.call_args.args[6], "CPU Freq — comparison"
+            )
 
-            for value, pattern in (
-                ("0", "must be a positive integer"),
-                ("-1", "must be a positive integer"),
-                ("x", "invalid positive integer value"),
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu,
+                [str(ten), str(ten2), "--y", "freq", "--y2", "busy_percent",
+                 "--cpu", "0-7"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsNone(exc)
+            self.assertIn(
+                "Warning: this plot can draw up to 32 lines "
+                "(8 CPUs × 2 input(s) × 2 field(s))",
+                stderr,
+            )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(ten)] * 5 + ["--y", "freq"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertIn(
+                "Comparison supports at most 4 inputs.", str(exc)
+            )
+            self.assertFalse(render.called)
+
+    def test_default_overviews_and_base_presets(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            all_temps = [f"temp{index}" for index in range(16)]
+            summary_path = self.write_json(
+                root, "summary.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {
+                        "freq": 2200.0, "power02": 100002.0,
+                        "power00": 100000.0, "power05": 100005.0,
+                        **{
+                            f"temp{index}": 45.0 + index
+                            for index in range(16)
+                        },
+                        "busy_percent": 10.0, "ipc": 1.4,
+                    },
+                }],
+            )
+            exc, render, _stdout, stderr = self.run_main(
+                plot_sum, [str(summary_path)], "plot_summary_panels"
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(
+                args[1],
+                [["freq"], ["power00", "power02", "power05"],
+                 all_temps, ["ipc"], ["busy_percent"]],
+            )
+            self.assertEqual(args[3], "Summary Overview")
+            self.assertEqual(
+                args[2], root / "summary__overview.png"
+            )
+            self.assertNotIn("Warning", stderr)
+
+            for preset, fields, title in (
+                ("freq", ["freq"], "Freq"),
+                ("power", ["power00", "power02", "power05"], "Power"),
+                ("temp", all_temps, "Temp"),
+                ("busy", ["busy_percent"], "Busy%"),
+                ("ipc", ["ipc"], "IPC"),
             ):
-                with self.subTest(max_cpus=value):
-                    exc, render, _stdout, cli_stderr = self.run_main(
+                with self.subTest(summary_preset=preset):
+                    exc, render, _stdout, _stderr = self.run_main(
+                        plot_sum,
+                        [str(summary_path), "--preset", preset],
+                        "plot_summary",
+                    )
+                    self.assertIsNone(exc)
+                    args = render.call_args.args
+                    self.assertEqual(args[1], fields)
+                    self.assertEqual(args[2], [])
+                    self.assertEqual(args[4], title)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--y", "freq", "--y2", "temp0"],
+                "plot_summary",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["freq"])
+            self.assertEqual(args[2], ["temp0"])
+            self.assertEqual(args[4], "Freq vs Temp1")
+
+            for arguments, left, right, title in (
+                (["--y", "temp15"], ["temp15"], [], "Temp16"),
+                (["--y", "temp4", "--y2", "temp15"],
+                 ["temp4"], ["temp15"], "Temp5 vs Temp16"),
+                (["--y", "temp0", "--y2", "temp15"],
+                 ["temp0"], ["temp15"], "Temp1 vs Temp16"),
+            ):
+                with self.subTest(summary_temp_arguments=arguments):
+                    exc, render, _stdout, _stderr = self.run_main(
+                        plot_sum,
+                        [str(summary_path), *arguments],
+                        "plot_summary",
+                    )
+                    self.assertIsNone(exc)
+                    args = render.call_args.args
+                    self.assertEqual(args[1], left)
+                    self.assertEqual(args[2], right)
+                    self.assertEqual(args[4], title)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--y1", "freq", "--y2", "power00",
+                 "--y3", "temp0", "--y4", "ipc", "--y5", "busy_percent"],
+                "plot_summary_panels",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(
+                args[1],
+                [["freq"], ["power00"], ["temp0"], ["ipc"],
+                 ["busy_percent"]],
+            )
+            self.assertEqual(
+                args[3], "Summary: Freq, Power1, Temp1, IPC, Busy%"
+            )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--y", "power"],
+                "plot_summary",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["power00"])
+            self.assertEqual(args[2], [])
+            self.assertEqual(args[4], "Power1")
+
+            cpu_path = self.write_json(
+                root, "cpus.json",
+                self.cpu_export([{
+                    "cpu": 0, "package": 0, "core": 0, "node": 0,
+                    "freq": 2200.0, "busy_percent": 10.0, "ipc": 1.4,
+                }]),
+            )
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu, [str(cpu_path)], "plot_cpu_series"
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[1], [0])
+            self.assertEqual(args[2], "freq")
+            self.assertEqual(args[3], "busy_percent")
+            self.assertEqual(render.call_args.kwargs["extra_fields"], ["ipc"])
+            self.assertEqual(args[5], "CPU Overview")
+            self.assertNotIn("Warning", stderr)
+
+            for preset, field, title in (
+                ("freq", "freq", "CPU Freq"),
+                ("busy", "busy_percent", "CPU Busy%"),
+                ("ipc", "ipc", "CPU IPC"),
+            ):
+                with self.subTest(cpu_preset=preset):
+                    exc, render, _stdout, _stderr = self.run_main(
                         plot_cpu,
-                        [str(ten), "--y", "freq",
-                         "--max-cpus", value],
+                        [str(cpu_path), "--preset", preset],
                         "plot_cpu_series",
                     )
-                    self.assertIsInstance(exc, SystemExit)
-                    self.assertEqual(exc.code, 2)
-                    self.assertRegex(cli_stderr, pattern)
-                    self.assertFalse(render.called)
+                    self.assertIsNone(exc)
+                    args = render.call_args.args
+                    self.assertEqual(args[2], field)
+                    self.assertIsNone(args[3])
+                    self.assertEqual(args[5], title)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--y", "busy_percent", "--y2", "freq"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[2], "busy_percent")
+            self.assertEqual(args[3], "freq")
+            self.assertEqual(args[5], "CPU Busy% vs Freq")
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--y1", "freq", "--y2", "busy_percent",
+                 "--y3", "ipc"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[2], "freq")
+            self.assertEqual(args[3], "busy_percent")
+            self.assertEqual(render.call_args.kwargs["extra_fields"], ["ipc"])
+            self.assertEqual(args[5], "CPU: Freq, Busy%, IPC")
+
+    def test_human_labels_and_raw_labels_cli_titles(self):
+        self.assertEqual(
+            plot_cpu.format_group_name("node", 0, raw_labels=False),
+            "Node 0",
+        )
+        self.assertEqual(
+            plot_cpu.format_group_name("node", 0, raw_labels=True),
+            "node0",
+        )
+        self.assertEqual(
+            plot_cpu.format_group_name("core", (1, 2), raw_labels=False),
+            "Pkg 1 / Core 2",
+        )
+        self.assertEqual(
+            plot_cpu.format_group_name("core", (1, 2), raw_labels=True),
+            "pkg1/core2",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cpu_path = self.write_json(
+                root, "cpus.json",
+                self.cpu_export([{
+                    "cpu": 0, "package": 0, "core": 0, "node": 0,
+                    "freq": 2200.0, "busy_percent": 10.0,
+                }]),
+            )
+            summary_path = self.write_json(
+                root, "summary.json",
+                [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": {
+                        "freq": 2200.0, "busy_percent": 10.0,
+                        "temp0": 45.0, "temp4": 49.0, "temp15": 60.0,
+                    },
+                }],
+            )
+            for arguments, target, title_index, title, raw in (
+                (["--y", "freq", "--y2", "busy_percent"],
+                 "plot_cpu_series", 5,
+                 "CPU Freq vs Busy%", False),
+                (["--y", "freq", "--y2", "busy_percent", "--raw-labels"],
+                 "plot_cpu_series", 5,
+                 "CPU freq vs busy_percent", True),
+                (["--y", "freq", "--group-by", "core"],
+                 "plot_group_series", 6,
+                 "CPU Freq by core", False),
+                (["--y", "freq", "--group-by", "core", "--raw-labels"],
+                 "plot_group_series", 6,
+                 "CPU freq by core", True),
+            ):
+                with self.subTest(cpu_arguments=arguments):
+                    exc, render, _stdout, _stderr = self.run_main(
+                        plot_cpu,
+                        [str(cpu_path), *arguments],
+                        target,
+                    )
+                    self.assertIsNone(exc)
+                    self.assertEqual(
+                        render.call_args.args[title_index], title
+                    )
+                    self.assertEqual(
+                        render.call_args.kwargs["raw_labels"], raw
+                    )
+
+            for arguments, title, raw in (
+                (["--y", "freq", "--y2", "busy_percent"],
+                 "Freq vs Busy%", False),
+                (["--y", "freq", "--y2", "busy_percent", "--raw-labels"],
+                 "freq vs busy_percent", True),
+                (["--y", "temp0", "--y2", "temp15"],
+                 "Temp1 vs Temp16", False),
+                (["--y", "temp0", "--y2", "temp15", "--raw-labels"],
+                 "temp0 vs temp15", True),
+                (["--y", "temp4"],
+                 "Temp5", False),
+                (["--y", "temp4", "--raw-labels"],
+                 "temp4", True),
+            ):
+                with self.subTest(summary_arguments=arguments):
+                    exc, render, _stdout, _stderr = self.run_main(
+                        plot_sum,
+                        [str(summary_path), *arguments],
+                        "plot_summary",
+                    )
+                    self.assertIsNone(exc)
+                    self.assertEqual(render.call_args.args[4], title)
+                    self.assertEqual(
+                        render.call_args.kwargs["raw_labels"], raw
+                    )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--y", "freq", "--raw-labels",
+                 "--cpu", "0"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(
+                render.call_args.args[5], "CPU freq"
+            )
+            self.assertTrue(render.call_args.kwargs["raw_labels"])
+
+    def test_summary_comparison_strict_fields_and_no_common_fields(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+
+            def summary(root, name, values):
+                return self.write_json(root, name, [{
+                    "schema_version": 9, "interval": 1,
+                    "timestamp": self.BASE,
+                    "summary": values,
+                }])
+
+            full = summary(
+                root, "full.json",
+                {"freq": 2200.0, "temp0": 45.0, "power00": 100_000.0},
+            )
+            gap = summary(
+                root, "gap.json",
+                {"freq": 2100.0, "power00": 110_000.0},
+            )
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(full), str(gap), "--y", "temp0", "--y2", "power00",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertIn("Unknown field 'temp0'", str(exc))
+            self.assertFalse(render.called)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(full), str(gap), "--preset", "temp",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertIn(
+                "does not contain any summary temperature field", str(exc)
+            )
+            self.assertFalse(render.called)
+
+            exc, render, _stdout, stderr = self.run_main(
+                plot_sum,
+                [str(full), str(gap), "--common-fields", "--preset", "freq",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertEqual(exc.code, 2)
+            self.assertIn(
+                "unrecognized arguments: --common-fields", stderr
+            )
+            self.assertFalse(render.called)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(full), str(gap), "--y", "freq", "--y2", "power00",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[2], ["freq"])
+            self.assertEqual(args[3], ["power00"])
+            self.assertEqual(args[5], "Freq vs Power1 — comparison")
+            self.assertFalse(render.call_args.kwargs["raw_labels"])
+
+            more_power = summary(
+                root, "more-power.json",
+                {"freq": 2200.0, "power00": 100_000.0,
+                 "power01": 101_000.0},
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(full), str(more_power), "--preset", "power",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertIn("resolves to different fields", str(exc))
+            self.assertFalse(render.called)
+
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(full), str(gap), "--preset", "freq",
+                 "--label", "A", "--label", "B"],
+                "plot_summary_comparison",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[2], ["freq"])
+            self.assertEqual(args[3], [])
+            self.assertEqual(args[5], "Freq — comparison")
+
+    def test_cpu_comparison_inventory_warning_and_alignment(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+
+            def cpu(name, cpu_ids, *, sparse=False, offset=0):
+                rows = []
+                for cpu_id in cpu_ids:
+                    row = {
+                        "cpu": cpu_id, "package": 0,
+                        "core": cpu_id, "node": 0,
+                        "busy_percent": 10.0 + cpu_id,
+                    }
+                    if not (sparse and cpu_id == 1):
+                        row["freq"] = 2000.0 + cpu_id
+                    rows.append(row)
+                return self.write_json(
+                    root, name,
+                    self.cpu_export(
+                        rows, timestamp=self.BASE + offset,
+                        timestamp_ns=(self.BASE + offset) * self.NS,
+                    ),
+                )
+
+            before = cpu("before.json", [0, 1, 2])
+            after = cpu("after.json", [1, 2, 3], offset=100)
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu,
+                [str(before), str(after), "--y", "freq",
+                 "--label", "before", "--label", "after"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsNone(exc)
+            args = render.call_args.args
+            self.assertEqual(args[2], [1, 2])
+            self.assertEqual(args[6], "CPU Freq — comparison")
+            self.assertNotIn("notes", render.call_args.kwargs)
+            self.assertEqual(render.call_args.kwargs["align"], "elapsed")
+            self.assertIn(
+                "Warning: comparison uses only CPUs present in every input "
+                "(1,2)",
+                stderr,
+            )
+
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu,
+                [str(before), str(after), "--y", "freq",
+                 "--cpu", "0-3", "--align", "wall",
+                 "--label", "before", "--label", "after"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[2], [1, 2])
+            self.assertEqual(render.call_args.kwargs["align"], "wall")
+            self.assertNotIn("notes", render.call_args.kwargs)
+            self.assertIn(
+                "requested CPU IDs not present in", stderr
+            )
+
+            sparse_a = cpu("sparse-a.json", [0, 1], sparse=True)
+            sparse_b = cpu("sparse-b.json", [0, 1], sparse=True)
+            exc, render, _stdout, stderr = self.run_main(
+                plot_cpu,
+                [str(sparse_a), str(sparse_b), "--y", "freq",
+                 "--label", "A", "--label", "B"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsNone(exc)
+            self.assertEqual(render.call_args.args[2], [0])
+            self.assertNotIn("notes", render.call_args.kwargs)
+            self.assertIn(
+                "skipping CPUs with no numeric 'freq' data in any input: 1",
+                stderr,
+            )
+
+    def test_stats_summary_and_cpu_ranking(self):
+        self.assertEqual(
+            plot_core.nearest_rank_percentile([1, 2, 3, 4, 5], 0.95), 5
+        )
+        self.assertEqual(
+            plot_core.nearest_rank_percentile(
+                [float(value) for value in range(1, 101)], 0.95
+            ),
+            95.0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary_path = self.write_json(
+                root, "summary.json",
+                [
+                    {
+                        "schema_version": 9, "interval": index,
+                        "timestamp": self.BASE + index,
+                        "timestamp_ns": (self.BASE + index) * self.NS,
+                        "summary": {
+                            "freq": 2200.0 + index * 10,
+                            "power00": 100000.0 + index * 100,
+                            "power02": 120000.0 + index * 100,
+                            "temp0": 45.0 + index,
+                            "temp4": 49.0 + index,
+                            "temp15": 60.0 + index,
+                        },
+                    }
+                    for index in range(1, 6)
+                ],
+            )
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--y", "freq", "--stats"],
+                "plot_summary",
+            )
+            self.assertIsNone(exc)
+            self.assertIn(
+                "stats: 5 samples, 2026-03-28 02:40:01..2026-03-28 02:40:05",
+                stdout,
+            )
+            self.assertIn(
+                "Freq: n=5, min=2210, avg=2230, max=2250, p95=2250, "
+                "peak=2026-03-28 02:40:05 (2250)",
+                stdout,
+            )
+            self.assertIn("wrote ", stdout)
+
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--preset", "throttle", "--stats"],
+                "plot_summary_panels",
+            )
+            self.assertIsNone(exc)
+            for field in (
+                "Freq:", "Temp1:", "Temp5:", "Temp16:",
+                "Power1:", "Power3:",
+            ):
+                self.assertIn(field, stdout)
+            self.assertIn("Temp1: n=5, min=46, avg=48, max=50", stdout)
+            self.assertIn("Temp16: n=5, min=61, avg=63, max=65", stdout)
+            self.assertIn("min=100100", stdout)
+            self.assertIn("Power3: n=5, min=120100", stdout)
+
+            cpu_path = self.write_json(
+                root, "cpus.json",
+                self.cpu_export([
+                    {
+                        "cpu": cpu, "package": 0, "core": cpu, "node": 0,
+                        "freq": 2000.0 + cpu,
+                        "busy_percent": 50.0 - cpu * 5.0,
+                    }
+                    for cpu in range(10)
+                ]),
+            )
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--preset", "busy", "--top", "4",
+                 "--stats"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertIn("Top CPUs by Busy% (avg):", stdout)
+            self.assertIn("1. CPU 0:", stdout)
+            self.assertIn("2. CPU 1:", stdout)
+            self.assertIn("Not shown: CPU 4,CPU 5,CPU 6,CPU 7,CPU 8,CPU 9",
+                          stdout)
+
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--preset", "hotspot", "--stats"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            self.assertIn("Top CPUs by Busy% (max):", stdout)
+            self.assertIn("Not shown: CPU 8,CPU 9", stdout)
+            self.assertIn("Secondary Freq for the same CPUs:", stdout)
+
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--group-by", "core", "--y", "busy_percent",
+                 "--aggregate", "max", "--top", "2", "--stats"],
+                "plot_group_series",
+            )
+            self.assertIsNone(exc)
+            self.assertIn(
+                "Top groups by Busy% (avg of max aggregates):", stdout
+            )
+            self.assertIn("Pkg 0 / Core 0", stdout)
+            self.assertIn("Not shown:", stdout)
+
+            exc, _render, stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), str(cpu_path), "--y", "freq",
+                 "--cpu", "0-1", "--label", "before",
+                 "--label", "after", "--stats"],
+                "plot_cpu_comparison",
+            )
+            self.assertIsNone(exc)
+            self.assertIn("stats [before]:", stdout)
+            self.assertIn("stats [after]:", stdout)
+            self.assertIn("Freq by CPU:", stdout)
 
     def test_sparse_markers_and_axis_ranges_without_matplotlib(self):
         class FakeXAxis:
@@ -2691,9 +4455,21 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 self.locator = locator
                 self.tz = tz
 
+        class FakeSecondLocator:
+            def __init__(self, interval=None, tz=None):
+                self.interval = interval
+                self.tz = tz
+
+        class FakeDateFormatter:
+            def __init__(self, fmt, tz=None):
+                self.fmt = fmt
+                self.tz = tz
+
         class FakeMdates:
             AutoDateLocator = FakeLocator
             ConciseDateFormatter = FakeFormatter
+            SecondLocator = FakeSecondLocator
+            DateFormatter = FakeDateFormatter
 
         def plot_one(values, **kwargs):
             axis = FakeAxis()
@@ -2746,9 +4522,11 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             axis.xlim,
             (stamp - timedelta(seconds=1), stamp + timedelta(seconds=1)),
         )
-        self.assertIsInstance(axis.xaxis.locator, FakeLocator)
-        self.assertIsInstance(axis.xaxis.formatter, FakeFormatter)
+        self.assertIsInstance(axis.xaxis.locator, FakeSecondLocator)
+        self.assertIsInstance(axis.xaxis.formatter, FakeDateFormatter)
+        self.assertEqual(axis.xaxis.locator.interval, 1)
         self.assertEqual(axis.xaxis.locator.tz, plus_eight)
+        self.assertEqual(axis.xaxis.formatter.fmt, "%Y-%m-%d %H:%M:%S")
         self.assertEqual(axis.xaxis.formatter.tz, plus_eight)
 
         axis = FakeAxis()
@@ -2756,6 +4534,32 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
             axis, [stamp, stamp + timedelta(seconds=1)], FakeMdates
         )
         self.assertIsNone(axis.xlim)
+        self.assertIsInstance(axis.xaxis.locator, FakeSecondLocator)
+        axis = FakeAxis()
+        plot_render.configure_time_axis(
+            axis, [stamp, stamp + timedelta(seconds=6)], FakeMdates
+        )
+        self.assertIsInstance(axis.xaxis.locator, FakeLocator)
+        self.assertIsInstance(axis.xaxis.formatter, FakeDateFormatter)
+        self.assertEqual(axis.xaxis.formatter.fmt, "%H:%M:%S")
+        self.assertEqual(axis.xaxis.formatter.tz, plus_eight)
+
+        axis = FakeAxis()
+        plot_render.configure_time_axis(
+            axis, [stamp, stamp + timedelta(minutes=11)], FakeMdates
+        )
+        self.assertIsInstance(axis.xaxis.locator, FakeLocator)
+        self.assertIsInstance(axis.xaxis.formatter, FakeFormatter)
+
+        class LegacyMdates:
+            AutoDateLocator = FakeLocator
+            ConciseDateFormatter = FakeFormatter
+
+        axis = FakeAxis()
+        plot_render.configure_time_axis(axis, [stamp], LegacyMdates)
+        self.assertIsInstance(axis.xaxis.locator, FakeLocator)
+        self.assertIsInstance(axis.xaxis.formatter, FakeFormatter)
+
         axis = FakeAxis()
         plot_render.configure_time_axis(axis, [stamp, stamp], FakeMdates)
         self.assertEqual(
@@ -2774,6 +4578,127 @@ class PlotBehaviorRegressionTests(unittest.TestCase):
                 plot_render.configure_time_axis(axis, x_values, FakeMdates)
                 self.assertIsNone(axis.xlim)
 
+    def test_last_samples_cli_trims_after_filters(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            summary_path = self.write_json(
+                root,
+                "summary.json",
+                [
+                    {
+                        "schema_version": 9,
+                        "interval": index,
+                        "timestamp": self.BASE + index,
+                        "timestamp_ns": (self.BASE + index) * self.NS,
+                        "summary": {
+                            "freq": 2000.0 + index,
+                            "busy_percent": 10.0 + index,
+                        },
+                    }
+                    for index in range(1, 7)
+                ],
+            )
+            for arguments, expected in (
+                (["--y", "freq", "--last", "2"], [2005.0, 2006.0]),
+                (
+                    ["--y", "freq", "--sample-range", "2:6",
+                     "--last", "2"],
+                    [2005.0, 2006.0],
+                ),
+                (
+                    ["--y", "freq", "--last", "10"],
+                    [2001.0, 2002.0, 2003.0, 2004.0, 2005.0, 2006.0],
+                ),
+            ):
+                with self.subTest(arguments=arguments):
+                    exc, render, _stdout, _stderr = self.run_main(
+                        plot_sum,
+                        [str(summary_path), *arguments],
+                        "plot_summary",
+                    )
+                    self.assertIsNone(exc)
+                    series = render.call_args.args[0]
+                    self.assertEqual(
+                        [row["freq"] for row in series.rows], expected
+                    )
+                    self.assertEqual(len(series.x_values), len(expected))
+
+            exc, render, _stdout, stderr = self.run_main(
+                plot_sum,
+                [str(summary_path), "--y", "freq", "--last", "0"],
+                "plot_summary",
+            )
+            self.assertIsInstance(exc, SystemExit)
+            self.assertIn("positive integer", stderr)
+            self.assertFalse(render.called)
+
+            cpu_path = self.write_json(
+                root,
+                "cpus.json",
+                [
+                    {
+                        "schema_version": 9,
+                        "interval": index,
+                        "timestamp": self.BASE + index,
+                        "timestamp_ns": (self.BASE + index) * self.NS,
+                        "cpus": [{
+                            "cpu": 0,
+                            "package": 0,
+                            "core": 0,
+                            "node": 0,
+                            "freq": 2000.0 + index,
+                            "busy_percent": 10.0 + index,
+                        }],
+                    }
+                    for index in range(1, 7)
+                ],
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_cpu,
+                [str(cpu_path), "--y", "freq", "--last", "2"],
+                "plot_cpu_series",
+            )
+            self.assertIsNone(exc)
+            series = render.call_args.args[0]
+            self.assertEqual(
+                [sample[0]["freq"] for sample in series.samples],
+                [2005.0, 2006.0],
+            )
+            self.assertEqual(len(series.x_values), 2)
+
+            second_path = self.write_json(
+                root,
+                "summary2.json",
+                [
+                    {
+                        "schema_version": 9,
+                        "interval": index,
+                        "timestamp": self.BASE + index,
+                        "timestamp_ns": (self.BASE + index) * self.NS,
+                        "summary": {"freq": 3000.0 + index},
+                    }
+                    for index in range(1, 5)
+                ],
+            )
+            exc, render, _stdout, _stderr = self.run_main(
+                plot_sum,
+                [
+                    str(summary_path), str(second_path),
+                    "--preset", "freq", "--last", "2",
+                ],
+                "plot_summary_comparison",
+            )
+            self.assertIsNone(exc)
+            series_list = render.call_args.args[0]
+            self.assertEqual(
+                [row["freq"] for row in series_list[0].rows],
+                [2005.0, 2006.0],
+            )
+            self.assertEqual(
+                [row["freq"] for row in series_list[1].rows],
+                [3003.0, 3004.0],
+            )
+
 
 class PlotComparisonAndTimeWindowTests(unittest.TestCase):
     BASE = 1774665600
@@ -2788,8 +4713,11 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                 "timestamp_iso": f"2026-03-28T10:40:0{index}+08:00",
                 "summary": {
                     "freq": 2000.0 + index,
-                    "power": 100000.0 + index,
+                    "power00": 100000.0 + index,
+                    "power01": 100100.0 + index,
                     "temp0": None if index == 3 else 40.0 + index,
+                    "temp4": 50.0 + index,
+                    "temp15": 60.0 + index,
                 },
             }
             for index in range(1, 5)
@@ -2824,7 +4752,7 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
     def write_summary_csv(self, path, samples):
         lines = [
             "schema_version,interval,timestamp,timestamp_ns,timestamp_iso,"
-            "Scope,freq,power,temp0\n"
+            "Scope,freq,power00,power01,temp0,temp4,temp15\n"
         ]
         for sample in samples:
             summary = sample["summary"]
@@ -2832,7 +4760,9 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             lines.append(
                 f"9,{sample['interval']},{sample['timestamp']},"
                 f"{sample['timestamp_ns']},{sample['timestamp_iso']},SUM,"
-                f"{summary['freq']:.1f},{summary['power']:.1f},{temp}\n"
+                f"{summary['freq']:.1f},{summary['power00']:.1f},"
+                f"{summary['power01']:.1f},{temp},"
+                f"{summary['temp4']:.1f},{summary['temp15']:.1f}\n"
             )
         path.write_text("".join(lines), encoding="utf-8")
 
@@ -3040,6 +4970,8 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                         [2002.0, 2003.0, 2004.0],
                     )
                     self.assertIn("temp0", series.numeric_fields)
+                    self.assertIn("temp4", series.numeric_fields)
+                    self.assertIn("temp15", series.numeric_fields)
                     self.assertEqual(series.x_label, "time (UTC+08:00)")
                     self.assertEqual(len(series.x_values), 3)
                     self.assertTrue(all(
@@ -3054,6 +4986,8 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                     )
                     self.assertEqual(len(exact.rows), 1)
                     self.assertNotIn("temp0", exact.numeric_fields)
+                    self.assertIn("temp4", exact.numeric_fields)
+                    self.assertIn("temp15", exact.numeric_fields)
 
                     ranged = plot_sum.load_summary_series(
                         path,
@@ -3256,13 +5190,16 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             )
 
         sources = [Path("a.json"), Path("b.json")]
-        same = [summary(["freq", "power"]), summary(["freq", "power"])]
+        same = [
+            summary(["freq", "power00"]),
+            summary(["freq", "power00"]),
+        ]
         self.assertEqual(
             armstat_loader.resolve_common_field("Freq", same, sources), "freq"
         )
         with self.assertRaisesRegex(SystemExit, "Unknown field 'power'.*b.json"):
             armstat_loader.resolve_common_field(
-                "power", [summary(["power"]), summary(["freq"])], sources
+                "power", [summary(["power00"]), summary(["freq"])], sources
             )
         with self.assertRaisesRegex(SystemExit, "resolves differently"):
             armstat_loader.resolve_common_field(
@@ -3272,20 +5209,70 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             )
 
         left, right, title = plot_sum.resolve_common_preset(
-            same, sources, "power"
+            same, sources, "power", plot_sum.resolve_preset
         )
-        self.assertEqual(left, ["power"])
+        self.assertEqual(left, ["power00"])
         self.assertEqual(right, [])
-        self.assertIn("power", title)
+        self.assertEqual(title, "Power")
         with self.assertRaisesRegex(SystemExit, "different fields"):
             plot_sum.resolve_common_preset(
-                [summary(["freq", "uncore_freq"]), summary(["freq"])],
+                [summary(["freq", "uncore00"]), summary(["freq"])],
                 sources,
                 "freq",
+                plot_sum.resolve_preset,
             )
-        with self.assertRaisesRegex(SystemExit, "requires fields missing"):
+        with self.assertRaisesRegex(
+            SystemExit, "does not contain any numeric summary power field"
+        ):
             plot_sum.resolve_common_preset(
-                [summary(["power"]), summary(["freq"])], sources, "power"
+                [summary(["power00"]), summary(["freq"])], sources, "power",
+                plot_sum.resolve_preset,
+            )
+        with self.assertRaisesRegex(SystemExit, "different fields"):
+            plot_sum.resolve_common_preset(
+                [
+                    summary(["power00", "power01"]),
+                    summary(["power00"]),
+                ],
+                sources,
+                "power",
+                plot_sum.resolve_preset,
+            )
+
+        all_temps = [f"temp{index}" for index in range(16)]
+        left, right, title = plot_sum.resolve_common_preset(
+            [summary(all_temps), summary(all_temps)], sources, "temp",
+            plot_sum.resolve_preset,
+        )
+        self.assertEqual((left, right, title), (all_temps, [], "Temp"))
+        left, right, title = plot_sum.resolve_common_preset(
+            [
+                summary(["freq", "temp0", "temp4", "temp15"]),
+                summary(["freq", "temp0", "temp4", "temp15"]),
+            ],
+            sources,
+            "temp",
+            plot_sum.resolve_preset,
+        )
+        self.assertEqual(left, ["temp0", "temp4", "temp15"])
+        self.assertEqual(right, [])
+        self.assertEqual(title, "Temp")
+        with self.assertRaisesRegex(SystemExit, "different fields"):
+            plot_sum.resolve_common_preset(
+                [
+                    summary(["freq", "temp0", "temp4"]),
+                    summary(["freq", "temp0"]),
+                ],
+                sources,
+                "temp",
+                plot_sum.resolve_preset,
+            )
+        with self.assertRaisesRegex(
+            SystemExit, "does not contain any summary temperature field"
+        ):
+            plot_sum.resolve_common_preset(
+                [summary(["temp0"]), summary(["freq"])], sources, "temp",
+                plot_sum.resolve_preset,
             )
 
         cpu_same = [
@@ -3297,7 +5284,7 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
         )
         self.assertEqual(left, "freq")
         self.assertIsNone(right)
-        self.assertIn("frequency", title)
+        self.assertEqual(title, "CPU Freq")
         with self.assertRaisesRegex(SystemExit, "Unknown field 'freq'.*b.json"):
             plot_cpu.resolve_common_preset(
                 [cpus(["freq"]), cpus(["busy_percent"])], sources, "freq"
@@ -3364,6 +5351,12 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
         aligned, x_label = plot_utils.align_comparison_x_axes(
             [first, second], sources
         )
+        self.assertEqual(x_label, "elapsed time (s)")
+        self.assertEqual(aligned[0], [0.0, 1.0])
+        self.assertEqual(aligned[1], [0.0, 1.0])
+        aligned, x_label = plot_utils.align_comparison_x_axes(
+            [first, second], sources, align="wall"
+        )
         self.assertEqual(x_label, "time (UTC+08:00)")
         self.assertEqual(aligned[0], first.x_values)
         self.assertEqual(
@@ -3383,6 +5376,16 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             ),
             "sample",
         )
+        aligned, x_label = plot_utils.align_comparison_x_axes(
+            [sample_first, sample_first], sources
+        )
+        self.assertEqual(x_label, "elapsed samples")
+        self.assertEqual(aligned, [[0, 1], [0, 1]])
+        aligned, x_label = plot_utils.align_comparison_x_axes(
+            [sample_first, sample_first], sources, align="wall"
+        )
+        self.assertEqual(x_label, "sample")
+        self.assertEqual(aligned, [[1, 2], [1, 2]])
         with self.assertRaisesRegex(SystemExit, "different x-axis types"):
             plot_utils.require_comparable_x_axes(
                 [first, sample_first], sources
@@ -3394,14 +5397,14 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
         out_dir = Path("/tmp/out")
         self.assertEqual(
             plot_sum.build_output_path(
-                first, ["power"], [], preset="power"
+                first, ["power00"], [], preset="power"
             ),
             Path("/tmp/a/run__preset_power.png"),
         )
         comparison = plot_sum.build_comparison_output_path(
             [first, second],
             ["run (1)", "run (2)"],
-            ["power"],
+            ["power00"],
             [],
             preset="power",
         )
@@ -3466,14 +5469,15 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             args = render.call_args.args
             self.assertEqual([len(series.rows) for series in args[0]], [2, 2])
             self.assertEqual(args[1], ["run (1)", "run (2)"])
-            self.assertEqual(args[2], ["power"])
+            self.assertEqual(args[2], ["power00", "power01"])
             self.assertEqual(args[3], [])
             self.assertEqual(
                 args[4],
                 output_dir / "compare__run_1__vs__run_2__preset_power.png",
             )
-            self.assertEqual(args[5], "armstat summary: power (comparison)")
+            self.assertEqual(args[5], "Power — comparison")
             self.assertEqual(render.call_args.kwargs["sources"], [first, second])
+            self.assertEqual(render.call_args.kwargs["align"], "elapsed")
 
             with patch.object(
                 sys, "argv",
@@ -3492,6 +5496,21 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             self.assertEqual(args[2], ["freq"])
             self.assertEqual(args[3], ["temp0"])
             self.assertEqual(args[4], root / "custom.png")
+            self.assertEqual(args[5], "Freq vs Temp1 — comparison")
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(second),
+                    "--preset", "temp",
+                ],
+            ), patch.object(plot_sum, "plot_summary_comparison") as render:
+                self.assertEqual(plot_sum.main(), 0)
+            args = render.call_args.args
+            self.assertEqual(args[1], ["run (1)", "run (2)"])
+            self.assertEqual(args[2], ["temp0", "temp4", "temp15"])
+            self.assertEqual(args[3], [])
+            self.assertEqual(args[5], "Temp — comparison")
 
             with patch.object(
                 sys, "argv",
@@ -3515,18 +5534,33 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
         without_uncore = samples
         with_uncore = json.loads(json.dumps(samples))
         for sample in with_uncore:
-            sample["summary"]["uncore_freq"] = 1600.0
+            sample["summary"]["uncore00"] = 1600.0
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             first = root / "plain.json"
             second = root / "uncore.json"
+            with_extra_temp = json.loads(json.dumps(samples))
+            for sample in with_extra_temp:
+                sample["summary"]["temp7"] = 55.0
+            third = root / "temp.json"
             first.write_text(json.dumps(without_uncore), encoding="utf-8")
             second.write_text(json.dumps(with_uncore), encoding="utf-8")
+            third.write_text(json.dumps(with_extra_temp), encoding="utf-8")
             with patch.object(
                 sys, "argv",
                 [
                     "plot_sum.py", str(first), str(second),
                     "--preset", "freq",
+                ],
+            ):
+                with self.assertRaisesRegex(SystemExit, "different fields"):
+                    plot_sum.main()
+
+            with patch.object(
+                sys, "argv",
+                [
+                    "plot_sum.py", str(first), str(third),
+                    "--preset", "temp",
                 ],
             ):
                 with self.assertRaisesRegex(SystemExit, "different fields"):
@@ -3578,14 +5612,17 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                 args[5],
                 output_dir / "compare__first__vs__second__cpu1__freq.png",
             )
-            self.assertIsNone(args[6])
+            self.assertEqual(
+                args[6], "CPU Freq — comparison"
+            )
             self.assertEqual(render.call_args.kwargs["sources"], [first, second])
+            self.assertEqual(render.call_args.kwargs["align"], "elapsed")
 
             with patch.object(
                 sys, "argv",
                 [
                     "plot_cpu.py", str(first), str(second),
-                    "--preset", "busy", "--cpu-filter", "1",
+                    "--preset", "busy", "--cpu", "1",
                     "--label", "before", "--label", "after",
                     "--output", str(root / "custom"),
                 ],
@@ -3598,7 +5635,7 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             self.assertEqual(args[4], None)
             self.assertEqual(args[5], root / "custom.png")
             self.assertEqual(
-                args[6], "armstat CPUs: busy (comparison)"
+                args[6], "CPU Busy% — comparison"
             )
 
     def test_cpu_cli_multi_input_rejections(self):
@@ -3618,9 +5655,11 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                 (["--y", "freq", "--top", "1"], "--top is not supported"),
                 (["--y", "freq", "--rank-by", "max"],
                  "--rank-by is only meaningful together with --top"),
+                (["--preset", "hotspot"],
+                 "hotspot' preset is single-input only"),
                 (["--y", "freq", "--label", "only"], "exactly one --label"),
-                (["--y", "freq", "--cpu-filter", "0,2"], "no CPU IDs in common"),
-                (["--y", "freq", "--cpu-filter", "9"], "does not match any CPU"),
+                (["--y", "freq", "--cpu", "0,2"], "no CPU IDs in common"),
+                (["--y", "freq", "--cpu", "9"], "does not match any CPU"),
                 (["--preset", "ipc"], "Unknown field 'ipc'"),
             ]
             for arguments, message in cases:
@@ -3645,61 +5684,6 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
                 render.call_args.args[4],
                 first.with_name("first__cpu0-1_2cpus__freq.png"),
             )
-
-    def test_cpu_cli_multi_right_axis_and_many_common_cpus(self):
-        cpu_ids = tuple(range(10))
-        samples = self.cpu_samples([cpu_ids, cpu_ids])
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            first = root / "first.json"
-            second = root / "second.json"
-            first.write_text(json.dumps(samples), encoding="utf-8")
-            second.write_text(json.dumps(samples), encoding="utf-8")
-
-            # Comparisons now enforce the unified --max-cpus limit (default 8)
-            # instead of warning and continuing with ten CPUs.
-            for arguments, message in (
-                (["--y", "freq", "--y2", "busy_percent"],
-                 "10 common CPUs, exceeding --max-cpus 8"),
-                (["--y", "freq", "--y2", "busy_percent",
-                  "--max-cpus", "9"],
-                 "10 common CPUs, exceeding --max-cpus 9"),
-            ):
-                with self.subTest(arguments=arguments):
-                    with patch.object(
-                        sys, "argv",
-                        ["plot_cpu.py", str(first), str(second), *arguments],
-                    ), patch.object(
-                        plot_cpu, "plot_cpu_comparison"
-                    ) as render:
-                        with self.assertRaisesRegex(SystemExit, message):
-                            plot_cpu.main()
-                    self.assertFalse(render.called)
-
-            stderr = io.StringIO()
-            with patch.object(
-                sys, "argv",
-                [
-                    "plot_cpu.py", str(first), str(second),
-                    "--y", "freq", "--y2", "busy_percent",
-                    "--max-cpus", "10",
-                ],
-            ), patch.object(plot_cpu, "plot_cpu_comparison") as render, \
-                    patch("sys.stderr", stderr):
-                self.assertEqual(plot_cpu.main(), 0)
-            args = render.call_args.args
-            self.assertEqual(args[2], list(cpu_ids))
-            self.assertEqual(args[3], "freq")
-            self.assertEqual(args[4], "busy_percent")
-            self.assertEqual(
-                args[5],
-                root / (
-                    "compare__first__vs__second__cpu0-9_10cpus__"
-                    "freq__vs__busy_percent.png"
-                ),
-            )
-            self.assertNotIn("Warning", stderr.getvalue())
-            self.assertNotIn("consider narrowing", stderr.getvalue())
 
     def test_time_window_nanosecond_boundaries_and_field_priority(self):
         base = self.BASE
@@ -3783,7 +5767,7 @@ class PlotComparisonAndTimeWindowTests(unittest.TestCase):
             "timestamp": base,
             "timestamp_ns": sub_ns,
             "timestamp_iso": "2026-03-28T02:40:00.123456789+00:00",
-            "summary": {"freq": 2200.0, "power": 120000.0, "temp0": 45.0},
+            "summary": {"freq": 2200.0, "power00": 120000.0, "temp0": 45.0},
         }]
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "summary.json"

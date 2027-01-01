@@ -34,10 +34,24 @@ from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from plot_core import (
     FIELD_UNITS,
+    POWER_FIELDS,
+    UNCORE_FIELDS,
     flatten_dict,
     is_finite_number,
     normalize_field_name,
@@ -88,18 +102,13 @@ FIELD_ALIASES: Dict[str, str] = {
     # --- summary-scope ---
     "freq": "freq",
     "summary_freq_mhz": "freq",
-    "uncore": "uncore_freq",
-    "uncorefreq": "uncore_freq",
-    "uncoremhz": "uncore_freq",
-    "uncore_freq": "uncore_freq",
-    "power": "power",
-    "power(mw)": "power",
-    "power_mw": "power",
-    "energy": "energy",
-    "joules": "energy",
-    "energy_joules": "energy",
-    "membw": "mem_bw",
-    "mem_bw": "mem_bw",
+    "uncore": "uncore00",
+    "uncorefreq": "uncore00",
+    "uncoremhz": "uncore00",
+    "uncore_freq": "uncore00",
+    "power": "power00",
+    "power(mw)": "power00",
+    "power_mw": "power00",
     "ctxsw": "ctx_switches",
     "ctx_switches": "ctx_switches",
     "irqs": "interrupts",
@@ -110,6 +119,18 @@ FIELD_ALIASES: Dict[str, str] = {
     "temp1": "temp1",
     "temp2": "temp2",
     "temp3": "temp3",
+    "temp4": "temp4",
+    "temp5": "temp5",
+    "temp6": "temp6",
+    "temp7": "temp7",
+    "temp8": "temp8",
+    "temp9": "temp9",
+    "temp10": "temp10",
+    "temp11": "temp11",
+    "temp12": "temp12",
+    "temp13": "temp13",
+    "temp14": "temp14",
+    "temp15": "temp15",
     "vdie0": "temp0",
     "vdie1": "temp1",
     "vdie2": "temp2",
@@ -155,6 +176,17 @@ for _idx in range(8):
     FIELD_ALIASES[f"lpi-{_idx}_usage"] = f"lpi{_idx}_usage"
     FIELD_ALIASES[f"idle_state_usage{_idx}"] = f"lpi{_idx}_usage"
 
+# Uncore UID fields are selected by canonical name; legacy names above map to
+# uncore00 for compatibility with older plot invocations and CSV headers.
+for _uncore_field in UNCORE_FIELDS:
+    FIELD_ALIASES[_uncore_field] = _uncore_field
+
+# Power meters use canonical power00..power05 field IDs; legacy single-meter
+# names above map to power00 for compatibility with older plot invocations and
+# CSV headers.
+for _power_field in POWER_FIELDS:
+    FIELD_ALIASES[_power_field] = _power_field
+
 
 # ---------------------------------------------------------------------------
 # Data containers
@@ -177,6 +209,37 @@ class CpuSeriesData:
     cpu_ids: List[int]
     numeric_fields: List[str]
     available_fields: List[str] = dataclass_field(default_factory=list)
+
+
+def keep_last_samples(
+    series: Union[SeriesData, CpuSeriesData],
+    count: Optional[int],
+) -> Union[SeriesData, CpuSeriesData]:
+    """Restrict a loaded series to its last ``count`` selected samples."""
+    if count is None:
+        return series
+    if count <= 0:
+        raise ValueError("count must be a positive integer")
+    total = len(series.x_values)
+    if total <= count:
+        return series
+    start = total - count
+    if isinstance(series, CpuSeriesData):
+        return CpuSeriesData(
+            x_values=list(series.x_values[start:]),
+            x_label=series.x_label,
+            samples=list(series.samples[start:]),
+            cpu_ids=list(series.cpu_ids),
+            numeric_fields=list(series.numeric_fields),
+            available_fields=list(series.available_fields),
+        )
+    return SeriesData(
+        x_values=list(series.x_values[start:]),
+        x_label=series.x_label,
+        rows=list(series.rows[start:]),
+        numeric_fields=list(series.numeric_fields),
+        available_fields=list(series.available_fields),
+    )
 
 
 def field_candidates(series: object) -> List[str]:
@@ -875,6 +938,18 @@ def canonicalize_csv_key(key: str) -> str:
     return normalized
 
 
+_FIELD_DIGITS_RE = re.compile(r"(\d+)")
+
+
+def _field_sort_key(field: str) -> Tuple[Tuple[int, object], ...]:
+    """Sort field IDs naturally so temp2 precedes temp10."""
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in _FIELD_DIGITS_RE.split(field)
+        if part
+    )
+
+
 def collect_numeric_fields(rows_or_samples: Iterable) -> List[str]:
     seen: Dict[str, None] = {}
     for item in rows_or_samples:
@@ -891,7 +966,7 @@ def collect_numeric_fields(rows_or_samples: Iterable) -> List[str]:
                     continue
                 if is_finite_number(value):
                     seen.setdefault(key, None)
-    return sorted(seen.keys())
+    return sorted(seen.keys(), key=_field_sort_key)
 
 
 def parse_cpu_id(value: object, source: Path) -> int:
@@ -921,12 +996,12 @@ def _field_capture_hint(normalized: str, kind: Optional[str]) -> str:
             "package", "core", "node", "min", "max",
         }:
             return (
-                "CPU-only field; plot it with 'armstat-plot-cpu' and capture "
+                "CPU-only field; plot it with 'armstat-plot cpu' and capture "
                 "with '--with-cpu', '-s cpu,idle', or '-s sysstat' as needed."
             )
         if normalized.startswith("lpi") and normalized.endswith("_usage"):
             return (
-                "CPU-only idle-usage field; plot it with 'armstat-plot-cpu' "
+                "CPU-only idle-usage field; plot it with 'armstat-plot cpu' "
                 "and capture with 'armstat -s idle-usage -f json -o cpus.json' "
                 "(or -a/--all)."
             )
@@ -941,21 +1016,11 @@ def _field_capture_hint(normalized: str, kind: Optional[str]) -> str:
                 "Capture with 'armstat -S -s idle -f json -o summary.json' "
                 "(or -a/--all)."
             )
-        if normalized == "mem_bw":
-            return (
-                "Capture with 'armstat -S -s membw -f json -o summary.json' "
-                "(or -a/--all)."
-            )
         if normalized in {
             "ctx_switches", "interrupts", "soft_interrupts",
         }:
             return (
                 "Capture with 'armstat -S -s sysstat -f json -o summary.json' "
-                "(or -a/--all)."
-            )
-        if normalized == "energy":
-            return (
-                "Capture with 'armstat -S -s energy -f json -o summary.json' "
                 "(or -a/--all)."
             )
         if normalized == "ipc":
@@ -970,13 +1035,15 @@ def _field_capture_hint(normalized: str, kind: Optional[str]) -> str:
                 "'armstat -S -s pmu -f json -o summary.json' "
                 "(PMU access required)."
             )
-        if normalized in {"freq", "uncore_freq", "power", "busy_percent"}:
+        if normalized in {
+            "freq", "busy_percent", *POWER_FIELDS, *UNCORE_FIELDS,
+        }:
             return "Capture with 'armstat -S -f json -o summary.json'."
         return ""
     if kind == "cpu":
         if normalized in {
-            "power", "energy", "mem_bw", "ctx_switches", "interrupts",
-            "soft_interrupts", "uncore_freq", "total_busy_percent",
+            *POWER_FIELDS, "ctx_switches", "interrupts",
+            "soft_interrupts", *UNCORE_FIELDS, "total_busy_percent",
             "any_busy_min_percent", "any_busy_max_percent",
         }:
             extra = (
@@ -984,7 +1051,7 @@ def _field_capture_hint(normalized: str, kind: Optional[str]) -> str:
                 if normalized == "interrupts" else ""
             )
             return (
-                "Summary-only field; plot it with 'armstat-plot-summary' and "
+                "Summary-only field; plot it with 'armstat-plot summary' and "
                 "a summary export." + extra
             )
         if normalized.startswith("lpi") and normalized.endswith("_usage"):
@@ -1077,7 +1144,12 @@ def resolve_field_name(requested: str, available_fields: Iterable[str],
             )
     elif temperature_request:
         if available_temp:
-            temp_options = sorted(available_temp.values())
+            temp_options = sorted(
+                available_temp.values(),
+                key=lambda field: _field_sort_key(
+                    normalize_field_name(field)
+                ),
+            )
             if len(temp_options) == 1:
                 suggestion = temp_options[0]
             else:
@@ -1088,7 +1160,7 @@ def resolve_field_name(requested: str, available_fields: Iterable[str],
         else:
             hint_parts.append(
                 "Temperature is a summary-only field; use "
-                "'armstat-plot-summary --preset temp' with a summary export"
+                "'armstat-plot summary --preset temp' with a summary export"
                 + (
                     " that captures temperature sensors."
                     if kind == "summary" else "."
@@ -1337,7 +1409,8 @@ def _finish_summary_series(rows: List[Dict[str, object]],
         rows=rows,
         numeric_fields=collect_numeric_fields(rows),
         available_fields=(
-            sorted(available_fields) if available_fields is not None else []
+            sorted(available_fields, key=_field_sort_key)
+            if available_fields is not None else []
         ),
     )
 
@@ -1357,7 +1430,8 @@ def _finish_cpu_series(samples: List[Dict[int, Dict[str, object]]],
         cpu_ids=sorted(cpu_ids),
         numeric_fields=collect_numeric_fields(samples),
         available_fields=(
-            sorted(available_fields) if available_fields is not None else []
+            sorted(available_fields, key=_field_sort_key)
+            if available_fields is not None else []
         ),
     )
 

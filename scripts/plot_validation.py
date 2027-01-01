@@ -116,10 +116,22 @@ def require_comparable_x_axes(series_list: Sequence[XSeries],
 def align_comparison_x_axes(
     series_list: Sequence[XSeries],
     sources: Optional[Sequence[Path]] = None,
+    align: str = "elapsed",
 ) -> Tuple[List[List[object]], str]:
-    """Return plot-ready x values sharing the first input's timezone."""
+    """Return plot-ready x values aligned by elapsed time or wall clock."""
+    if align not in ("elapsed", "wall"):
+        raise ValueError(f"Unsupported comparison alignment '{align}'.")
     kind = require_comparable_x_axes(series_list, sources)
     if kind == "time":
+        if align == "elapsed":
+            aligned = []
+            for series in series_list:
+                origin = series.x_values[0]
+                aligned.append([
+                    (value - origin).total_seconds()
+                    for value in series.x_values
+                ])
+            return aligned, "elapsed time (s)"
         target_timezone = series_list[0].x_values[0].tzinfo
         aligned = [
             [
@@ -129,6 +141,12 @@ def align_comparison_x_axes(
             for series in series_list
         ]
         return aligned, series_list[0].x_label
+    if align == "elapsed":
+        aligned = [
+            [value - series.x_values[0] for value in series.x_values]
+            for series in series_list
+        ]
+        return aligned, "elapsed samples"
     return [list(series.x_values) for series in series_list], series_list[0].x_label
 
 

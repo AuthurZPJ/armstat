@@ -61,7 +61,7 @@ serialize`：采集读取原始样本，聚合计算区间增量、百分比和�
 | JSON Schema 与生成器 | `schemas/`（五个 schema 与 `README.md`）、`scripts/generate_schemas.py`；`make schemas` / `make schema-check` |
 | MCP 适配器 | `scripts/armstat_mcp.py`，安装为 `armstat-mcp`；基于 list/probe/capture/bundle 的 stdio JSON-RPC 工具 |
 | 序列化与 schema | `src/output/formatter_{text,json,csv,raw}.c`、`formatter_machine.c`、`formatter_section.c`；契约版本在 `scripts/plot_core.py`，加载器在 `scripts/armstat_loader.py`；schema 在 `schemas/` |
-| 采样与平台 | `src/core/`（collector、sample cache、aggregator、CPU 清单、采样时刻）；`src/platform/`（PMU、cpufreq、cpuidle、功耗、内存带宽、sysstat、拓扑、sysfs） |
+| 采样与平台 | `src/core/`（collector、sample cache、aggregator、CPU 清单、采样时刻）；`src/platform/`（PMU、cpufreq、cpuidle、功耗、sysstat、拓扑、sysfs） |
 | 导出加载与绘图 | `scripts/armstat_loader.py`、`plot_core.py`、`plot_validation.py`、`plot_cli.py`、`plot_render.py`；入口 `plot_sum.py`/`plot_cpu.py`；`plot_utils.py` 为兼容门面 |
 | 验证 | `tests/`、`Makefile`、`.github/workflows/ci.yml` |
 
@@ -84,7 +84,7 @@ serialize`：采集读取原始样本，聚合计算区间增量、百分比和�
 |---|---|
 | 启动/重建 | CPU 成员、拓扑、传感器、空闲状态名称、PMU 元数据 |
 | 慢速刷新 | 频率上下限、governor、boost、cpuidle disable 标志 |
-| 每区间 | 所选频率、Busy/Idle、LPI、功耗、温度、带宽与 PMU 输入 |
+| 每区间 | 所选频率、Busy/Idle、LPI、功耗、温度与 PMU 输入 |
 
 慢速数据先全量刷新，之后在快速快照完成后按滚动 CPU 游标刷新。按
 `所选 CPU 数 / 5秒` 累积刷新额度，短区间可以不刷新。确认共享同一 cpufreq
@@ -104,7 +104,7 @@ policy 目录的 CPU 共用 Min/Max/Governor 读取与缓存；当前频率仍�
 （驻留不需要 usage，usage 也不需要 time）；没有 LPI 需求时不初始化 cpuidle，
 也不发出其可用性告警；`--probe` 的能力发现不受 `-s`/`-H` 限制。
 cpufreq/cpuidle 的 FD 缓存与 procstat 流缓存减少重复打开和解析；频率采集区分
-当前频率、uncore 和各配置字段。计数器 FD 预算扣除已打开的 PMU/继承描述符，并
+当前 CPU 频率、各 uncore UID 和各配置字段。计数器 FD 预算扣除已打开的 PMU/继承描述符，并
 预留 64 个运行时槽位；超出缓存预算的计数器使用临时描述符。缺失或无权限的计数器
 路径按 250 ms 到 5 s 退避重试，CPU 重建时清空退避；schedstat 失败时每轮只尝试
 一次。不能输出的 CPU/插槽层级不构造记录。采样前会尝试降低自身 nice 值，失败
@@ -121,53 +121,106 @@ cpufreq/cpuidle 的 FD 缓存与 procstat 流缓存减少重复打开和解析�
 | `Freq` | CPU `cpufreq/cpuinfo_cur_freq` | kHz / 1000 → MHz；当前采样值 |
 | `Min`、`Max` | `scaling_min_freq`、`scaling_max_freq` | kHz / 1000 → MHz；配置上下限 |
 | `Governor`、`Boost` | `scaling_governor`、每 CPU 或全局 `cpufreq/boost` | 缓存字符串/布尔值 |
-| `UncoreFreq` | 唯一匹配的 `/sys/class/devfreq/<device>/cur_freq` | Hz / 1000000 → MHz；仅汇总 |
-| `Idle%`（procstat） | 每 CPU `/proc/stat` idle + iowait | 将 `Δ` 从 USER_HZ tick 换成微秒，再 `/ T_us * 100` |
-| `IOWait%` | 每 CPU `/proc/stat` iowait | 将 `Δ` 换成微秒，再 `/ T_us * 100` |
-| `Busy%` | 利用率策略 | `100 - Idle%`；schedstat 使用运行时间 `Δ / elapsed_ns * 100` |
-| `TotlBusy%` | 有效所选 CPU 的 `Busy%` | 有效所选 CPU 的 `Busy%` 之和 → 0..N*100（N 为有效所选 CPU 数）；仅汇总；turbostat `Totl%C0` 的软件近似 |
-| `AnyBusyMin%`、`AnyBusyMax%` | 有效所选 CPU 的 `Busy%` | 至少一个有效所选 CPU 忙碌的严格上下界：`max(有效所选 CPU Busy%)` 与 `min(100, TotlBusy%)`；仅汇总 |
+| `Uncore00`–`Uncore03` | 按 ACPI UID 匹配 `/sys/class/devfreq/HISI04F1:00`–`:03/cur_freq`；旧式关键词 devfreq 填充剩余 UID 槽位 | Hz / 1000000 → MHz；仅汇总；当前点采样；最多 4 个 UID 槽位 |
+| `Idle%`（procstat） | 每 CPU `/proc/stat` idle + iowait | 将 `Δ` 从 USER_HZ tick 换成微秒，再 `/ T_us * 100`；超出区间的增量会被截断到区间；schedstat 从任务运行时间推导 Idle |
+| `IOWait%` | 每 CPU `/proc/stat` iowait | 将 `Δ` 换成微秒，再 `/ T_us * 100`；超出区间会截断；内核 iowait 不可靠且可能回退；有效集合/分母独立于 Idle/Busy |
+| `Busy%` | 利用率策略 | `100 - Idle%`；procstat Busy 是非空闲补集（含 steal 及已计入 user/nice 的 guest，排除 idle/iowait）；schedstat 使用截断后的运行时间 `Δ / elapsed_ns * 100` |
+| `TotlBusy%` | 有效所选 CPU 的 `Busy%` | 有效所选 CPU 的 `Busy%` 之和 → 0..N*100（N 为有效所选 CPU 数）；仅汇总；turbostat `Totl%C0` 的软件近似，不是硬件 C0 |
+| `AnyBusyMin%`、`AnyBusyMax%` | 有效所选 CPU 的 `Busy%` | procstat 模式下至少一个有效所选 CPU 忙碌的保证上下界（可能很松）：`max(有效所选 CPU Busy%)` 与 `min(100, TotlBusy%)`；仅汇总；不是时间最小/最大值，schedstat 模式下不适用 |
 | `LPI-N`、`LPI-N_usage` | CPU `cpuidle/stateN/time`、`usage` | `Δtime_us / T_us * 100`；`Δusage / T_s` |
-| `Power` | 唯一 `power_meter/power1_average` 传感器 | 两端功耗采样值的平均，mW；汇总字段 |
-| `Energy` | 由功耗推导 | `Power_mW * T_s / 1000` → 区间 J |
-| `temp_vdie0` ... `temp_vdie3` | 下述温度策略 | 汇总槽位 0–3；毫摄氏度 / 1000 → °C |
-| `MemBW` | 唯一 `/sys/class/memory/mem*/mem_bytes_read` | `Δbytes / T_s / 1024²` → MiB/s |
+| `power00`–`power05`（`power1`–`power6` 或已发现的 `power1_label`） | 最多 6 个暴露 `power1_average`（`hwmonX/` 或 `hwmonX/device/`）的 `power_meter` hwmon 设备，按 hwmon 数字序号排序 | 每表计两端功耗采样值的平均，mW；仅汇总；更多候选只进 probe |
+| `temp0` ... `temp15` | 下述温度发现 | 汇总槽位 0–15；毫摄氏度 / 1000 → °C |
 | `CtxSw`、`IRQs`、`SoftIRQs` | `/proc/stat` ctxt、intr、softirq（汇总层级） | `Δ` → count/interval；全局计数器 |
 | `IRQ`（`cpu_irq`） | 每 CPU `/proc/interrupts` 列 | 对该 CPU 的每 CPU 列在各中断行求和；`Δ` → count/interval；见[每 CPU IRQ](#每-cpu-irq) |
 | PMU、`IPC` | 每 CPU perf 事件组 | 缩放后的区间计数；`instructions / cycles` |
 
-SUM/插槽频率是当前有效 CPU 样本的平均，不是区间平均或忙碌频率。Energy 用
-两端平均估算采样信号的区间能量，不是硬件能量计数器或累计值。系统和 PMU
-计数不是每秒速率；显示精度也不代表传感器精度。
+SUM/插槽频率是当前有效 CPU 样本的平均，不是区间平均或忙碌频率。每个功耗
+表计各自报告端点平均功耗（mW）；它是采样的硬件平均值，不是累计能量计数器，
+armstat 也不推导区间焦耳。系统和 PMU 计数不是每秒速率；显示精度也不代表传感器
+精度。
 
-汇总温度字段使用稳定 ID `temp_vdie0`–`temp_vdie3` 与 JSON/CSV key
-`temp0`–`temp3`；运行时文本表头使用下文所述的传感器 label。稳定 ID 与机器 key
-不随传感器 label 变化。
+armstat 不报告 MemBW。原 `mem_bw` 字段依赖非主线、厂商 BSP 专有的
+`/sys/class/memory/mem*/mem_bytes_read` 接口（只读，且不适用于多实例 `unique`）；
+主线 DDRC/CMN PMU 替代方案未实现。`-s membw`、`-s mem`、`-s mem_bw`、`-H membw`
+与 `-s all,membw` 都是未知项；区间、probe、raw dump 与绘图输出不再暴露内存带宽。
+
+汇总温度字段是 16 个仅汇总、常用的摄氏度槽位 `temp0`–`temp15`，字段 ID、
+JSON key 与 CSV key 均为 `temp0`–`temp15`；静态标签为 `temp1`–`temp16`，运行时
+文本表头使用下文所述的已发现传感器 label（缺省回退 `temp1`–`temp16`）。稳定 ID
+与机器 key 不随传感器 label 变化。区间 JSON/CSV 只携带数值温度；槽位、label、
+来源与路径是 `--probe` 报告的发现元数据（`-D` 的传感器表也显示槽位、label 与
+来源路径）。
+
+uncore UID 字段是各设备独立的点采样（`uncore00`–`uncore03`）；不跨 UID 平均，
+不由 CPU 频率推导，也不受 `-c` 过滤。
+
+功耗字段是各表计独立的汇总槽位（`power00`–`power05`）。文本表头优先使用已发现
+的 hwmon `power1_label`，否则按槽位回退 `power1`–`power6`（清理并截断到 31
+字节，重复 label 追加 `#2` 风格后缀）；JSON/CSV key 固定为 `power00`–`power05`。
+它们不跨表计平均，也不受 `-c` 过滤。不存在 Energy 字段、`energy` 列组或
+`-J`/`--joules` 选项。
 
 ### Busy/Idle 与 LPI
 
-Auto/procstat 对所有所选 CPU 使用 `/proc/stat`，包括 `nohz_full` CPU。
-有效利用率在 0–100 之间，满足 `Idle% + Busy% = 100`。Procstat 的 Idle 包含
-iowait，因此它已从 Busy 中排除。Schedstat 从任务运行时间推导 Idle；此模式下
-IOWait 仍是独立 procstat 观察值，不保证是该 Idle 的子集。
+**Procstat 记账。** `--busy-source auto` 与 `procstat` 读取每 CPU `/proc/stat`
+`cpuN` 的 `user nice system idle iowait` 字段（其余字段不读取）。armstat 令
+`idle = idle + iowait`，因此
+`Idle% = Δ(idle+iowait) / Δt * 100`、`Busy% = 100 - Idle%`。所以 `Busy%` 是
+非空闲补集：包含 `user`、`nice`、`system`、`irq`、`softirq`、`steal`，以及
+`guest`/`guest_nice`（guest 时间已计入 `user`/`nice`，不会重复相加），不包含
+`idle` 与 `iowait`。在虚拟机上 `steal` 会出现在 `Busy%` 中：Busy% 表示“未空闲”
+而非“正在执行”，不能与 turbostat 的硬件 C0 `Busy%` 直接比较。`auto` 当前始终
+选择 procstat，包括 `nohz_full` CPU；nohz_full mask 只用于 `--probe` 的
+`nohz_full_cpus` 计数，不改变数据源选择。
 
-`TotlBusy%`、`AnyBusyMin%` 与 `AnyBusyMax%` 是由同一组每 CPU `Busy%` 推导的
-汇总层级软件统计。`TotlBusy%` 对有效所选 CPU 求和（范围 `0..N*100`，N 为有效
-所选 CPU 数）；`AnyBusyMin%` 是有效所选 CPU `Busy%` 的最大值；`AnyBusyMax%` 是
-`min(100, TotlBusy%)`。至少一个有效所选 CPU 忙碌的时间占比位于这两个严格边界
-之间。
-只有 `Busy%` 有效的 CPU 参与；没有任何所选 CPU 有有效值时，三个字段都不可用
-（`-`、`null` 或空）。它们在软件中近似 turbostat `Totl%C0`。turbostat
-`Any%C0` 则读取 Intel 包级 MSR `MSR_PKG_ANY_CORE_C0_RES`；ARM64 没有通用等价物，
-因此 armstat 不伪造单一精确 Any 值，而是报告上下界。这些字段非常用且仅汇总：
-默认、`-S` 与 `--with-cpu` 不包含，`-s idle`、`-a`/`--all`/`-s all` 与
-`-S -s idle` 按选择包含。
+**有效性与截断、短区间。** 每 CPU 的 idle、iowait 或运行时间增量只在连续读数
+单调且有效时使用；否则该分量本区间不可用，下一采样重新建立基线。`USER_HZ`
+取自 `sysconf(_SC_CLK_TCK)`（通常为 100，即一个 tick 为 10 ms）。换算后的增量
+若超过测量区间，会被截断到区间长度：超区间的 idle 增量可导致
+`Idle% = 100`/`Busy% = 0`，超区间的 iowait 增量可导致 `IOWait% = 100`，超区间
+的 schedstat 运行时间增量会导致 `Busy% = 100`/`Idle% = 0`。只有换算溢出或
+`USER_HZ` 非法才会使换算不可用。`delta_us` 是两次 snapshot 开始时间之差，而
+procfs 在采集路径中更晚读取，因此短区间同时受量化和读取偏移影响；稳定值建议
+使用约一秒区间。在 NO_HZ/dyntick 记账下，`/proc/stat` 的 idle/iowait 可能偏离
+墙钟时间（例如 idle 被多计），截断会把它表现为一个看似完全空闲的区间。
 
-显式 schedstat 用于诊断：运行时间在任务切换时结算，仍在执行的时间可能遗漏。
-读取器接受版本 10–17，要求 CPU 行含九个字段，以第七字段作为运行时间；不支持
-或不合法的记录按 CPU 回退到 procstat。`task-clock` 是同一路径的别名。
-短 procstat 区间受 USER_HZ 精度影响；jiffy 增量无法安全换算为微秒时显示不可用。
-内核记账路径见
+**IOWait%。** `IOWait%` 是独立的每 CPU `/proc/stat` `iowait` 增量。内核文档
+明确说明 iowait 不可靠且可能减小；armstat 对 iowait 单调性的检查独立于 idle，
+summary/package 的 IOWait 也使用各自的有效 CPU 集合与分母。因此 IOWait 可能在
+Idle/Busy 不可用时仍可用，summary/package 的 IOWait 不保证是 Idle 的子集（可以
+超过 Idle）。在 procstat 模式下，同一 CPU 的 idle 与 iowait 都有效时，iowait
+属于该 CPU 的 idle 记账；schedstat 模式下 IOWait 仍是独立 procstat 观察值，
+不保证子集关系。`IOWait%` 是解释性指标，不是第三个时间分桶。
+
+**有效 CPU 分母。** Summary 与 package 的均值只对相应指标有效的 CPU 求平均；
+无效 CPU 被排除，而不是按 0 或 100 计入，因此分母可能逐区间变化，也可能小于
+tracked CPU 数。Package `CPUs`（`pkg_cpu_count`）是 tracked CPU 数，不是有效
+分母；IOWait 的有效集合也可以与 Idle/Busy 不同。
+
+**Busy 边界。** `TotlBusy%`、`AnyBusyMin%` 与 `AnyBusyMax%` 是由有效所选每
+CPU `Busy%` 推导的汇总层级软件统计。`TotlBusy%` 对有效所选 CPU 求和（范围
+`0..N*100`，N 为有效所选 CPU 数）；`AnyBusyMin%` 是有效所选 CPU `Busy%` 的
+最大值；`AnyBusyMax%` 是 `min(100, TotlBusy%)`。对于 procstat 时间占比，至少
+一个有效所选 CPU 忙碌的时间占比位于 `AnyBusyMin%` 与 `AnyBusyMax%` 之间：这是
+保证下界/上界，可能很松，不是时间维度上的最小值/最大值。schedstat 模式下
+`Busy%` 是截断后的任务运行时间比例，这些界不适用作时间占比界。只有 `Busy%`
+有效的 CPU 参与；没有任何所选 CPU 有有效值时，三个字段都不可用（`-`、`null`
+或空）。它们在软件中近似 turbostat `Totl%C0`。turbostat `Any%C0` 则读取 Intel
+包级 MSR `MSR_PKG_ANY_CORE_C0_RES`；ARM64 没有通用等价物，因此 armstat 不伪造
+单一精确 Any 值，而是报告上下界。这些字段非常用且仅汇总：默认、`-S` 与
+`--with-cpu` 不包含，`-s idle`、`-a`/`--all`/`-s all` 与 `-S -s idle` 按选择包含。
+
+**Schedstat（诊断）。** `--busy-source schedstat`（及其别名 `task-clock`）从
+`/proc/schedstat` 第 7 字段的任务运行时间推导每 CPU `Busy%`，并以补集得到
+`Idle%`；`IOWait%` 仍是独立的 procstat 观察值。运行时间在任务切换时结算，仍在
+执行的时间可能遗漏；空闲时处理的中断/软中断时间不计入，长跑任务或 `nohz_full`
+任务尤其容易被低估。运行时间增量大于测量区间时会被截断到区间（100% Busy）。
+读取器只在 CPU 行含九个数值字段时接受版本号 10–17；v15–v17 布局已验证，而字段
+数不同的旧布局（例如 v14 的 12 字段 CPU 行）会被拒绝并按 CPU 回退到 procstat。
+`/proc/schedstat` 依赖 `CONFIG_SCHEDSTATS`；缺失、不支持或非法记录按 CPU 回退到
+procstat，因此同一区间可能混用 schedstat 与 procstat CPU。`--probe` 的
+`busy_source.effective` 报告所选策略名（schedstat/task-clock 时为 `schedstat`），
+并不证明 `/proc/schedstat` 可读或没有发生回退。内核记账路径见
 [`sched_info_depart()` / `sched_info_switch()`](https://github.com/torvalds/linux/blob/bd5f485f3f026225b86573e559af0b7254ef4184/kernel/sched/stats.h)。
 
 LPI 是各状态独立的 sysfs 统计，不分配残差、不截断到 100%，默认无 `IdleGap`
@@ -184,7 +237,9 @@ CPU 不按零处理。
 
 `cpu_irq`（文本 `IRQ`、JSON/CSV `cpus[].irq`、列组 `sysstat`）是该 CPU 在
 `/proc/interrupts` 中各中断行的每 CPU 列之和的区间增量。没有完整每 CPU 计数
-列的行（包括 `ERR:`/`MIS:` 行）会被跳过；每 CPU 表头列按真实 CPU ID 匹配。
+列的行会被跳过；全局错误/漏计行按大小写不敏感方式跳过：ARM64 打印 `Err:`
+（即使只有一列 CPU 计数），x86 打印 `ERR:`/`MIS:`。ARM64 IPI 等完整每 CPU
+行会被计入。每 CPU 表头列按真实 CPU ID 匹配。
 `/proc/interrupts` 可读、表头包含所选 CPU 的列且至少有一条完整每 CPU 计数行时，
 该 CPU 的 IRQ 可用，且在可用时为非 null 值。
 
@@ -225,7 +280,7 @@ Busy/Idle 来源规则保持不变。
 `cycles,instructions`）而不带 IPC 字段。没有显式 `-s` 时，`-p` 与 `-I` 保留常用
 SUM 列并包含常用 CPU 行；有显式 `-s` 时，它们把请求的 PMU/IPC 列加到该选择。
 `-H pmu` 可隐藏原始 PMU 并保留 IPC 字段；`-H ipc` 可隐藏 IPC 字段并保留请求的
-原始 PMU。`-H all` 清空全部字段与原始 PMU 列，即使与 `-a`、`-s`、`-J`、`-I` 或
+原始 PMU。`-H all` 清空全部字段与原始 PMU 列，即使与 `-a`、`-s`、`-I` 或
 `-p` 组合，也会使正常采样启动以 `runtime.no_output_columns` 失败。自定义 `-p`
 列表 PMU 初始化失败时仍按显式 `-p` 诊断，所选原始/IPC 列保留为不可用。自动启动
 成功后，后续无效读取仍保留不可用 IPC 列，PMU 有效性变化本身不改变 CSV 列。
@@ -264,28 +319,42 @@ IPC 要求命名为 `cycles` 和 `instructions` 的有效计数且 cycles 非零
 
 ### 传感器映射与缺失数据
 
-功耗和内存带宽要求恰好一个匹配来源；零个或多个候选都保持不可用。`--probe`
-报告路径、候选数和歧义。Uncore devfreq 也要求唯一匹配来源。
+功耗发现把最多 6 个 `power_meter` hwmon 设备映射到汇总槽位 `power00`–`power05`。
+它按 hwmon 数字序号扫描 `/sys/class/hwmon/hwmon*`，要求 hwmon `name` 为
+`power_meter`，并检查 `hwmonX/` 或 `hwmonX/device/`（后者为 v6.15 之前布局）下的
+`power1_average`。前 6 个候选填入槽位 0–5；更多候选由 `--probe` 报告但不生成
+字段。label 优先取 `power1_label`（新/旧路径），否则按槽位回退 `power1`–
+`power6`，重复 label 追加 `#2`、`#3`。每个已发现槽位是仅汇总的 `powerNN` 字段，
+在其表计被发现期间存在；瞬时读取失败使值不可用。内存带宽不再被发现或暴露；原
+`/sys/class/memory/mem*/mem_bytes_read` 来源已移除。Uncore 频率则使用最多 4 个
+UID 槽位：
+`/sys/class/devfreq/HISI04F1:00`–`:03` 按 ACPI UID 00–03（`HISI04F1`）匹配；
+名称包含 `uncore`、`interconnect`、`fabric`、`noc`、`cci`、`ccn` 或 `cmn` 的
+devfreq 设备按名称排序回退填充剩余 UID 槽位。每个已发现 UID 成为一个仅汇总的
+`uncoreNN` 字段，在其 UID 来源被发现期间存在；瞬时读取失败使值为不可用。
+`--probe` 把所有匹配设备列为
+候选，包括 UID 大于 03 的 `HISI04F1` 设备和超出 4 个字段的关键词匹配；这些
+额外候选不生成字段。UID 读取属于平台数据源读取，不受 `-c` 过滤。
 
 温度发现始终使用带 label 的传感器，不依赖 NUMA 拓扑。它按数字顺序扫描
 `/sys/class/thermal/thermal_zoneN/temp`，label 取
-去空白后的 `type`，缺失回退 `thermal_zoneN`；再按数字顺序扫描
-`/sys/class/hwmon/hwmonN/tempM_input`，label 为 `<chip>/<sensor>`，其中 `<chip>`
-取 hwmon `name`（缺失回退 `hwmonN`），`<sensor>` 取 `tempM_label`（缺失回退
-`tempM`）。最多 16 个已发现传感器按该顺序填充槽位 0–15；重复 label 依次追加
-`#2`、`#3`。
-负温度保留。发现过程不把传感器分配给 CPU；温度只出现在汇总传感器槽位中，
-CPU 行不携带温度列。
+去空白后的 `type`（缺失回退 `thermal_zoneN`）；再按数字 hwmon 与通道顺序扫描
+`/sys/class/hwmon/hwmonN/tempM_input`，label 取 `tempM_label`（缺失回退
+`tempM`，不再带 `<chip>/` 前缀）。最多 16 个存在传感器按该顺序填充槽位 0–15；
+重复 label 依次追加 `#2`、`#3`。`#2` 只去重相同 label，不做跨来源去重：同一
+物理传感器可能同时出现在 `thermal_zone` 与 hwmon（例如 SCMI 传感器）中，标签
+不同时会占用两个槽位。负温度保留。发现过程不把传感器分配给 CPU；温度只出现在
+汇总传感器槽位中，CPU 行不携带温度列。
 
 不存在温度策略覆盖或禁用开关：原 `ARMSTAT_TEMP_POLICY` 设置、
 `thermal-zone-index` 模式、`auto` 别名与 `none`/`disabled` 取值均已移除。
-汇总字段 `temp_vdie0`–`temp_vdie3`（JSON/CSV `temp0`–`temp3`）映射槽位 0–3，
-即前四个已发现传感器；槽位不足时仅显示存在的槽位。文本表头使用槽位传感器
-label：ASCII 控制字符、空格与制表符替换为
-`_`，截断到 31 字节，缺省回退 `TempN`；清理截断后仍重名的表头再追加 `#2`、
-`#3`；机器 key 保持不变。汇总可用性按槽位
-mask 判断：缺失槽位隐藏，读取失败独立显示不可用。不提供逐核功耗/温度或专门的
-核心聚合行。
+汇总字段 `temp0`–`temp15`（字段 ID、JSON 与 CSV key 相同）映射槽位 0–15；
+仅汇总的 `temp` 组选择全部 16 个槽位，`-s temp0` 精确选择一个，`-H temp` 隐藏
+全部温度字段；原 `temp_vdie0`–`temp_vdie3` 字段 ID 已移除，因此 `-s temp_vdie0`
+是未知项。文本表头使用槽位传感器 label：ASCII 控制字符、空格与制表符替换为
+`_`，截断到 31 字节，缺省按槽位回退 `temp1`–`temp16`；清理截断后仍重名的表头
+再追加 `#2`、`#3`；机器 key 保持不变。汇总可用性按槽位 mask 判断：缺失槽位
+隐藏，读取失败独立显示不可用。不提供逐核功耗/温度或专门的核心聚合行。
 
 不可用的区间输入在聚合和输出中继续保持不可用。读取失败只影响依赖字段；
 累计来源恢复时重建基线，避免跨缺失窗口求差或输出伪零。有效零保持为数据。
@@ -313,9 +382,11 @@ JSON/NDJSON/CSV 区间导出与随附绘图加载器使用 **schema 第 9 版**�
 常用列就是默认视图，不需要额外参数或后缀。注册表为每个字段标记 `common`。
 人读顺序固定：
 
-- **SUM 常用列**：`summary_freq_mhz`（`Freq`）、`uncore_freq`（`UncoreFreq`）、
-  `busy_percent`（`Busy%`）、`ipc`（`IPC`）、`power_mw`（`Power`）、
-  `temp_vdie0`–`temp_vdie3`（`Temp0`–`Temp3`；已发现传感器槽位）、
+- **SUM 常用列**：`summary_freq_mhz`（`Freq`）、`uncore00`–`uncore03`
+  （`Uncore00`–`Uncore03`）、`busy_percent`（`Busy%`）、`ipc`（`IPC`）、
+  `power00`–`power05`（`power1`–`power6`，或已发现的 `power1_label`；汇总功耗
+  表计槽位）、`temp0`–`temp15`（已发现传感器 label，缺省回退 `temp1`–`temp16`；
+  汇总传感器槽位）、
   `sum_idle_state0`–`sum_idle_state7`（`LPI-0`–`LPI-7`；已发现 cpuidle 状态，
   最多 8 个）。
 - **CPU 常用列**（在 `CPU` 行标识之后）：`package`（`Pkg`）、`core`（`Core`）、
@@ -324,28 +395,30 @@ JSON/NDJSON/CSV 区间导出与随附绘图加载器使用 **schema 第 9 版**�
   `cpu_busy_percent`（`Busy%`）、`cpu_ipc`（`IPC`）、`idle_state0`–`idle_state7`
   （`LPI-0`–`LPI-7`）。
 
-注册表当前有 62 个字段：插槽 6（全部非常用）、汇总 27（17 常用 + 10 非常用）、
-CPU 29（18 常用 + 11 非常用）；共 35 个常用字段。常用字段仅在来源存在时出现：
-`uncore_freq` 需要唯一 devfreq 来源，温度槽位需要已发现传感器，LPI 状态需要已
-发现 cpuidle 状态，IPC 需要 cycles/instructions 对成功。`-P` 使 IPC 不可用；
-`-H` 可隐藏任意已选字段或列组。
+注册表当前有 80 个字段：插槽 6（全部非常用）、汇总 45（37 常用 + 8 非常用）、
+CPU 29（18 常用 + 11 非常用）；共 55 个常用字段。常用字段仅在来源存在时出现：
+`uncore00`–`uncore03` 各自需要对应 UID 的已发现且可读的 devfreq 来源，
+`power00`–`power05` 各自需要已发现的 `power_meter` 传感器，温度槽位需要已发现
+传感器，LPI 状态需要已发现 cpuidle 状态，IPC 需要 cycles/instructions 对成功。
+未发现的 uncore UID、功耗表计槽位或温度槽位隐藏。`-P` 使 IPC 不可用；`-H` 可
+隐藏任意已选字段或列组。
 
 选择是声明式且与顺序无关的。所有 `-s`/`--show` token 合并为一个并集；重复
 `-s` 可任意排列并合并。`-H`/`--hide` 永远在最终选择上做减法，无论出现在何处；
 没有首个 `-s` 重置、没有后出现的 `-a`/`-s` 恢复已隐藏字段、没有依赖顺序的
-`-H all` 恢复。`-a`/`--all` 与 `-s all` 选择全部注册字段（含 MemBW），加插槽行
+`-H all` 恢复。`-a`/`--all` 与 `-s all` 选择全部注册字段，加插槽行
 与 CPU 行；`--with-cpu` 增加常用 CPU 字段/行；`-S` 只保留汇总字段并抑制
 CPU/插槽行。
 
 | 调用 | SUM | CPU 行 | 插槽行 | 列 |
 |---|---|---|---|---|
-| 默认 | 常用 SUM（17） | 无 | 无 | 常用 SUM |
-| `-S`、`--summary` | 常用 SUM（17） | 无 | 无 | 常用 SUM |
-| `--with-cpu`（无显式 `-s`） | 常用 SUM | 常用 CPU | 无 | 17 常用 SUM + 18 常用 CPU |
+| 默认 | 常用 SUM（静态 37 个；运行时约 21 + 已发现温度传感器数） | 无 | 无 | 常用 SUM |
+| `-S`、`--summary` | 常用 SUM（静态 37 个；运行时约 21 + 已发现温度传感器数） | 无 | 无 | 常用 SUM |
+| `--with-cpu`（无显式 `-s`） | 常用 SUM | 常用 CPU | 无 | 37 常用 SUM + 18 常用 CPU |
 | `--with-cpu` 带显式 `-s` | 所选汇总字段 | 是 | 随选择 | 所选字段 + 18 常用 CPU；不加常用 SUM；插槽行随所选字段输出 |
 | `-s cpu` | 无 | 常用 CPU | 无 | 仅 18 常用 CPU |
-| `-a`、`--all`、`-s all` | 全部汇总字段 | 是 | 全部 6 个 | 全部 62 注册字段（含 MemBW）；原始 PMU 仍显式 |
-| `-S -a`、`-S --all`、`-S -s all` | 全部汇总字段 | 无 | 无 | 全部 27 汇总字段（含 MemBW） |
+| `-a`、`--all`、`-s all` | 全部汇总字段 | 是 | 全部 6 个 | 全部 80 注册字段；原始 PMU 仍显式 |
+| `-S -a`、`-S --all`、`-S -s all` | 全部汇总字段 | 无 | 无 | 全部 45 汇总字段（37 常用 + 8 非常用） |
 | 显式 `-s ...` | 请求的字段 | 请求的列组/字段 | 请求的字段 | 请求字段并集；不自动加常用默认列 |
 | 无显式 `-s` 的 `-p`/`-I` | 常用 SUM + PMU/IPC | 常用 CPU | 无 | 常用 SUM/CPU + 请求的 PMU/IPC |
 | 带显式 `-s` 的 `-p`/`-I` | 所选字段 + PMU/IPC | 请求/PMU 行 | 请求的字段 | 所选字段 + 请求的 PMU/IPC |
@@ -353,14 +426,18 @@ CPU/插槽行。
 选择 CPU 行的列组是 `cpu`、`core`、`numa`、`freq`、`freq-config`、`idle`、
 `idle-usage`、`pmu`、`sysstat`、`ipc`；选择其中之一会启用 CPU 行，除非 `-S`
 抑制行或 `-H` 移除。`cpu` 是仅 CPU 常用快捷（18 个常用 CPU 字段，无 SUM），
-因此 `-S -s cpu` 无汇总字段并启动报错。`freq` 选择当前频率与 UncoreFreq；
+因此 `-S -s cpu` 无汇总字段并启动报错。`freq` 选择当前频率与全部
+`Uncore00`–`Uncore03` UID 字段；仅汇总的 `uncore` 组（别名 `uncore` 与
+`uncore_freq`）选择这 4 个 UID 字段，`-s uncore00` 精确选择一个；
 `freq-config` 选择 Min/Max/Governor/Boost；`idle` 选择 LPI 驻留、Busy/Idle/
 IOWait 与汇总 Totl/Any 忙碌边界；`idle-usage` 选择每 CPU 状态进入速率；
 `sysstat`/`irq` 选择汇总 CtxSw/IRQs/SoftIRQs 与 CPU IRQ 行；`ipc` 使用
 cycles/instructions 对选择汇总与 CPU IPC 字段；`pmu` 选择原始 PMU 列（未给
 `-p` 自定义列表时默认 `cycles,instructions`）；`core`/`numa` 选择 CPU 身份字段。
-`power`、`temp`、`membw`、`energy` 是仅汇总列组。`pkg`/`package` 只选择插槽行；
-`-s pkg` 无汇总字段时为仅插槽输出。
+`power`、`temp`、`uncore` 是仅汇总列组；`power` 选择全部已发现的
+`power00`–`power05` 字段，`temp` 选择全部 16 个 `temp0`–`temp15` 字段（缺失
+槽位仍隐藏）。`pkg`/`package` 只选择插槽行；`-s pkg` 无汇总字段时
+为仅插槽输出。`uncore_freq` 是列组别名，不是字段 ID。
 
 `--with-cpu` 是仅长选项（无短选项），不是完整视图。无显式 `-s` 时，它把 18 个
 常用 CPU 字段与 CPU 行加到常用 SUM 视图，无插槽行。有显式 `-s` 时，它只把这些
@@ -368,12 +445,17 @@ cycles/instructions 对选择汇总与 CPU IPC 字段；`pmu` 选择原始 PMU �
 常用 SUM 视图，`-S -s freq --with-cpu` 输出汇总 `Freq`，`-s cpu --with-cpu` 与
 `-s cpu` 相同。
 
-`-a` 与 `--all` 和 `-s all` 是同一个完整视图：全部 62 个注册字段（含 MemBW），
+`-a` 与 `--all` 和 `-s all` 是同一个完整视图：全部 80 个注册字段，
 加插槽行与 CPU 行。原始 PMU 计数不属于完整视图；用 `-p`/`-I` 或显式 `-s pmu`。
-`-a`/`--all`/`-s all` 可用 `-H` 缩小，例如 `-a -H membw`、`-a -H cpu` 或
-`-a -H pkg`。`-s all,membw` 仍接受以兼容旧用法，但 `-s all` 已含 MemBW，因此
-是冗余的。`-a` 不再是 `--with-cpu` 的别名，而 `--all` 有效；`--export` 与 `-O`
-不被接受。
+`-a`/`--all`/`-s all` 可用 `-H` 缩小，例如 `-a -H cpu`、`-a -H pkg` 或
+`-a -H uncore`。`-a` 不再是 `--with-cpu` 的别名，而 `--all` 有效；`--export` 与
+`-O` 不被接受。
+
+MemBW 已移除：`-s membw`、`-s mem`、`-s mem_bw`、`-H membw` 与 `-s all,membw`
+都是未知项（例如 `Error: unknown column group/field 'membw'`），不是兼容别名，
+也不会被静默忽略；注册表中不再有内存带宽字段。MemBW 依赖非主线、厂商 BSP 专有的
+`/sys/class/memory/mem*/mem_bytes_read` 来源（只读，且不适用于多实例 `unique`），
+主线 DDRC/CMN PMU 替代方案未实现。
 
 插槽字段依次为 `pkg_id`（`Pkg`）、`pkg_freq_mhz`、`pkg_busy_percent`、
 `pkg_idle_percent`、`pkg_iowait_percent` 和 `pkg_cpu_count`（`CPUs`），全部为
@@ -381,7 +463,7 @@ cycles/instructions 对选择汇总与 CPU IPC 字段；`pmu` 选择原始 PMU �
 `-a`/`--all`/`-s all` 请求插槽行；插槽行按物理 package ID 汇总所选 CPU。
 
 `-S` 只输出汇总层级字段并抑制 CPU/插槽行。无显式选择时，`-S` 是常用 SUM 视图。
-`-S -a`、`-S --all`、`-S -s all` 输出全部汇总字段（含 MemBW）。`-S -s freq`、
+`-S -a`、`-S --all`、`-S -s all` 输出全部 45 个汇总字段（37 常用 + 8 非常用）。`-S -s freq`、
 `-S -s idle`、`-S -s ipc`、`-S -s sysstat`、`-S -s all` 只输出各自汇总字段。
 在 `-S` 下没有任何汇总字段的选择（例如 `-S -s cpu`、`-S -s cpu_irq`、
 `-S -s pkg`）会启动校验失败。
@@ -389,16 +471,20 @@ cycles/instructions 对选择汇总与 CPU IPC 字段；`pmu` 选择原始 PMU �
 `-H` 始终做减法。`-H cpu` 移除 CPU 行与全部 CPU 层级字段；汇总与插槽行可保留。
 `-H pkg` 移除插槽行、全部插槽层级字段和 CPU 的 `Pkg` 字段。`-H pmu` 隐藏原始
 PMU 列但保留已选 IPC 字段。`-H ipc` 隐藏 IPC 字段但保留请求的原始 PMU 列。
-`-H membw` 隐藏 MemBW。`-H all` 清空全部字段与原始 PMU 列。`-H` 在
-`-s`/`-a`/`--with-cpu`/`-J`/`-I`/`-p` 之后应用；`-a -H freq` 与 `-H freq -a`
-都隐藏 Freq，`-a -H cpu` 保留汇总/插槽行但无 CPU 行与 CPU 字段。`-H all` 与任何
+`-H uncore` 隐藏 `uncore00`–`uncore03`；`-H power` 隐藏
+全部功耗表计字段；`-H freq` 隐藏
+`Freq` 与全部 4 个 UID 字段。`-H all` 清空全部字段与原始 PMU 列。`-H` 在
+`-s`/`-a`/`--with-cpu`/`-I`/`-p` 之后应用；`-a -H freq` 与 `-H freq -a`
+都隐藏 Freq 与 uncore UID 字段，`-a -H uncore` 保留 `Freq` 但隐藏全部 4 个 UID
+字段，`-a -H power` 保留 `Freq` 但隐藏全部功耗表计字段，`-a -H cpu` 保留汇总/
+插槽行但无 CPU 行与 CPU 字段。`-H all` 与任何
 其他选项组合仍不选择任何内容：正常采样以 `runtime.no_output_columns` 失败
 （结构上为空的选择在参数解析阶段失败；只有发现后才可能为空的选择，例如无传感器
-的 `-s temp` 或缺少 uncore 来源的 `-s uncore_freq`，在发现后由同一启动检查报错）。
+的 `-s temp`、缺少 uncore 来源的 `-s uncore` 或没有功耗表计的 `-s power`/
+`-s power00`，在发现后由同一启动检查报错）。
 `--list`、`--probe` 与 `-D` 忽略视图选择，不受空选择错误影响。
 
-`-J` 把 `energy_joules` 加到任何所选视图（默认、显式 `-s`、`-a`/`--all`、
-`-s all` 或 `-S`）；`-H energy` 移除它。`-p` 在所选基础字段后追加请求的原始 PMU
+`-p` 在所选基础字段后追加请求的原始 PMU
 列。同时含字面 `cycles` 与 `instructions`（逗号分隔，可选空白）的自定义列表在
 IPC 字段被选中时（例如默认常用视图）也计算 IPC；不追加事件，自动 PMU 探测保持
 关闭。显式 `-s` 未包含 IPC 时，该事件对只增加原始列；`-I` 或显式 IPC 选择才加入
@@ -420,7 +506,11 @@ PMU/IPC 请求（`-I`、`-p`、`-s ipc`/`-s pmu` 或 IPC 字段，即使被隐�
 `-S` 抑制 CPU/插槽行并只保留汇总字段。稳定 CPU 字段 ID 以及 `Min`、`Governor`、
 `lpi0_usage` 等 CPU 别名也启用 CPU 行。插槽字段 ID 与 `pkg`/`package` 启用插槽
 行。`irq` 别名选择 `sysstat` 组；`-s cpu_irq` 选择精确 CPU IRQ 字段；`-s IRQ`
-因组别名优先于标签而解析为 `sysstat`。
+因组别名优先于标签而解析为 `sysstat`。`uncore` 是仅汇总列组，其 `uncore_freq`
+别名选择全部 4 个 UID 字段；`uncore_freq` 不是字段 ID，因此精确字段解析不会
+命中它。`power` 是仅汇总列组，选择全部 `power00`–`power05`；`-s power00` 精确
+选择一个，`-H power` 隐藏全部。`energy` 既不是列组也不是字段，`-s energy`/
+`-H energy` 是未知项，`-J`/`--joules` 是未识别选项。
 
 未知字段在启动时报错并提示 `armstat --list`。若选择没有产生任何数据列或 PMU
 列，启动以 `runtime.no_output_columns` 失败，并给出指向 `--list`、`--probe` 与
@@ -428,9 +518,9 @@ PMU/IPC 请求（`-I`、`-p`、`-s ipc`/`-s pmu` 或 IPC 字段，即使被隐�
 视图。已显示列的采样值不可用时，选择本身仍有效。空选择校验分两层：结构上为空
 的选择（例如 `-H all`、`-S -s cpu`、`-S -s cpu_irq`、`-S -s pkg`、
 `-s pmu -H pmu`、`-s ipc -H ipc`）在参数解析阶段失败；只有平台发现后字段才可能
-消失的选择（例如无传感器平台的 `-s temp` 或 `-S -s temp`，或缺少 uncore 来源的
-`-s uncore_freq`）通过解析，在发现后由同一启动检查失败。`--list`、`--probe` 与
-`-D` 忽略视图选择。
+消失的选择（例如无传感器平台的 `-s temp` 或 `-S -s temp`，缺少 uncore 来源的
+`-s uncore`，或没有功耗表计的 `-s power`/`-s power00`）通过解析，在发现后由同一
+启动检查失败。`--list`、`--probe` 与 `-D` 忽略视图选择。
 
 ### CPU 过滤
 
@@ -453,7 +543,7 @@ CPU，并在展开 CPU 行时仍保留；`-s cpu` 保持仅 CPU，`-S --cpu ...`
 ### 命令行解析与别名
 
 长选项不区分大小写，且 `-` 与 `_` 等价。因此 `--summary`/`--Summary`、
-`--joules`/`--Joules`、`--dump`/`--Dump`、
+`--dump`/`--Dump`、
 `--num-iterations`/`--num_iterations`、
 `--header-iterations`/`--header_iterations`、`--busy-source`/`--busy_source`、
 `--pmu-events`/`--pmu_events`、`--no-perf`/`--no_perf`、
@@ -473,11 +563,13 @@ CPU，并在展开 CPU 行时仍保留；`-s cpu` 保持仅 CPU，`-S --cpu ...`
 
 `--help` 由简短用途行、`Common tasks` 示例、声明式选择段落、分组的 `Sampling`、
 `Views`、`Metrics`、`Output`、`Automation` 与 `Discovery and help` 章节、notes
-（含 `--all` 与 `--with-cpu`、`-H all`、窄终端提示、命令/探测/列表/证据包/诊断
-规则）以及列组列表组成。它说明短选项大小写敏感与长选项拼写变体。`--list` 文本
+（含 `--all` 与 `--with-cpu`、`-H all`、窄终端提示、`-s uncore`/`-s uncore_freq`/
+`-s uncore00`、`-s power`/`-s power00`、命令/探测/列表/证据包/诊断规则）以及
+列组列表（含 `uncore` 及其 `uncore_freq` 别名，以及 `power`）组成。它说明短选项
+大小写敏感与长选项拼写变体。`--list` 文本
 以行首 `*` 标记常用字段，打印图例 `* marks default/common fields (same as JSON
-"common": true).`，footer 说明 `-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行
-（含 MemBW）、原始 PMU 仍需显式（`-p`/`-I` 或 `-s pmu`），并说明 `--cpu` 接受
+"common": true).`，footer 说明 `-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行、
+原始 PMU 仍需显式（`-p`/`-I` 或 `-s pmu`），并说明 `--cpu` 接受
 ID/区间或 `core`/`package`。
 
 ### 稳定区间元数据
@@ -503,16 +595,16 @@ Duration 描述测量窗口，三个时间戳表示同一结束时刻。导出�
 时间和表头，机器字段 key 不变。
 
 因此默认常用 SUM 表格以 `Timestamp`、`SUM` 为行标识，随后按人读顺序输出所选常用
-汇总表头：`Freq[MHz]`、`UncoreFreq[MHz]`、`Busy%`、`IPC[insn/cyc]`、
-`Power[mW]`、已发现温度 label、`LPI-0`...`LPI-N`。`--with-cpu` 改用区间块：SUM 段
+汇总表头：`Freq[MHz]`、`Uncore00[MHz]`...`Uncore03[MHz]`（各 UID 已发现时）、`Busy%`、`IPC[insn/cyc]`、
+已发现功耗 label（`power1`...`power6` 或 hwmon `power1_label`）、已发现温度 label
+（缺省按槽位回退 `temp1`–`temp16`）、
+`LPI-0`...`LPI-N`。`--with-cpu` 改用区间块：SUM 段
 按上述常用顺序，随后 CPU 段的 `CPU` 行标识后依次为 `Pkg`、`Core`、`Node`、
 `Freq`、`Min`、`Max`、`Governor`、`Boost`、`Busy%`、`IPC` 与已发现
 `LPI-0`...`LPI-N`。`-a`/`--all`/`-s all` 按注册表顺序增加 Pkg 段与其余汇总/CPU
 字段，包括 `Idle%`、`IOWait%`、`TotlBusy%`/`AnyBusyMin%`/`AnyBusyMax%`、
-`Energy`、`MemBW`、`CtxSw`/`IRQs`/`SoftIRQs`、CPU LPI usage/Idle%/IOWait% 与
-CPU 列末尾的 `IRQ`。`-J` 在所选的汇总字段中按注册表位置加入 `Energy[J]`（位于
-常用汇总字段之后；若同时选择 Idle%/IOWait% 与忙碌边界字段则在它们之后，但在
-CtxSw/IRQs/SoftIRQs 之前）；`-p`/`-I` 在所选基础字段后追加原始 PMU 表头。下文
+`CtxSw`/`IRQs`/`SoftIRQs`、CPU LPI usage/Idle%/IOWait% 与
+CPU 列末尾的 `IRQ`。`-p`/`-I` 在所选基础字段后追加原始 PMU 表头。下文
 选择与宽度规则适用于所有这些视图。
 
 文本输出到可取得有效高度和宽度的终端时，默认自动重复表头。仅 SUM 视图跨区间
@@ -525,28 +617,38 @@ SUM 视图的时间列宽估算换行，并预留两行屏幕空间。若放不�
 时打印。管道、重定向及无法取得有效尺寸的终端默认采用后者；`--quiet-all` 始终
 省略区间表头。
 
-**窄终端。** 默认列不变。8 个已发现 LPI 状态时，默认 SUM 表约 163 列；
-`--with-cpu` 与 `-s cpu` 的 CPU 行约 185 列，`-a`/`--all`/`-s all`（全部 62 个
-字段加插槽行）明显更宽。可靠的窄配方为 `-S -s freq`（通常小于 80 列，即使含
-UncoreFreq）和 `-S -s summary_freq_mhz,busy_percent`。`-S -s freq,idle` 在平台 LPI 状态较少时
+**窄终端。** 默认列不变。8 个已发现 LPI 状态且传感器全部发现时，默认 SUM 表
+非常宽；每个已发现温度传感器增加一列（最多 16 列）、每个已发现功耗表计增加一列
+（最多 6 列）、每个暴露的 uncore UID 增加一列（最多 4 列）。`--with-cpu` 与
+`-s cpu` 的 CPU 行同样较宽，`-a`/`--all`/`-s all`（全部 80 个字段加插槽行）明显更宽。可靠的窄配方为
+`-S -s summary_freq_mhz,busy_percent`；`-S -s freq` 仅在平台没有或只有少量
+uncore UID 列时保持窄（3–4 个 UID 时可能超过 80 列）。`-S -s freq,idle` 在平台 LPI 状态较少时
 更实用；它会加入三个汇总忙碌边界列和每个已发现 LPI 状态的一列，8 个状态时会
 明显更宽。交互式 TTY
 文本启用自动表头（非管道/重定向、非显式
 `-N`、非 `--quiet-all`）且任一输出表宽超过终端列数时，armstat 通过 `diag_info`
-向 stderr 输出一次消息，主建议为 `-S -s freq` 或 `-s`/`-H` 减列；help 也提到
-LPI 状态较少时可用 `-S -s freq,idle`。`--diagnostics=json` 下为单个 `info` JSON
+向 stderr 输出一次消息，主建议为 `-S -s summary_freq_mhz,busy_percent`（或平台
+没有/只有少量 uncore UID 列时的 `-S -s freq`）或 `-s`/`-H` 减列；help 也重复
+这一建议。`--diagnostics=json` 下为单个 `info` JSON
 行。提示不改变 stdout 或删列，每次运行最多一次。管道、重定向、显式 `-N` 与
 `--quiet-all` 不提示。`-S -s ...`、精确字段 ID 或 `-H` 可进一步减宽。`-s freq,idle`
 因组行语义并不是仅汇总配方。
 
 `-D`/`--Dump` 使用独立诊断文本格式，不睡眠，只收集一次后端可用的 proc/sysfs
 来源，忽略视图/字段选择；`-c` 仍限定 CPU。正文包含累计 procstat/schedstat、
-cpuidle 计数、CPU 配置、内存读取字节和当前传感器，并标明单位。
+cpuidle 计数、CPU 配置和当前传感器，并标明单位；不再输出 `memory_read[bytes]`
+或任何内存带宽行。
 Dump 无需切换来源即可读取 schedstat，并包含最多 16 个 cpuidle 状态，超出常规
-八列 LPI 的显示范围。不计算区间增量、速率、百分比或能量，也不打开 perf 事件。
-其传感器段打印 `temperature_policy`，随后从槽位 0 到槽位
-跨度减一逐行输出 `Slot`/`Label`/`Temperature[mC]`/`Source`；`Source` 为传感器
-路径，缺失或不可读值打印 `-`。没有温度传感器时打印 `temperature[mC]: -`。
+八列 LPI 的显示范围。不计算区间增量、速率、百分比或推导能量，也不打开 perf 事件。
+其传感器段为槽位 0–5 逐行打印 `power_meter_%02d_label`、
+`power_meter_%02d_source` 与 `power_meter_%02d[mW]`（hwmon 接口缺失的
+label/source 与不可读值为 `-`），随后打印 `Power is normalized from the hwmon source unit to mW.`，
+再为 UID 0–3 打印 `uncore_source_%02d`/`uncore_frequency_%02d[Hz]`，然后打印
+`temperature_policy`，随后从槽位 0 到槽位
+跨度减一逐行输出 `Slot`/`Label`/`Temperature[mC]`/`Source`；label 使用已发现
+传感器 label（`thermal_zoneN` 的 `type` 或 `thermal_zoneN` 回退，随后 hwmon
+`tempM_label` 或 `tempM` 回退，重名追加 `#2`），`Source` 为传感器路径，缺失或
+不可读值打印 `-`。没有温度传感器时打印 `temperature[mC]: -`。
 quiet 选项不隐藏诊断正文，`-N` 无效。
 Dump 忽略列选择，与 `-a`/`--all`/`-s all`、`-P` 与 `-H all` 兼容；与显式
 `-i`/`-n`、命令、`--probe`、`-l`、非文本格式和显式 PMU/IPC 请求（`-p`、`-I`、
@@ -557,33 +659,36 @@ Dump 忽略列选择，与 `-a`/`--all`/`-s all`、`-P` 与 `-H all` 兼容；�
 顶层数组每区间一个对象，含元数据及所选的 `summary`、`packages`、`cpus` 层级。
 插槽使用 `package` 标识，CPU 使用真实 Linux `cpu` 编号。默认与 `-S` 仅输出含常用
 SUM 字段的汇总；`--with-cpu` 增加含 18 个常用 CPU 字段的 `cpus`，不含插槽；
-`-a`/`--all`/`-s all` 增加 `packages` 与 `cpus` 中的全部 62 个注册字段（含 MemBW
-与插槽行）；原始 PMU 列仍需 `-p`/`-I` 或 `-s pmu`。显式选择决定层级：`-s pkg`（或
+`-a`/`--all`/`-s all` 输出全部 80 个注册字段（含 `packages` 与 `cpus` 层级，即插槽行
+与 CPU 行）；原始 PMU 列仍需 `-p`/`-I` 或 `-s pmu`。显式选择决定层级：`-s pkg`（或
 `package`）和 `pkg_freq_mhz` 等精确字段按需输出插槽行；选择 CPU 行的列组
 （`core`、`numa`、`freq`、`freq-config`、`idle`、`idle-usage`、`pmu`、`sysstat`、
 `ipc`）除非使用 `-S`，否则同时输出汇总与 CPU 段；因此 `-s freq,idle` 含
 CPU 行，而 `-S -s freq,idle` 仅汇总；`-s sysstat` 输出汇总
 CtxSw/IRQs/SoftIRQs 与 CPU `irq`。CPU 的 package 拓扑仍可用于身份识别与绘图分组。
-汇总温度字段无论运行时文本 label 如何都使用 key `temp0`–`temp3`；CPU 行不含
-温度字段。
+汇总温度字段无论运行时文本 label 如何都使用 key `temp0`–`temp15`；区间 JSON/CSV
+只携带数值温度，槽位、label、来源与路径看 `--probe`/`-D`。CPU 行不含温度字段。
+uncore UID 字段仅汇总（`uncore00`–`uncore03`），功耗表计字段也仅汇总
+（`power00`–`power05`）；CPU 行不含这些字段。功耗 key 固定为
+`power00`–`power05`，不随运行时 hwmon label 变化。
 
 注册表顺序为先全部插槽层级字段，再汇总常用/非常用，再 CPU 常用/非常用。每个
 `summary`、`packages[]` 或 `cpus[]` 对象按该层级的注册表顺序输出所选字段；
 身份 key（插槽的 `package`、CPU 的 `cpu`）最先。原始 PMU 列追加在所选基础字段
 之后。顶层段顺序不是契约，消费方应按 key 选择段。默认汇总 key 依次为 `freq`、
-`uncore_freq`（可用时）、`busy_percent`、`ipc`（自动 IPC 成功时）、`power`、
-`temp0`–`temp3`（已发现槽位）、`lpi0`–`lpi7`（已发现状态）。`--with-cpu` 的
+`uncore00`–`uncore03`（各 UID 来源可用时）、`busy_percent`、`ipc`（自动 IPC 成功时）、
+`power00`–`power05`（各表计被发现时）、
+`temp0`–`temp15`（各槽位被发现时）、`lpi0`–`lpi7`（已发现状态）。`--with-cpu` 的
 常用 CPU key 依次为 `cpu`、`package`、`core`、`node`、`freq`、`min`、`max`、
 `governor`、`boost`、`busy_percent`、`ipc`、`lpi0`–`lpi7`（可用时）。汇总
 `idle_percent`、`iowait_percent`、`total_busy_percent`、`any_busy_min_percent`、
 `any_busy_max_percent`、`ctx_switches`、`interrupts`、`soft_interrupts` 与 CPU
 `lpi*_usage`、`idle_percent`、`iowait_percent`、`irq` 需要显式选择（或
-`-a`/`--all`/`-s all` 获取完整字段）；`energy` 由 `-J` 或 `-a`/`--all`/`-s all`
-加入；`mem_bw` 由 `-a`/`--all`/`-s all` 包含或显式 `-s membw`/`-s mem_bw`；
-原始 PMU 需要 `-p`/`-I` 或 `-s pmu`。按注册表顺序，
-`total_busy_percent`、`any_busy_min_percent`、`any_busy_max_percent` 位于
-`iowait_percent` 之后、`energy_joules` 之前；CPU `irq` 位于 CPU 非常用字段末尾的
-`iowait_percent` 之后。
+`-a`/`--all`/`-s all` 获取完整字段）；原始 PMU 需要 `-p`/`-I` 或 `-s pmu`。功耗表计字段为
+常用字段，发现后默认显示；`-s power` 选择全部，`-H power` 隐藏全部。按注册表
+顺序，`total_busy_percent`、`any_busy_min_percent`、`any_busy_max_percent` 位于
+`iowait_percent` 之后，且 `any_busy_max_percent` 之后紧接 `ctx_switches`；CPU `irq`
+位于 CPU 非常用字段末尾的 `iowait_percent` 之后。
 
 缺失数字/字符串与非有限值为 `null`，可用 Boost 为布尔值，字符串按 JSON 转义。
 正常退出时闭合数组；异常终止可能留下不完整文档。
@@ -615,18 +720,21 @@ key、非法常量及文件中间的损坏仍报错；JSON 数组和 CSV 拒绝�
 单层级数据列用 JSON key，混合列添加 `summary.`、`package.`、`cpu.` 前缀。
 PMU 列为 `pmu.<event>`，混合时为 `summary.pmu.<event>` / `cpu.pmu.<event>`。
 缺失及不属于该行层级的单元格为空，Boost 用 0/1。温度列同样使用
-`temp0`–`temp3` 与 `temp` key。逗号、双引号、CR、LF 按 CSV
+`temp0`–`temp15` 与 `temp` key（仅数值）。逗号、双引号、CR、LF 按 CSV
 规则转义；使用标准解析器，并按身份筛选行。
 
 元数据与身份列之后，基础列按汇总、插槽、CPU 分组，各层级内所选字段按注册表
-顺序排列。默认 CSV 为 `Scope` 加常用 SUM key（`freq`、可用时的 `uncore_freq`、
-`busy_percent`、`ipc`、`power`、`temp0`–`temp3`、`lpi0`–`lpi7`）；`--with-cpu`
+顺序排列。默认 CSV 为 `Scope` 加常用 SUM key（`freq`、可用时的 `uncore00`–`uncore03`、
+`busy_percent`、`ipc`、可用时的 `power00`–`power05`、`temp0`–`temp15`
+（各已发现槽位）、
+`lpi0`–`lpi7`）；`--with-cpu`
 使用混合布局，先是常用汇总字段，再是常用 CPU 字段（无插槽字段）；
-`-a`/`--all`/`-s all` 增加汇总非常用字段（含 MemBW、忙碌边界与 sysstat）、全部
+`-a`/`--all`/`-s all` 增加汇总非常用字段（含忙碌边界与 sysstat）、全部
 6 个插槽层级字段与 CPU 非常用基础字段（含 CPU IRQ）。含选择 CPU 行的显式列组
 除非使用 `-S`，否则输出混合汇总/CPU 行；因此 `-s freq,idle` 不是仅汇总，而
 `-s sysstat` 输出汇总计数器与 CPU IRQ 行。原始 PMU 列追加在所选基础字段之后。
-`-J` 在所选的汇总字段中按注册表位置加入 `energy`。
+功耗表计字段使用固定 `power00`–`power05` key，发现后出现；`-s power` 选择全部，
+`-H power` 隐藏全部。
 
 输出层级和有序列须与首次表头一致。能力变化改变布局时，在写入该区间前返回
 错误；CPU 成员变化且布局不变时可继续。字段可能变化时，重新采集 CSV 或使用
@@ -754,6 +862,9 @@ Idle 与 Busy/Idle 发现报告 `idle_backend`、`busy_source_requested`、
 `idle_state_N_name`。JSON 使用 `idle`（`backend`、`states`、`names`）、
 `busy_source`（`requested`、`effective`）以及顶层 `nohz_full_cpus`。名称覆盖
 最多 16 个已发现状态，内核未提供名称时使用 `LPI-N`；可见 LPI 列仍为状态 0–7。
+`busy_source.effective` 是所选策略名（auto/procstat 为 `procstat`，
+schedstat/task-clock 为 `schedstat`），不证明 `/proc/schedstat` 可读或是否发生
+每 CPU 回退。`nohz_full_cpus` 只是从 sysfs 解析出的数量，不改变数据源选择。
 
 cpufreq 发现报告 `cpufreq_cpu`、`cpufreq_driver`、`cpufreq_cpuinfo_cur_freq`
 （`yes`/`no`）、`cpufreq_scaling_cur_freq`（`yes`/`no`）和 `freq_source`。
@@ -768,32 +879,57 @@ null（文本打印 `unavailable`）。仅当 `cpuinfo_cur_freq` 存在时 `sour
 
 候选来源报告计数以及路径或设备名：
 
-- `uncore_freq_supported`、可选 `uncore_freq_device`、`uncore_freq_mhz`、
-  `uncore_freq_candidates` 与 `uncore_freq_candidate_N`；JSON
-  `uncore_frequency` 含 `supported`、`device`、`mhz`、`candidate_count`、
-  `candidates`。
-- `package_power_mw`（缺失为 `unavailable`；JSON 为 `available: false` 且
-  `mw: null`）、可选 `package_power_source`、`package_power_candidates`、
-  `package_power_candidate_N`，以及候选多于一个时的 `package_power_note`；JSON
-  `package_power` 含 `available`、`mw`、`source`、`candidate_count`、`candidates`。
-- `mem_bw_supported`、可选 `mem_bw_source`、`mem_bw_candidates`、
-  `mem_bw_candidate_N`，以及候选多于一个时的 `mem_bw_note`；JSON
-  `memory_bandwidth` 含 `supported`、`source`、`candidate_count`、`candidates`。
+- `uncore_freq_supported`、可选 `uncore_freq_device` 与 `uncore_freq_mhz`
+  （首个可用 UID，即 UID 最小）、`uncore_freq_candidates`、`uncore_freq_candidate_N`，
+  以及每个已发现条目的 `uncore_device_<i>_uid`、`uncore_device_<i>_device`、
+  `uncore_device_<i>_mhz`（数组索引 0–3，不保证等于 UID；UID 由 `_uid` 给出，
+  例如仅发现 UID 01 时为 `uncore_device_0_uid: 01`；`mhz` 不可读时打印
+  `unavailable`）；JSON `uncore_frequency` 含 `supported`（至少一个暴露的
+  UID 槽位 00–03 有可读来源时为 true）、`device`（首个可用 UID 或 null）、`mhz`（首个可用 UID 或 null）、
+  `candidate_count`、`candidates` 与
+  `devices`（最多 4 个 `{uid, device, mhz}` 对象，按 UID 升序，`uid` 为两位
+  字符串，`mhz` 可为 null）。
+- `package_power_mw`（没有任何可读表计时为 `unavailable`；JSON 仅在至少一个
+  meter 的 `mw` 可读时 `available: true`，否则 `mw: null`）、可选
+  `package_power_source`（首个可读表计，低索引优先）、`package_power_candidates`、
+  `package_power_candidate_N`，以及每个已发现表计的 `power_meter_<i>_index`、
+  `_label`、`_source`、`_mw`（`i` 为数组索引 0–count-1，等于槽位索引 0–5；
+  `_mw` 不可读时打印 `unavailable`）；JSON `package_power` 含 `available`、`mw`、
+  `source`（首个可读表计，低索引优先，不是总和）、`candidate_count`、
+  `candidates` 与 `meters`（最多 6 个 `{index, label, source, mw}` 对象，按槽位
+  顺序，`index` 为 0–5，`mw` 可为 null）。原 `package_power_note` 歧义说明已移除，
+  因为多个表计属于正常情况。
 
 温度发现报告 `temperature_policy`（恒为 `sensors`）、`temp_sensors`
 （存在的传感器数）、`per_core_power`（`yes`/`no`），并按槽位升序
 为每个存在传感器输出一组 `temp_sensor_<i>_slot`、`_label`、`_source`、`_path`、
-`_value_mc`（整数或 `unavailable`）。`_label` 是汇总表头清理前的已发现 label。
+`_value_mc`（整数或 `unavailable`）。`_label` 是汇总表头清理前的已发现 label，
+遵循上述发现规则：`thermal_zone` 取 `type` 或 `thermal_zoneN` 回退，随后 hwmon
+取 `tempM_label` 或 `tempM` 回退（不带 `<chip>/` 前缀），重复追加 `#2`。
 索引 `i` 是枚举序号；槽位连续。JSON `temperature` 含 `policy`、`sensor_count`、
 `per_core_power`（布尔值）与 `sensors` 数组（每项
 `{slot, label, source, path, value_mc}`）；`value_mc` 在不可用时为 null。
 `source` 为 `thermal_zone` 或 `hwmon`；`policy` 恒为 `sensors`。
 `temp_sensors`/`sensor_count` 统计存在的传感器数，不是槽位跨度。probe schema
 仍为 2，但已移除 `temp_cpu_mapping`/`cpu_temp_mapping`、传感器的 `numa_node` 与
-非 `sensors` 策略取值，因为带 label 的传感器是唯一发现模式。
+非 `sensors` 策略取值，因为带 label 的传感器是唯一发现模式。uncore UID 与功耗
+表计改动在 probe schema 2 内为增量：新增 `uncore_frequency.devices` 与
+`package_power.meters`，保留 `supported`、`device`、`mhz`、`candidate_count`、
+`candidates`、`available`、`mw` 与 `source`。
+MemBW 移除也保持在 probe schema 2 内：probe JSON 的 `memory_bandwidth` 对象与
+文本键 `mem_bw_supported`、`mem_bw_source`、`mem_bw_candidates`、
+`mem_bw_candidate_N`、`mem_bw_note` 均已移除，probe 文本不再输出任何内存带宽段
+或键；probe JSON 顶层对象现为 `cpu`、`idle`、`busy_source`、`cpufreq`、
+`uncore_frequency`、`package_power`、`temperature`、`pmu`（以及
+`probe_schema_version`、身份等顶层标量）。迁移细节见
+[JSON Schema 与生成](#json-schema-与生成)。
+区间 JSON/CSV 只在 `temp0`–`temp15` 中携带数值温度；槽位、label、来源与路径是
+probe 元数据（`-D` 输出槽位、label 与来源路径）。
 
-候选数组最多 16 项，计数报告发现到的总数；温度传感器列表也最多 16 项。文本在
-功耗或内存带宽候选多于一个时给出歧义说明；JSON 提供计数与候选列表。
+候选数组最多 16 项，计数报告发现到的总数；`devices` 数组最多 4 项（每个 UID
+槽位一项），`candidates` 仍最多 16 项；`meters` 数组最多 6 项（每个功耗槽位
+一项）；温度传感器列表也最多 16 项。功耗表计不输出歧义说明，因为多个表计属于
+正常情况；内存带宽不再探测或报告。JSON 提供计数与候选列表。
 
 PMU 发现为 open-only。文本报告 `pmu_cycles`（`yes`/`no`）、`pmu_probe_cpu`、
 `pmu_cycles_errno`、`pmu_requested_events`、`pmu_requested_open`、
@@ -813,7 +949,7 @@ PMU 发现为 open-only。文本报告 `pmu_cycles`（`yes`/`no`）、`pmu_probe
 `no_perf: true`、`cycles: false`、探测字段为 null，并给出禁用说明。`-c` 限定
 所选 CPU（ID/区间或 `core`/`package`；关键字需要拓扑），`-B` 设置 Busy/Idle
 提示，`-d` 可接受，`-o` 写入报告。`-s`/`-H` 不限制发现范围（显式 PMU/IPC 请求
-仍可能触发 requested events 探测）。`--probe` 不能与 `-i`、`-n`、`-N`、`-J`、
+仍可能触发 requested events 探测）。`--probe` 不能与 `-i`、`-n`、`-N`、
 `-l`/`--list`、`-D`、命令模式或非 text/json 格式组合；`-P` 与显式 PMU/IPC 请求
 冲突。平台发现成功后才打开输出。
 
@@ -822,23 +958,35 @@ PMU 发现为 open-only。文本报告 `pmu_cycles`（`yes`/`no`）、`pmu_probe
 `* marks default/common fields (same as JSON "common": true).`。footer 说明选择
 CPU 行的列组（`cpu`、`core`、`numa`、`freq`、`freq-config`、`idle`、
 `idle-usage`、`pmu`、`sysstat`、`ipc`）加入 CPU 行而 `-S` 抑制 CPU/插槽行并只
-保留汇总字段；`-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行（含 MemBW），
+保留汇总字段；`-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行，
 原始 PMU 仍需显式（`-p`/`-I` 或 `-s pmu`）；并说明 `--cpu` 接受真实 CPU ID/区间
 （`0,1,4-7` 或 `0..3`）或 `core`/`package` 以每个 core/package 选一个 CPU。
 文本还说明 `-s irq` 是 `sysstat` 别名、`-s cpu_irq` 仅选 CPU IRQ 字段，以及
-`pkg`/`package` 用于插槽行。JSON 是权威元数据视图。JSON 输出
+`pkg`/`package` 用于插槽行。内置列组列表包含 `uncore`（别名 `uncore` 与
+`uncore_freq`）；`uncore00`–`uncore03` 行显示 `groups=freq,uncore`；`power` 组
+（别名 `power`）选择全部 `power00`–`power05` 行。JSON 是
+权威元数据视图。JSON 输出
 `list_schema_version: 2`：
 
 - `groups`：对象数组，每项含 `name`、`aliases`、`description`、`field_group`
   （字符串或 null）、`row_group`（`cpu`、`package` 或 `none`）、
   `enables_cpu_rows`、`included_in_all` 与 `opt_in`。`cpu` 是仅行快捷
   （`field_group: null`、`row_group: "cpu"`）；`pkg`/`package` 为插槽层级；
-  `membw` 的 `included_in_all: true`、`opt_in: false`；`pmu` 的
-  `included_in_all: false`、`opt_in: true`；`all` 自身的 `included_in_all` 为
+  `pmu` 的 `included_in_all: false`、`opt_in: true`；`all` 自身的 `included_in_all` 为
   false 且 `enables_cpu_rows` 为 false。`enables_cpu_rows` 对 `cpu`、`core`、
   `numa`、`freq`、`freq-config`、`idle`、`idle-usage`、`pmu`、`sysstat`、`ipc`
   为 true；选择这些列组会加入 CPU 行，`-S` 抑制 CPU/插槽行并只保留汇总字段。
   `sysstat` 是汇总 sysstat 组，并与其 `irq` 别名一起启用 CPU IRQ 行。
+  `uncore` 是仅汇总组（`field_group: "uncore"`、`enables_cpu_rows: false`、
+  `included_in_all: true`、`opt_in: false`），别名为 `uncore` 与 `uncore_freq`；
+  它选择全部 4 个 `uncore00`–`uncore03` 字段，这些字段的 `groups` 为
+  `["freq", "uncore"]`。`power` 是仅汇总组（`field_group: "power"`、
+  `enables_cpu_rows: false`、`included_in_all: true`、`opt_in: false`），别名为
+  `power`；它选择全部 `power00`–`power05` 字段，这些字段的 `groups` 为
+  `["power"]`。`temp` 是仅汇总组（`field_group: "temp"`、`enables_cpu_rows:
+  false`、`included_in_all: true`、`opt_in: false`），别名为 `temp`；它选择
+  全部 16 个 `temp0`–`temp15` 字段，这些字段的 `groups` 为 `["temp"]`。不存在
+  `membw` 组，`mem_bw` 字段也已移除。
 - `fields`：对象数组，每项含 `id`、`scope`、`type`、`unit` 或 null、`label`、
   `json_key`、`json_path`、`description`、`availability`、`common`（布尔值）和
   `groups`。`json_path` 相对单个区间对象（`summary.<json_key>`、
@@ -851,25 +999,26 @@ CPU 行的列组（`cpu`、`core`、`numa`、`freq`、`freq-config`、`idle`、
   （`summary.pmu.<name>`、`cpus[].pmu.<name>`）。
 - `notes`：9 条字符串，说明列组/选择规则、可用性、PMU/CSV 路径、列组角色、
   常用默认视图与 schema 版本提醒。第 2 条说明声明式、顺序无关的选择：重复 `-s`
-  token 形成一个并集；`-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行（含
-  MemBW）；`--with-cpu` 增加常用 CPU 字段/行；`-S` 抑制 CPU/插槽行并只保留汇总
+  token 形成一个并集；`-a`/`--all` 与 `-s all` 选择全部注册字段与插槽行；
+  `--with-cpu` 增加常用 CPU 字段/行；`-S` 抑制 CPU/插槽行并只保留汇总
   字段；`-H`/`--hide` 始终做减法（含 `-H all`，其清空输出）；原始 PMU 仍通过
   `-p`/`-I` 或 `-s pmu` 显式选择；选择 CPU 行的列组（`cpu`、`core`、`numa`、
   `freq`、`freq-config`、`idle`、`idle-usage`、`pmu`、`sysstat`、`ipc`）加入
   CPU 行。第 5 条说明原始 PMU 通过 `-p`/`--pmu-events`、`-I`/`--ipc` 或显式
-  `-s pmu` 选择。第 7 条说明 `included_in_all`/`opt_in`：`membw` 包含在 all 中，
-  `pmu` 仍为 opt-in 且原始事件需 `-p`/`-I` 或 `-s pmu`。第 8 条说明常用默认：
+  `-s pmu` 选择。第 7 条说明 `included_in_all`/`opt_in`：`pmu` 仍为 opt-in 且
+  原始事件需 `-p`/`-I` 或 `-s pmu`。第 8 条说明常用默认：
   默认/`-S` 输出常用 SUM 字段，`--with-cpu` 增加常用 CPU 字段，
-  `-a`/`--all`/`-s all` 包含全部注册字段（含 MemBW）与插槽行，而原始 PMU 仍通过
+  `-a`/`--all`/`-s all` 包含全部注册字段与插槽行，而原始 PMU 仍通过
   `-p`/`-I` 显式选择。
 
-字段与 notes 按人读顺序输出。当前共 62 个字段（35 个常用）：插槽 6（全部
-非常用；`Pkg`、`Freq`、`Busy%`、`Idle%`、`IOWait%`、`CPUs`）、汇总 27（17 个
-常用，顺序为 Freq、UncoreFreq、Busy%、IPC、Power、Temp0–3、LPI-0–7；随后 10 个
-非常用：Idle%、IOWait%、TotlBusy%、AnyBusyMin%、AnyBusyMax%、Energy、MemBW、
-CtxSw、IRQs、SoftIRQs）、CPU 29（18 个常用，顺序为 Pkg、Core、Node、Freq、Min、
-Max、Governor、Boost、Busy%、IPC、LPI-0–7；随后 11 个非常用：LPI usage 0–7、
-Idle%、IOWait%、IRQ）。另有 16 个列组、17 个内置 PMU 事件和 9 条 notes。
+字段与 notes 按人读顺序输出。当前共 80 个字段（55 个常用）：插槽 6（全部
+非常用；`Pkg`、`Freq`、`Busy%`、`Idle%`、`IOWait%`、`CPUs`）、汇总 45（37 个
+常用，顺序为 Freq、Uncore00、Uncore01、Uncore02、Uncore03、Busy%、IPC、
+power00–power05、temp0–temp15（静态标签 temp1–temp16）、LPI-0–7；随后 8 个
+非常用：Idle%、IOWait%、TotlBusy%、AnyBusyMin%、AnyBusyMax%、CtxSw、
+IRQs、SoftIRQs）、CPU 29（18 个常用，顺序为 Pkg、Core、Node、Freq、Min、Max、
+Governor、Boost、Busy%、IPC、LPI-0–7；随后 11 个非常用：LPI usage 0–7、
+Idle%、IOWait%、IRQ）。另有 15 个列组、17 个内置 PMU 事件和 9 条 notes。
 
 它读取字段注册表，不初始化采集，也不探测平台。测量/视图选项可接受但不改变
 列表（也不应用空选择错误）；非法值或非法组合仍会报错。`--list` 只接受
@@ -877,14 +1026,14 @@ text/json 格式、支持 `-o`，不能与 `--probe`、`-D`、命令模式或非
 组合。`-c core`/`-c package` 在解析期被接受，因为关键字解析延迟到 inventory
 初始化。本 CLI 不输出
 `list_schema_version: 1`；MCP 的 `armstat_list` 工具接受 v1 或 v2，以便兼容
-较旧的已安装二进制。由于 `--list` 是静态元数据，其温度 label 为默认 `TempN`；
-运行时文本表头使用已发现传感器 label。v2 schema 见
+较旧的已安装二进制。由于 `--list` 是静态元数据，其温度 label 为静态 `temp1`–`temp16`，
+功耗 label 为默认 `power1`–`power6`；运行时文本表头使用已发现 label。v2 schema 见
 [armstat-list-v2.schema.json](../schemas/armstat-list-v2.schema.json)。
 
 ### 证据包与自动化采集
 
 `armstat --bundle DIR` 在一个**新建**目录中写入一次区间采集以及发现、版本和
-manifest 侧车。`-a`/`--all`/`-s all` 现在采集全部 62 个注册字段（含 MemBW），
+manifest 侧车。`-a`/`--all`/`-s all` 现在采集全部 80 个注册字段，
 加插槽行与 CPU 行；`--with-cpu` 采集常用 CPU 视图。若只需较小的常用 CPU 证据包，
 使用 `--with-cpu` 而非 `-a`。它仅用于区间采集：与 `-o`、`--probe`、`--list`、
 `-D` 及命令模式冲突。已存在的路径（包括空目录）会在采集前被拒绝，绝不覆盖。采集默认
@@ -892,8 +1041,8 @@ NDJSON；显式 `-f text`、`-f json`、`-f ndjson` 或 `-f csv` 分别选择
 `capture.txt`、`capture.json`、`capture.ndjson` 或 `capture.csv`。有界采集用
 `-n N`；需要将中断的有界采集视为失败时加 `--require-complete`。采集遵循与其他
 区间输出相同的视图规则：没有选择时仅含常用 SUM 列；`--with-cpu` 增加常用 CPU
-字段/行；`-s ...` 增加所选列组/字段；`-a`/`--all`/`-s all` 采集全部 62 个注册字段
-（含 MemBW）与插槽/CPU 行；`fields.json` 记录同一字段注册表的 `common` 元数据。
+字段/行；`-s ...` 增加所选列组/字段；`-a`/`--all`/`-s all` 采集全部 80 个注册字段
+与插槽/CPU 行；`fields.json` 记录同一字段注册表的 `common` 元数据。
 
 | 文件 | 内容 |
 |---|---|
@@ -991,14 +1140,44 @@ raw 快照与文本诊断不在这五个 schema 的覆盖范围内。schema 使�
 生成 interval schema。`common`、字段顺序与默认视图语义仍属于
 `list_schema_version: 2`；JSON 对象成员顺序对校验器没有语义，但生成的 interval
 属性按注册表人读顺序排列。本次 CLI 重构更新 list v2 元数据描述、组元数据
-（`membw.included_in_all=true`/`opt_in=false`、`pmu.included_in_all=false`/
-`opt_in=true`）以及 note 2/5/7/8，仍属于 list v2，因此 list schema 版本保持 2，
-`armstat-list-v2.schema.json` 仅因描述文本重新生成，无结构版本提升。interval
-schema 本次未变：P1 字段仍是 interval v9 的增量属性
+（`pmu.included_in_all=false`/`opt_in=true`）以及 note 2/5/7/8，仍属于 list v2；
+uncore UID 改动新增 `uncore` 列组并把 `uncore_freq` 替换为 `uncore00`–`uncore03`，
+功耗改动移除 `energy` 列组与 `power_mw`/`energy_joules` 字段并新增 `power` 列组
+与 `power00`–`power05`，温度改动把原 `temp_vdie0`–`temp_vdie3` 字段 ID 替换为
+16 个常用 `temp0`–`temp15` 字段并新增仅汇总的 `temp` 组，MemBW 移除同时删去
+`membw` 列组与 `mem_bw` 字段，同样属于 list v2。因此
+list schema 版本保持 2；`armstat-list-v2.schema.json` 不硬编码字段 ID 或列组名，
+因此对新的 `uncore`/`power`/`temp` 组与字段以及移除后的注册表仍然有效，无需结构
+变更或版本提升。interval schema
+因同一注册表改动重新生成
+（`summary.uncore_freq`、`summary.power_mw` 与 `summary.energy_joules` 移除；
+`summary.uncore00`–`summary.uncore03` 与 `summary.power00`–`summary.power05` 加入），
+并因温度改动再次重新生成（`summary.temp0`–`summary.temp3` 扩展为
+`summary.temp0`–`summary.temp15`，新增 `summary.temp4`–`summary.temp15`），
+并因 MemBW 移除而删去 `summary.mem_bw`；`schema_version` 保持 9；P1 字段仍是
+interval v9 的增量属性
 （`summary.total_busy_percent`、`summary.any_busy_min_percent`、
 `summary.any_busy_max_percent`、`cpus[].irq`），此前已在不提升版本的情况下重新
-生成。`--list -f json` 报告 62 字段（35 common）、16 列组、17 个 PMU 事件和
-9 条 notes。诊断 schema 逐条校验，不能证明 result 行存在或
+生成。probe schema 2 因增量 `uncore_frequency.devices` 与 `package_power.meters`
+数组重新生成，也因移除 `memory_bandwidth` 对象再次重新生成（见下方迁移说明），
+版本不变。
+`--list -f json` 报告 80 字段（55 common）、15 列组、17 个 PMU 事件和
+9 条 notes。
+
+MemBW 移除是在既有版本常量内完成的契约变更。list v2 不再包含 `mem_bw` 字段或
+`membw` 列组；list schema 不硬编码名称，因此 `list_schema_version` 保持 2，
+list schema 在结构上未变。interval v9 不再定义 `summary.mem_bw`；schema 已重新
+生成且保持严格，因此含 `summary.mem_bw` 的旧导出无法通过更新后的 schema，而省略
+该字段的新导出在旧 v9 副本下仍然结构有效，因为所有汇总字段都是可选的。probe
+schema 2 不再定义 `memory_bandwidth`；由于该对象原先为必需项且 schema 严格，
+含 `memory_bandwidth` 的旧 probe JSON 无法通过更新后的 schema，新 probe JSON
+也无法通过仍要求该字段的旧 schema 副本。消费方必须停止要求 `memory_bandwidth`、
+容忍其缺失，并针对更新后的 schema 校验；probe 文本键 `mem_bw_supported`、
+`mem_bw_source`、`mem_bw_candidates`、`mem_bw_candidate_N` 与 `mem_bw_note` 已
+移除。已移除的 `membw` 列组与 `mem_bw` 字段是未知选择项（`-s membw`、`-s mem`、
+`-s mem_bw`、`-H membw` 与 `-s all,membw`）。
+
+诊断 schema 逐条校验，不能证明 result 行存在或
 stdout/stderr 未混流。采集前失败的证据包可能没有 manifest；存在 manifest 时，
 其中 `status` 与 `capture.complete` 是写出者记录的结果，不是 schema 重新推导的。
 
@@ -1040,14 +1219,16 @@ armstat 可执行文件按 `--armstat`、`ARMSTAT_BIN`、`PATH` 中的 `'armstat
 `armstat_not_executable` 或 `armstat_spawn_error`，协议级问题使用 JSON-RPC 错误。
 MCP capture 与 bundle 遵循 CLI 选择规则。没有选择参数时，`armstat_capture` 与
 `armstat_bundle` 只采集常用 SUM 视图；传 `show` 列组/字段（例如 `show: "cpu"`
-取常用 CPU 行，`show: "all"` 取完整视图，含 MemBW 与插槽行）、`hide`、
+取常用 CPU 行，`show: "all"` 取完整视图，含插槽行）、`hide`、
 `pmu_events`、`ipc` 可改变选择。MCP 没有 `--with-cpu` 参数；可用 `show` 列组/
 字段构建所需视图。`show` 转发给 `-s`，所以选择 CPU 行的列组（`cpu`、`core`、`numa`、
 `freq`、`freq-config`、`idle`、`idle-usage`、`pmu`、`sysstat`、`ipc`）会包含 CPU
 行；MCP 没有 `-S` 开关，需要仅汇总采集时应在 `show` 中传精确汇总字段 ID（或
 `hide: "cpu"`）。例如 `show: "idle"` 包含汇总忙碌边界与 CPU
 Busy/Idle/IOWait/LPI 行，`show: "sysstat"` 包含汇总 CtxSw/IRQs/SoftIRQs 与 CPU
-IRQ 行。`pmu_events` 同时含 `cycles` 与
+IRQ 行。`show: "uncore"` 或 `show: "uncore_freq"` 选择全部 uncore UID 字段
+（仅汇总），`show: "uncore00"` 选择一个，`hide: "uncore"` 隐藏全部 4 个。
+`pmu_events` 同时含 `cycles` 与
 `instructions` 时同样返回 IPC；其他列表除非请求 `ipc`，不自动包含 IPC。
 `armstat_list` 报告含 `enables_cpu_rows`、`included_in_all` 与 `opt_in` 的组
 元数据与更新后的 notes；`armstat_bundle` 写出的 `fields.json` 含相同元数据。
@@ -1081,209 +1262,274 @@ Linux sysfs CPU 拓扑，并在热插拔时重新解析；仅 `-c core` 解析�
 
 ## 导出画图
 
-绘图需要 Python 3 与 matplotlib，例如在激活的环境中使用：
+画图是可选的离线分析层：`armstat` 负责采集和导出，辅助脚本把一份或多份已保存导出变成
+时间序列图。辅助脚本不采样实时数据，不是监控面板、报告平台或字段浏览器。需要
+Python 3 和 matplotlib，例如在已激活的虚拟环境中：
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install matplotlib
 armstat -S -f json -o summary.json -i 1 -n 60
-armstat -S -f ndjson -o summary.ndjson -i 1
 armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
-armstat-plot-summary summary.json --y power --y2 temp0
-armstat-plot-cpu cpus.csv --preset busy --top 8
-armstat-plot-cpu cpus.csv --preset freq --cpu-filter 0-3
-armstat -S -s idle -f json -o idle.json -i 1 -n 60
-armstat-plot-summary idle.json --preset busy-bounds
-armstat -s sysstat -f json -o sysstat.json -i 1 -n 60
-armstat-plot-cpu sysstat.json --preset irq --top 8
-armstat-plot-summary before.json after.json --preset freq \
-  --label before --label after
-armstat-plot-cpu before.csv after.csv --y busy --cpu-filter 0-3 \
-  --start-time 2026-03-28T10:40:00+08:00 \
-  --end-time 2026-03-28T10:45:00+08:00
+armstat-plot summary summary.json --preset freq
+armstat-plot summary summary.json --y power00 --y2 temp0
+armstat-plot summary summary.json --y1 freq --y2 power00 --y3 temp0 --y4 ipc --y5 busy_percent
+armstat-plot cpu cpus.csv --preset busy --top 8
+armstat-plot cpu cpus.csv --preset freq -c 0-3
 ```
 
-默认导出只含常用字段。汇总预设为 `freq`、`power`、`temp`、`power-temp`、
-`idle-lpi`、`busy-bounds`、`sysstat`：
+统一入口是 `armstat-plot`，子命令为 `summary`（SUM 作用域）、`cpu`（CPU 作用域）
+和 `report`（静态 HTML 报告；见下方 HTML 报告）。输入为 JSON 数组、
+NDJSON 或当前 CSV；内容识别和字段投影遵循上面的导出契约。
+`--recover-tail` 丢弃一条末尾不完整的 NDJSON 记录并在 stderr 报告；
+JSON/CSV 拒绝该选项。`-l/--list`（`--list-fields` 的别名）与 `--list-cpus`
+（CPU 图）只接受单个输入，列出可用的有数值字段或 CPU。与 armstat CLI 一致，长选项不区分
+大小写且 `-`/`_` 等价；短选项区分大小写；`-o/--out/--output` 指定图像路径，
+`-f/--format` 选择 `png`/`svg`/`pdf`，`-?` 打印帮助；preset 名称与选项值不区分
+大小写。
+
+### 基础层：单输入、默认 overview 或显式选择
+
+基础层是纯时间序列查看器。未给 `--preset` 或 `--y` 时，汇总默认把可用的 `freq`、
+可用的有数值 `uncore00`–`uncore03`、可用的有数值 `power00`–`power05`、可用的
+有数值 `temp0`–`temp15`、`ipc`、`busy_percent` 画成独立 panel（`Summary
+Overview`）；CPU 默认画可用的
+`freq`、`busy_percent`、`ipc`（`CPU Overview`）。可用的 uncore UID 字段按 UID
+顺序并入 Freq panel；若 `freq` 不可用但有 UID 数值，panel 包含可用的 UID。可用
+的功耗槽位按槽位顺序并入 Power panel，可用温度槽位按槽位顺序并入 Temp panel。
+缺失 overview 字段在 stderr 告警后跳过；
+缺少 uncore UID 不告警，缺少 Power panel 时告警 `Power`，缺少 Temp panel 时告警
+`Temp`。若没有任何 overview
+字段有数值，错误会提示使用 `--preset` 或 `--y`。显式绘图不会静默截断大规模 CPU
+集合。
+
+汇总预设为 `freq`、`power`、`temp`、`busy`、`ipc`、`throttle`：
 
 | 预设 | 字段 | 采集 |
 |---|---|---|
-| `freq` | `freq` | 有 cpufreq 时使用默认常用 `-S` |
-| `power` | `power` | 有功耗来源时使用默认常用 `-S` |
-| `temp` | 已导出的 `temp0`–`temp3` | 有温度传感器时使用默认常用 `-S` |
-| `power-temp` | `power`（主轴）、已导出的 `temp0`–`temp3`（副轴） | 两者均存在时使用默认常用 `-S` |
-| `idle-lpi` | `busy_percent`、`idle_percent`、已导出的 `lpi0`–`lpi7` | `-S -s idle`（或 `-a`/`--all`） |
-| `busy-bounds` | `total_busy_percent`、`any_busy_min_percent`、`any_busy_max_percent` | `-S -s idle`（或 `-a`/`--all`） |
-| `sysstat` | `ctx_switches`、`interrupts`、`soft_interrupts`；可选 `mem_bw` 副轴 | `-S -s sysstat`（或 `-a`/`--all`） |
+| `freq` | `freq`，按 UID 顺序附可用的有数值 `uncore00`–`uncore03` | 存在 cpufreq 时默认常用 `-S`；uncore UID 有数值时一并包含 |
+| `power` | 按槽位顺序取所有可用的有数值 `power00`–`power05`；标题 `Power` | 存在功耗表计时默认常用 `-S`；至少需要一个有数值的功耗槽位 |
+| `temp` | 按槽位顺序取已导出的有数值 `temp0`–`temp15` | 存在温度传感器时默认常用 `-S` |
+| `busy` | `busy_percent` | 默认常用 `-S` |
+| `ipc` | `ipc` | PMU 事件，例如 `-S -s ipc` 或 `-p cycles,instructions` |
+| `throttle` | 按顺序取可用的 `freq` + `uncore00`–`uncore03`（Freq panel）、可用的有数值 `power00`–`power05`（Power panel）、可用的有数值 `temp0`–`temp15`、`ipc`、`busy_percent` | 默认常用 `-S` 加 IPC；仅单输入 |
 
-CPU 预设为 `freq`、`idle`、`busy`、`iowait`、`ipc`、`irq`：
+CPU 预设为 `freq`、`busy`、`ipc`、`hotspot`：
 
 | 预设 | 字段 | 采集 |
 |---|---|---|
 | `freq`、`busy` | `freq`、`busy_percent` | `--with-cpu` 常用 CPU 行 |
-| `idle`、`iowait` | `idle_percent`、`iowait_percent` | `-s cpu,idle`（或 `-a`/`--all`） |
-| `ipc` | `ipc` | PMU 事件，例如 `-p cycles,instructions --with-cpu`（需 PMU 访问权限） |
-| `irq` | `irq`（每 CPU IRQ） | `-s sysstat`（或 `-a`/`--all`） |
+| `ipc` | `ipc` | PMU 事件，例如 `-p cycles,instructions --with-cpu`（需 PMU 权限） |
+| `hotspot` | `busy_percent`、`freq` | `--with-cpu` 常用 CPU 行；按 max Busy% 取前 8（仅单输入） |
 
-需要 CPU 行的 `-s`/`-a` 采集未加 `-S` 时也会输出汇总行。CPU `temp` 预设已
-移除：CPU 行不携带温度，`--preset temp` 会报错并提示对汇总导出使用
-`armstat-plot-summary --preset temp`，通用 CPU `temp` 字段永远不会解析成功。
-CPU 的 LPI 状态仍需显式 `--y lpi0`...`lpi7`，没有多状态 CPU LPI 预设。CPU 图
-绘制 CPU 以及按 node/core 分组的曲线，不绘制插槽行。预设按字段解析：缺字段时
-报错并给出采集提示，`--list-fields` 可查看导出内容，对比预设必须在每个输入上
-解析出一致字段。
+`freq` 预设要求导出中存在 `freq`，并按 UID 顺序追加每个有数值的
+`uncore00`–`uncore03`（缺失或非数值的 UID 跳过）；`Preset captures` 帮助段也
+说明这一点。即使展开为多个 uncore UID panel，标题仍为 `Freq`；下文的标题规则
+适用于显式 `--y` 选择。uncore 规范字段名为 `uncore00`–`uncore03`（标签
+`Uncore00`–`Uncore03`，MHz，大小写不敏感）。旧名称 `uncore`、`uncorefreq`、
+`uncoremhz`、`uncore_freq` 为兼容旧调用和 CSV 表头解析为 `uncore00`；旧 CSV 的
+`uncore_freq` 表头会规范化为 `uncore00`。仍含字面 `uncore_freq` 字段的
+JSON/NDJSON 记录可用 `--y uncore_freq` 选择（标签 `UncoreFreq`，MHz），但
+`freq` 预设不会自动加入它，旧 JSON 导出上的短别名也不会回退到它。
+`--list-fields` 只列出导出中实际存在且有数值的字段。CPU 图把 `uncore*` 字段视为
+仅汇总字段，并提示改用 `armstat-plot summary` 与 summary 导出。
 
-源码入口为 `python3 scripts/plot_sum.py`、`python3 scripts/plot_cpu.py`。两者
-接受一个或多个输入，也接受包含所需层级的混合 JSON/NDJSON/CSV。各自的 `--help`
-列出 Common tasks、Preset captures 与 Time window 示例（CPU 图还包含 Selection
-and limits）；对单个输入可使用 `--help`、`--list-fields`，CPU 图还可用
-`--list-cpus`。
+功耗规范字段名为 `power00`–`power05`（仅汇总、mW、大小写不敏感）；绘图标签为
+`Power1`–`Power6`（六个槽位），旧 JSON 中的字面 `power` 字段标签为 `Power`。
+旧名称 `power`、`power_mw`、`power(mw)` 在目标字段存在时为兼容旧调用、CSV 表头
+和 JSON 导出解析为 `power00`。`power` 预设要求至少一个功耗槽位有数值，并按槽位
+顺序追加所有可用的有数值 `power00`–`power05`（缺失或非数值槽位跳过）；标题仍为
+`Power`。汇总
+overview 与 `throttle` 把同样的槽位并入 Power panel，全部无数值时告警 `Power`
+并跳过该 panel，否则不因个别槽位缺失告警。对比要求解析字段完全一致：两个输入的
+可用功耗槽位集合不同会以 `resolves to different fields` 报错，而不是取交集。
+仍含字面 `power` 字段的 JSON/NDJSON 记录可用 `--y power` 选择（标签 `Power`，
+mW），但 `power` 预设、summary overview 与 `throttle` 不会加入它，
+`power_mw`/`power(mw)` 也不会回退到该字段。旧 CSV 的 `power` 列会规范化为
+`power00`。`energy`、`joules`、`energy_joules` 不再被识别为绘图字段名或别名。
 
-| 选项 | 用途 |
-|---|---|
-| 位置参数 `INPUT...` | 单个采集为普通绘图；多个采集叠加对比 |
-| `--label LABEL` | 每个输入重复一次；缺省为文件 stem，重复名称自动编号 |
-| `--preset`，或 `--y` / `--y2` | 选择预设或字段，两种方式不混用；未知字段会建议导出中实际存在的相近名称 |
-| `--sample-range START:END` | 从 1 开始的样本窗口；只保留所选窗口 |
-| `--start-time TIME`、`--end-time TIME` | 闭区间墙钟窗口；ISO 8601（带偏移或本地 naive 时间）或 Unix 秒；整秒结束边界包含该整秒，仅日期结束边界覆盖整天 |
-| `--recover-tail` | 仅 NDJSON：丢弃并报告末尾一条不完整记录 |
-| `--smooth N` | N 个样本的滑动平均，当前样本缺失仍保留空缺 |
-| `--cpu-filter FILTER`（CPU 图） | CPU ID/区间（`0,1,4-7` 或 `0..3`），或单输入下的独立 `core`/`package` 关键字 |
-| `--max-cpus N`（CPU 图） | 单输入、分组和对比 CPU 图的 CPU 或分组实体上限（每个配合 `--y2` 最多两条曲线）；默认 8 |
-| `--top N`、`--group-by node/core`（CPU 图） | 选择前 N 条曲线或按 node/core 分组；仅支持单输入 |
-| `--aggregate avg/max/min`、`--rank-by avg/max/last`（CPU 图） | CPU 分组聚合与前 N 项排名；非默认 `--rank-by` 需要 `--top` |
-| `--output`、`--output-dir`、`--format png/svg/pdf` | 输出位置和图片格式 |
+温度规范字段名为 `temp0`–`temp15`（仅汇总、°C、大小写不敏感）；绘图标签为
+`Temp1`–`Temp16`，因此 `--y temp0` 显示 `Temp1`，旧 JSON 中的字面 `temp` 字段
+标签为 `Temp`。`temp` 预设按槽位顺序追加所有可用的有数值 `temp0`–`temp15`
+（缺失或非数值槽位跳过），标题仍为 `Temp`；summary overview 与 `throttle` 使用
+相同的可用槽位。加载器保留旧名称 `vdie0`–`vdie3`、`vdie0(c)`–`vdie3(c)` 与
+`temp_vdie0`–`temp_vdie3` 作为 `temp0`–`temp3` 的别名，旧 CSV 温度表头会规范化
+为 `temp0`–`temp3`。CPU 图把温度视为仅汇总字段，并提示使用
+`armstat-plot summary --preset temp`；缺失或未知温度字段会报告汇总温度或可用的
+`temp0`–`temp15` 槽位，而不是 CPU 指标。
+
+原 `mem_bw` 绘图字段、MiB/s 单位与任何别名均已移除：`--y mem_bw` 报告
+`Unknown field 'mem_bw'`，旧 CSV 的 `mem_bw` 列不会被规范化或支持（加载器可能
+在原始行中保留无法识别的额外列，但 preset、overview 与字段解析会忽略它）。
+
+`--y FIELD`/`--y1 FIELD` 是第一个 panel；`--y2 FIELD` 到 `--y10 FIELD` 最多再加
+九个（共十个 panel）。每个字段各占一个共享 x 轴的 panel，不使用左右双轴。1–5 个
+panel 单列；6–10 个使用 5 行 × 2 列网格，左列放 `--y1`–`--y5`，右列放
+`--y6`–`--y10`（十个 panel 正好左右各五个）。preset 不能与 `--y`/`--y1`..`--y10`
+同时使用。
+
+汇总标题：默认 overview 为 `Summary Overview`，throttle 预设为 `Throttle`，一个
+panel 为字段标签（`Freq`），两个 panel 为 `Freq vs Temp1`，三个及以上为
+`Summary: Freq, Power1, Temp1`；对比追加 ` — comparison`。CPU 标题：默认 overview
+为 `CPU Overview`，一个字段为 `CPU Freq`，两个字段为 `CPU Busy% vs Freq`，三个
+及以上为 `CPU: Freq, Busy%, IPC`；分组标题追加 ` by core`/` by node`，对比追加
+` — comparison`。CPU 标题会记录生效的 top 选择，例如
+`CPU Overview (top 8 of 10 CPUs by max Busy%)` 或
+`CPU Freq (top 8 of 10 CPUs by avg Freq)`；hotspot 标题记录所选数量和排名规则。
+`--title` 可覆盖。
+
+原 `power-temp`、`idle-lpi`、`busy-bounds`、`sysstat` 汇总预设和 `idle`、`iowait`、
+`irq` CPU 预设已移除；请改用显式字段，例如 `--y power00 --y2 temp0`、
+`--y busy_percent --y2 idle_percent`、`--y lpi0`、`--y idle_percent`、
+`--y iowait_percent`、`--y irq`、`--y ctx_switches --y2 interrupts` 或
+`--y total_busy_percent --y2 any_busy_min_percent`（需要时继续用
+`--y3`..`--y10`）。缺少已知字段时仍会给出 `-S`/`-s`/`-p` 采集提示。
 
 ### CPU 选择与上限
 
-`--cpu-filter` 接受逗号分隔的 CPU ID 与升序区间，区间写作 `0-3` 或 `0..3`
-（允许 token 与区间分隔符两侧有空白）。倒序区间、空项、同一区间混用分隔符、
-非法 token 以及大于 1023 的 ID 都会被拒绝。导出中不存在的请求 ID 会告警并
-跳过；若没有任何请求 ID 匹配则报错并提示使用 `--list-cpus`。`--list-cpus`
-打印单输入可用的 CPU ID。
+`-c/--cpu` 接受升序 CPU ID/区间（`0-3`、`0..3` 或 `0,1,4-7`）。单输入时，单独的
+大小写不敏感 `core`/`package` 会按导出拓扑选择每组首个 CPU，语义与 `armstat -c`
+一致；这是选代表，不是分组聚合。倒序区间、空项、区间内混用分隔符、大于 1023 的 ID、
+关键字与 ID 混用都会被拒绝；导出中不存在的请求 ID 告警后跳过；对比图拒绝关键字。
 
-单输入下可独立使用 `core` 或 `package` 关键字（不区分大小写），按导出的 CPU
-拓扑为每个 `(package, core)` 或每个 package 选择升序 CPU ID 中的首个 CPU；
-关键字必须单独使用，不能与 ID 或另一关键字混用，缺少数值拓扑时会报错并提示用
-`--with-cpu` 或 `-a` 采集。对比图拒绝关键字，因为各采集的 CPU 清单可能不同；
-请改传显式 ID。多个输入会先对每个采集应用 `--cpu-filter`，再叠加所选 CPU ID
-的交集；缺失的请求 ID 会按输入分别报告。
+`--top N` 是主 options 中的可见选项：在 `-c/--cpu` 之后、分组之后选择 N 个 CPU
+或分组。`--rank-by avg|max|last` 指定排名值（默认 `avg`，hotspot 预设和默认 CPU
+overview 默认 `max`），在 Extensions 中说明；通常配合 `--top`，也可调整自动 top 8
+的排名。`--group-by node|core` 对每组内全部 CPU 聚合；`--aggregate avg|max|min`
+默认 `avg`，必须配合 `--group-by`。`--group-by` 与 `--top` 仅支持单输入。
 
-`--max-cpus N`（正整数，默认 8）是单输入、分组与对比 CPU 图统一的硬性 CPU/
-分组数量上限，每个 CPU 或分组配合 `--y2` 最多绘制两条曲线。超过上限会报错而非
-告警：请用 `--cpu-filter` 或 `--top` 缩小范围，或
-显式提高 `--max-cpus N`。`--top N` 在 `--cpu-filter` 之后、分组之后选择前 N 个
-CPU 或分组，其结果同样必须符合 `--max-cpus`。`--group-by node|core` 聚合 CPU
-（配合 `--aggregate avg|max|min`，默认 `avg`），仅支持单输入；`--top` 同样仅
-支持单输入。非默认 `--aggregate` 必须与 `--group-by` 同时使用。`--rank-by avg|max|last`
-默认为 `avg`；非默认 `--rank-by` 需要 `--top`，因此不能用于对比。有主字段数据
-的公共 CPU 超过 `--max-cpus` 的对比图会报错并给出缩小范围的建议。
+未给 `-c/--cpu`、`--top` 或 `--group-by` 时，任何导出超过 8 个 CPU 的 CPU 图都会
+自动取前 8 个：默认 overview 与 hotspot 按主字段的 max 排名（overview 优先
+Busy%，不可用时回退到首个可用 overview 字段），其他图按 avg（或 `--rank-by`）
+排名；标题会记录规则。可用 `-c/--cpu`、`--top N` 或 `--group-by` 覆盖；显式选择
+或分组可以超过 8 个。CPU 图在估算线条数超过 24 时在 stderr 告警（实体数 ×
+字段数；对比再乘输入数）；这是告警，不是硬上限。
 
-### 预设、字段与报错
+### 时间窗口
 
-预设检查导出中存在的字段，并绘制所选范围内有数值的字段。缺少预设字段时会列出
-缺失字段并给出采集提示（例如 `idle-lpi`/`busy-bounds` 用 `-S -s idle`，`sysstat` 用
-`-S -s sysstat`，CPU `idle`/`iowait` 用 `-s cpu,idle`，CPU `irq` 用
-`-s sysstat`，CPU `ipc` 用 `-p cycles,instructions --with-cpu`）。同时省略
-`--preset` 与 `--y` 时，报错会列出可用预设。字段解析与建议使用导出中全部存在的
-字段，而不只是字段投影、`--sample-range`、`--cpu-filter` 或时间窗保留的字段。
-未知字段会建议导出中实际存在的相近字段（如 `frq` -> `freq`，缺失的 CPU `idle`
--> `idle_percent`）或唯一前缀；已知别名还会给出其规范目标字段。已知字段在导出
-中缺失时会给出采集提示而不是建议其他指标（例如忙碌边界与 `idle_percent` 指向
-`-S -s idle`，sysstat 计数字段指向 `-S -s sysstat`，CPU `lpi*` 指向
-`-s cpu,idle`（驻留状态）或 `-s idle-usage`（`lpi*_usage`；汇总无该字段，属
-CPU 专用），CPU `irq` 指向 `-s sysstat`）。字段在导出中存在但所选样本/CPU
-没有数值时，会报告无可用数值而不是 `Unknown field`。未知 `irq` 会提示
-`interrupts` 以及每 CPU IRQ 需要 `-s sysstat`；`temp`/`temperature` 会提示温度
-仅限汇总与 `armstat-plot-summary --preset temp`，或建议可用的 `temp0`–`temp3`
-槽位。通用 CPU 字段永远不会包含温度。
+先应用 `--sample-range START:END`（一基、闭区间），再按闭区间墙钟边界
+`--start-time`/`--end-time` 过滤（ISO 8601 带偏移或本地 naive 时间，或 Unix 秒）。
+整秒结束边界（整数 Unix 秒或不含小数秒的 ISO）包含该整秒；仅日期的结束边界覆盖整个
+本地日历日（含夏令时切换日）；带小数秒的结束边界保持精确。`--start-time` 始终是
+精确时刻。`--sample-range` 与墙钟窗口都支持单输入和对比模式。
+`--last N` 随后只保留每个输入所选窗口的最后 N 个样本。
 
-### 渲染细节
+### 渲染与标签
 
-有限点不超过 20 个的曲线会加圆形标记，使短采集可见；点数更多的曲线保持普通
-线条。单样本或零跨度的 x 轴会在汇总、CPU、分组与对比图中设置明确范围（时间
-±1 秒、样本编号 ±0.5）；对比图的范围考虑所有输入，不会因某个输入只有一个
-样本而裁掉其他输入。大图仍保留峰谷和缺失边界；排名与平滑使用全部所选样本。
+标题简洁并使用人类可读字段标签；`--raw-labels` 恢复原始机器字段 ID（高级）。轴标签
+带单位（`Freq (MHz)`、`Busy%`、`Temp1 (degC)`）。单序列 panel 不显示图例；多序列
+panel 使用合并的 figure 图例。CPU/分组多 panel 图的图例每个 CPU 或分组只列一次
+（颜色标识实体），由各 panel 的 y 轴标签区分字段；panel 共享 x 轴，没有左右轴
+提示，也没有图内注记。告警和跳过字段的细节写 stderr。
 
-单输入样式不变：汇总每条字段一种颜色（副轴字段延续颜色序列），CPU 与分组
-每条 CPU 或分组一种颜色，副轴曲线为虚线。对比图中颜色在输入间一致标识指标
-（汇总每条字段一种颜色，副轴字段接在主轴字段之后）或 CPU（每条 CPU 一种
-颜色），线型则在主副轴上一致区分输入：依次循环 `-`、`--`、`:`、`-.`。副轴
-曲线沿用对应输入的线型，但更细（CPU 1.6 对 1.8，汇总 1.6 对 2.0）且更淡
-（alpha 0.65）。图例标签不变（对比为 `label:field` / `label:cpuN:field`；单输入
-为 `field` / `cpuN:field` 或分组标签）。输入线型每 4 个输入循环、CPU 颜色每
-20 个 CPU 循环、汇总颜色每 10 个字段循环；规模更大时请拆分对比或依赖图例标签。
+1–5 个 panel 单列排列；6–10 个使用 5 行 × 2 列网格：左列放 `--y1`–`--y5`，右列
+放 `--y6`–`--y10`，未使用的右列坐标轴隐藏。左下角和右列最后一个启用的 panel 显示
+x 轴标签与刻度标签；十个 panel 正好左右各五行。
 
-### 多采集对比与墙钟时间窗
+有限点不超过 20 个的曲线加圆点，使短采集可见；点数更多的曲线在渲染时降采样，同时
+保留峰谷和缺失区间边界。单样本或零跨度坐标轴设置明确范围（时间 ±1 秒、样本编号
+±0.5）；对比范围覆盖所有输入。不超过 5 秒的时间跨度使用带秒的完整日期时间标签
+（`YYYY-MM-DD HH:MM:SS`）；不超过 10 分钟使用 `HH:MM:SS`；更长跨度使用自适应
+简洁格式。`--smooth N` 做滚动平均；
+`-f/--format png|svg|pdf`、`-o/--out/--output`、`--output-dir`、`--title` 控制输出。
+`--sample-range`、`--start-time`、`--end-time`、`--last`、`-c/--cpu`、`--top`、
+`--group-by`、`--aggregate`、`--rank-by`、`--y`/`--y1`..`--y10`、
+`-l/--list`/`--list-fields`、`--list-cpus` 按上述语义提供。
 
-多个位置参数输入用于对比采集。`--label` 可为每个输入重复提供一次；省略时
-label 取文件 stem。重复名称（包括显式重复）自动编号；空 label 或 label 数量与
-输入数不符会报错。
+### 拓展层
 
-汇总对比在每个输入上解析预设或 `--y`/`--y2`，并要求解析出的字段一致。若可选的
-`uncore_freq` 或 `mem_bw` 只存在于一个采集，`freq`、`sysstat` 等预设可能在输入间
-解析出不同字段；`idle-lpi`、`busy-bounds` 与 `sysstat` 还需要其非常用字段已被
-采集。此时会报错并建议使用匹配的导出或显式字段。若某个输入的所选窗口/CPU 对
-可选 `uncore_freq`、`mem_bw`、温度或 LPI 槽位没有数值，但导出中仍存在这些槽位，
-则会与有数值的对等输入对齐到相同槽位，并对其缺失曲线告警后跳过；若不同输入
-各自有数值的可选槽位集合不同，仍会报错。汇总对比会告警并跳过某个输入中无数值
-的曲线；若所有输入都没有所请求字段的数值，则报错。
-CPU 对比先对每个输入应用 `--cpu-filter`，再叠加所选 CPU ID 的交集；`core`/
-`package` 关键字在对比中被拒绝，缺失的请求 ID 会按输入分别报告。交集为空会
-报错。所有输入都没有主字段数据的公共 CPU 会报告并跳过；某个输入缺少主字段
-或副字段曲线时也会报告并跳过，且每个请求字段至少要保留一条曲线。
-公共 CPU 超过 `--max-cpus`（默认 8）的对比图会报错而非告警；请用 `--cpu-filter`
-缩小范围或显式提高 `--max-cpus N`。多输入拒绝 `--group-by` 与 `--top`，因为
-分组和排名按单个采集计算；非默认 `--rank-by` 也需要 `--top`，因此同样被拒绝。
-分组对比请分别绘图，或用 `--cpu-filter` 缩小对比范围。`--list-fields` 与
-`--list-cpus` 只接受单个输入。
+拓展层必须显式开启，不改变基础单输入路径。
 
-对比图例使用 `label:field`（汇总）和 `label:cpuN:field`（CPU）。单输入未提供
-`--label` 时保留原有图例（`field`、`cpuN:field` 或分组标签），并始终保留原有
-自动输出名（`stem__...`）。对比输出名以 `compare__` 开头，包含 label、CPU 选择
-（CPU 图）和指标，写在首个输入旁或 `--output-dir` 下；显式 `-o`/`--output`
-覆盖自动命名。对比图颜色在输入间一致标识指标或 CPU，线型区分输入，见上文渲染
-细节。
+**对比。** 传入多个输入进入对比模式。各输入解析出的字段或预设必须完全一致；不再提供
+`--common-fields` 字段和解，也没有图内跳过字段注记。汇总输入缺少某字段数值时告警并
+跳过该输入的曲线；若所有输入都没有所请求字段数值则报错。CPU 对比先对每个输入应用
+`-c/--cpu`，再叠加交集；缺失的请求 ID 按输入报告；CPU 清单不同时告警哪些 CPU
+并非每个输入都有。所有输入都没有所请求字段数值的公共 CPU 会报告并跳过。`--label` 为每个
+输入设置一个图例标签（默认文件名主干，重复时自动编号）。对比必须显式给出
+`--preset` 或 `--y`/`--y1`..`--y10`；默认 overview 仅支持单输入。
 
-`--start-time` 与 `--end-time` 在加载器层按真实样本时间戳过滤 JSON、NDJSON 与
-CSV 的保留样本。任一边界可省略；两者构成闭区间。接受带偏移的 ISO 8601、按绘图
-进程本地时区解释的 naive ISO 8601，或 Unix 秒。跨主机对比建议显式携带偏移。
-边界按纳秒精度比较，依次取 `timestamp_ns`、`timestamp`、`timestamp_iso`。整秒
-`--end-time` 边界（整数 Unix 秒或不含小数秒的 ISO 8601）包含整个秒，延伸到该秒
-最后一个纳秒；仅日期的 ISO 结束边界覆盖整个日历日。带小数秒的结束边界仍是精确
-时刻；`--start-time` 无论何种写法都保持精确。仅日期结束边界按本地日历日计算
-（含 23/25 小时的夏令时切换日）。`--sample-range` 先按各输入自己的
-从 1 开始样本编号生效，再应用时间窗。所选样本缺失或无法解析时间戳、结果为空、
-起点晚于终点都会报错；缺少时间戳的样本不会悄悄改用样本编号参与过滤。时间窗
-过滤保留缺失值空缺，并基于保留样本重新计算保留数值字段；导出级可用字段仍保持
-全导出范围，用于字段解析与提示。
+对比默认按相对时间对齐：时间戳转换为各输入首个样本起的秒数（`elapsed time (s)`），
+样本编号轴转换为偏移（`elapsed samples`）。`--align wall` 使用绝对时间，并统一到
+首个输入的时区。对比最多 4 个输入、8 个公共 CPU；超出会报错并给缩小范围提示。估算
+线条数超过 24 时告警。`--group-by`、`--top`、非默认 `--rank-by`、`hotspot` 预设和
+`throttle` 预设仅支持单输入。对比配合 `--stats` 时输出各输入自己的统计，不做跨输入
+排名。
 
-对比时，真实时间轴按绝对时间对齐并归一到首个输入的时区；混用真实时间轴和样本
-编号轴会报错。若所有输入都退化为样本编号轴，则按样本编号叠加。单输入保留原有
-退化与时间轴时区行为。
+**统计（`--stats`）。** 汇总图在 stdout 输出 `stats:` 头（样本数、窗口），然后每个
+字段一行：`n`、min、avg、max、p95（nearest-rank）、首次峰值时刻/值。CPU 图按主字段
+和 `--rank-by`（hotspot 与默认 overview 默认 `max`，默认 overview 的主字段优先
+`busy_percent`）对所选 CPU/分组排名，逐个给出 min/avg/max/p95/peak；未显示的实体
+列在 `Not shown`，其余所绘字段输出副表。分组排名在聚合方式非默认时标注依据（如
+`avg of max aggregates`）。统计在 `wrote <path>` 之前打印。
 
-按 core 分组使用 `(package, core)`，避免不同插槽同编号合并。平均排名是可见
-样本的算术平均，不按时长加权。没有主字段数据的对象报告后跳过；只缺副字段
-时仅跳过该副曲线。
-三种格式都完整扫描以校验输入，JSON/NDJSON 逐样本解码；加载器只保留所选窗口、CPU
-筛选和请求字段。`--top` 在保留的 CPU 曲线中排名，不减少加载的 CPU 数。
-滑动平均的工作量随样本数线性增长。平滑后，大曲线以每条约 4000 个渲染点为目标，
-保留每桶首尾、峰谷及全部缺失区间边界；空缺较多时可以超过目标点数。排名和
-聚合仍使用全部所选样本。
+**问题预设。** `--preset throttle`（汇总、单输入）使用汇总 overview 的字段与顺序：
+可用的 `freq`、可用的有数值 `power00`–`power05`（Power panel）、可用的有数值
+`temp0`–`temp15`、
+`ipc`、`busy_percent`；缺失字段告警后跳过（缺少 Power panel 时告警 `Power`），
+标题为 `Throttle`。`--preset hotspot`（CPU、单输入）画 Busy%+Freq 两个
+panel，默认按 max Busy% 取前 8 个 CPU，可用 `--top`/`-c/--cpu` 覆盖；标题记录所选
+数量和排名规则，例如 `CPU Hotspot (top 8 of 10 CPUs by max)`。`--stats` 对 hotspot
+按 max 排名并列出未显示的 CPU。
 
-加载器拒绝不支持或非整数 schema、重复 JSON key/CPU ID、不合法层级、非标准
-数字常量、不连续区间、重复 CSV 列和行宽不符。超出浮点范围的数字变为空缺；
-缺失数据与平滑不会用旧样本替代。
+**高级原始标签。** `--raw-labels` 在图例、轴和基于字段的标题中恢复原始字段 ID 与
+冒号风格标签，面向机器处理流程。
 
-只有所选时间戳全部有效且递增时才使用真实时间，否则整条轴改用样本编号。
-保留导出时区，窗口内偏移变化时转为 UTC。Python 3.10 也支持九位小数与 `+0800`
-等紧凑偏移，原始时间戳元数据仍保留。
+### HTML 报告
 
-字段与坐标轴标明标准单位；同单位的长标签使用 `Value (unit)`，图例保留字段名。
-图例空间按渲染结果测量，汇总调色板覆盖全部十条 idle/LPI 曲线。无界面渲染先
-写入目标旁的临时文件，成功后原子替换；保留旧文件权限，新文件使用 `0666 & ~umask`。
-目录或渲染失败给出简洁错误，并保留已有输出。
+`armstat-plot report` 从已保存导出或 evidence bundle 生成静态、自包含的 HTML 报告：
+
+```bash
+armstat -S -f json -o summary.json -i 1 -n 60
+armstat --with-cpu -f json -o cpus.json -i 1 -n 60
+armstat-plot report summary.json cpus.json -o report.html
+
+armstat --bundle evidence --with-cpu -f ndjson -i 1 -n 300
+armstat-plot report evidence/ -o report.html
+```
+
+报告是一个 HTML 文件，内联 CSS 并嵌入 SVG 图；不启动服务器、不加载外部脚本/样式，
+也不访问网络。`armstat-plot report` 复用绘图层中的 summary/CPU 加载器和 overview
+渲染器，不采集实时数据。
+
+**输入。** `INPUT...` 可以是一个 summary 导出、一个 CPU 导出、一个同时包含两者的
+导出，或一个 evidence bundle 目录。可同时传一个 summary 导出和一个 CPU 导出；多个
+summary 或多个 CPU 导出会被拒绝，因为暂不支持对比报告。bundle 目录含
+`manifest.json` 时，按 `manifest.capture.file` 读取采集文件（`capture.json`、
+`capture.ndjson` 或 `capture.csv`；拒绝文本采集）。存在时读取 `probe.json`、
+`version.txt` 与 `fields.json`；没有 `manifest.json` 时回退查找
+`capture.json`/`capture.ndjson`/`capture.csv` 并报告元数据受限。`--probe-json FILE`
+为独立导出提供 probe 元数据，并覆盖 bundle 中的 probe。
+
+**选项。** `-o/--out/--output FILE` 指定输出路径（默认
+`<input>__report.html`，或 bundle 旁的 `<bundle>__report.html`）；`--title` 设置
+页面标题；`-c/--cpu` 按与 `armstat -c` 相同的 ID/区间及单输入 `core`/`package`
+语法选择 CPU 区的 CPU；`--last N`、`--sample-range`、`--start-time`、`--end-time`、
+`--recover-tail` 在生成前过滤或恢复输入；`--smooth N` 控制图表的滚动平均。长选项
+不区分大小写且 `-`/`_` 等价，`-?` 打印帮助。
+
+**内容。** 页头显示输入、采集窗口、样本数、schema、armstat 版本；有 probe/bundle
+时还显示主机名、CPU 型号、内核、拓扑和 CPU 清单。Summary 区包含关键指标卡片
+（有 UID 数值时含 Uncore 卡片，每个可用功耗字段各有一张 `Power1 (mW)`...`Power6 (mW)`
+卡片）、Summary Overview 图（可用 uncore UID 与 Freq 共用 panel，可用功耗槽位与
+Power 共用 panel）和统计表（样本数、min、avg、max、p95、峰值时刻/值，覆盖每个
+overview 字段、每个 uncore UID 及每个可用功耗字段）。CPU 区包含指标卡片、CPU Overview 图和逐 CPU 表：CPU/package/core/
+node 身份，可用的 `busy_percent`、`freq`、`ipc` 的 avg/max，以及 Busy% 峰值时刻。
+未给 `-c/--cpu` 且超过 8 个 CPU 有数据时，CPU 图显示主 overview 字段 max 最高的
+前 8 个；表列出所有有该字段数据的所选 CPU，按主字段 max 排序。`-c/--cpu` 选择同时
+作用于图和表。告警列出跳过的 overview 字段、跳过的 CPU、bundle 采集不完整/中断，
+以及 `--recover-tail` 使用情况。溯源区列出输入、生效选项、bundle manifest 字段、
+probe 元数据和版本报告。
+
+图表在渲染时降采样；统计表使用所选窗口内全部样本。报告暂不包含逐 CPU 热力图、
+拓扑图、对比/Delta 区或交互控件。
+
+### 不在当前范围
+
+不提供 package 作用域绘图；package 行仍保留在导出中，可能由后续工作处理。更多图形
+（超出堆叠 panel 的小多图、热力图、差值图、箱线图）属于后续研究。绘图辅助脚本不新增
+实时 Web 面板、实时流、MCP 绘图工具、静态 HTML 报告之外的可配置报告模板，也不提供
+每核温度/功耗。
 
 ## 构建与验证
 
@@ -1327,7 +1573,7 @@ clean 则删除它们。只读源码配合可写 `O` 也能构建和测试；除
 | 非 ARM 主机 | 通过 `make O=/tmp/armstat-build test` 运行 host 契约检查；MCP 自检、schema 检查、list 元数据与 schema 验证示例可用。目标机验收、NDJSON runtime 与真实 MCP probe/capture/bundle 数据跳过或不可用；无 matplotlib 时渲染检查跳过，终端测试（含窄终端宽度提示测试）需要可用 PTY |
 | 受限 agent 沙箱 | 使用可写 `O=...` 与可写临时目录运行 MCP capture/bundle 测试；PTY/作业控制测试与窄终端宽度提示测试可能受环境影响，失败时应在正常终端或 ARM64 CI/目标机上复核 |
 
-真实 PMU、空闲、功耗、温度与带宽行为仍须在目标硬件上验证，见
+真实 PMU、空闲、功耗与温度行为仍须在目标硬件上验证，见
 [ARM64 目标机验收](#arm64-目标机验收)。
 
 ### ARM64 目标机验收
@@ -1347,20 +1593,31 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 | `ARMSTAT_REQUIRE_FREQ` | 汇总频率为正，每个所选 CPU 至少一个正值样本 |
 | `ARMSTAT_REQUIRE_PMU` | cycles、instructions 与 IPC |
 | `ARMSTAT_REQUIRE_CPUIDLE` | 可见状态名映射、汇总驻留、CPU 层级至少一个有效 `lpi0_usage` 样本、绘图加载 |
-| `ARMSTAT_REQUIRE_POWER`、`ARMSTAT_REQUIRE_TEMP` | 功耗/温度 |
-| `ARMSTAT_REQUIRE_MEMBW`、`ARMSTAT_REQUIRE_UNCORE` | 内存带宽/uncore 频率 |
+| `ARMSTAT_REQUIRE_POWER`、`ARMSTAT_REQUIRE_TEMP` | 功耗/温度：probe `package_power.available` 为 true 且至少一个 `meters[].mw` 为正 / 温度传感器 |
+| `ARMSTAT_REQUIRE_UNCORE` | uncore 频率：probe `uncore_frequency.supported` 为 true、`devices` 非空且至少一个 device 的 `mhz` 为正 |
+
+`ARMSTAT_REQUIRE_MEMBW` 已随 MemBW 一并移除，设置它不起作用。
 
 目标测试还检查选项、输出失败、probe 文本 schema 2 与 JSON 结构（身份、拓扑、
-空闲状态名、cpufreq、候选来源、温度传感器与 PMU）、raw dump 温度行、输出和
+空闲状态名、cpufreq、候选来源、uncore 设备、功耗表计、遵循上述 label 规则的温度
+传感器与 PMU，且不含 `memory_bandwidth` 段）、raw dump 功耗表计与温度行（不含
+`memory_read[bytes]`）、`temp0`–`temp15` 字段 ID/key 及
+CLI 中 `temp_vdie0`–`temp_vdie3` 的移除、输出和
 字段元数据不含 `cpu.temp`/`cpu_temp_c`、`-p`/`-I`/`-s ipc` requested events
 探测、`-P` JSON 探测、list 文本 `*` 常用标记/图例/footer 与 list v2 JSON 的
 `common` 元数据、组元数据（`enables_cpu_rows`、`included_in_all`、`opt_in`，含
-`sysstat`）、字段顺序、重写后的 `--help`、声明式/顺序无关的 `-s` 并集与 `-H`
-减法、`-a`/`--all`/`-s all` 完整视图（含 MemBW 与插槽行）、`--with-cpu` 常用 CPU
+`sysstat`、`uncore`、`power` 与 `temp`）、字段顺序、重写后的 `--help`、声明式/顺序无关的 `-s` 并集与 `-H`
+减法、`-a`/`--all`/`-s all` 完整视图（含插槽行）、已移除的 `membw` 组/`mem_bw`
+字段/probe `memory_bandwidth` 段与 `ARMSTAT_REQUIRE_MEMBW`、`--with-cpu` 常用 CPU
 行为、`-H all` 空选择失败、长选项大小写/`-`/`_` 变体、短选项大小写敏感、简短
 未知选项错误与建议、`-c` 的 `0-3`/`0..3` 区间写法及 `core`/`package` 关键字与
 错误、`-s ipc` 的 CPU IPC 行（无原始 PMU 列）、`-s sysstat` 的汇总计数与 CPU IRQ
-行、62 字段注册表与忙碌边界/CPU IRQ 语义、默认与 `--with-cpu` 常用字段集/顺序、
+行、uncore UID 字段、`-s uncore`/`-s uncore_freq` 别名与 probe `devices`、
+`-s uncore00`/`-H uncore`/`-H freq` 行为与 `ARMSTAT_REQUIRE_UNCORE`（至少一个可读 UID
+频率）、功耗表计字段与 `power` 组元数据、`-s power`/`-s power00`/`-H power`
+行为、`temp` 组元数据与 `-s temp`/`-s temp0`/`-H temp` 行为、probe `meters` 与
+`ARMSTAT_REQUIRE_POWER`（至少一个正数 meter `mw`）、
+80 字段注册表与忙碌边界/CPU IRQ 语义、默认与 `--with-cpu` 常用字段集/顺序、
 文本 `groups=`、区间/list/probe 的 `-o -` 且不创建 `-` 文件、`-H all` 下的探测
 独立性、文本/JSON/CSV、时间戳、缺失值、资源用量、INT/TERM/HUP/QUIT 在 `-n 0`
 下的优雅停止、`-n N` 有界部分捕获（JSON/NDJSON/CSV 输出合法、样本少于 N、stderr
@@ -1369,24 +1626,29 @@ ARMSTAT_SOAK_ITERATIONS=1000 ARMSTAT_SOAK_INTERVAL=1 make target-test
 它还检查结构化 `--diagnostics=json` 错误与最终 result、`--require-complete` 的
 中断行为，以及完整的 `--bundle` 目录（capture、probe、fields、version 与
 manifest）。稳定性采样检查 Busy/Idle 和所有强制能力的有效样本比例，默认至少
-95%；汇总稳定性采样使用 `-S -a`，它现在选择全部汇总字段（含 sysstat、MemBW、
-Energy 与忙碌边界），等价于 `-S -s all`。
+95%；汇总稳定性采样使用 `-S -a`，它现在选择全部汇总字段（含 sysstat、
+功耗表计与忙碌边界），等价于 `-S -s all`。
 可调整 `ARMSTAT_MIN_VALID_PERCENT`、`ARMSTAT_MAX_RSS_KIB`、`ARMSTAT_MAX_OPEN_FDS`
 和 `ARMSTAT_MAX_DIAGNOSTIC_LINES`。汇总稳定性采样按独立的源库存计算 FD 上限：
 
 ```text
 max(256, 继承 FD 数 + 64 + 2 × 可表示的 present CPU 数
          + 已存在的各 CPU cpuinfo_cur_freq 路径数
-         + 已存在的各 CPU state0..7/time 路径数)
+         + 已存在的各 CPU state0..7/time 路径数
+         + 已暴露的 uncore UID cur_freq 路径数
+         + 已暴露的功耗表计 power1_average 路径数)
 ```
 
 即使 perf 当前不可用，也为每个 CPU 预留两个事件 FD。共享 cpufreq policy 的当前
 频率仍按每 CPU 一个 FD 计算；汇总 LPI 只缓存 `time`，不缓存 `usage`。额外 64
-个位置覆盖 procfs、温度传感器（最多 16 个）、功耗、uncore、带宽和临时读取。
+个位置覆盖 procfs、温度传感器（最多 16 个）和临时读取；已暴露的
+uncore UID `cur_freq` 路径计入上限（每个已发现 UID 一个，最多 4 个），每个已暴露
+功耗表计的 `power1_average` 路径也计入上限（每个已发现表计一个，最多 6 个）。
 资源库存按带 label 传感器的发现顺序统计：先 `thermal_zoneN/temp`、再
 `hwmon tempM_input`，最多计 16 个。这些描述符
 由 64 个预留位置覆盖，不加入自动上限公式。`target_resources.py` 额外为
-`/proc/interrupts` 预留预算（proc 计数 3）；自动 FD 上限公式本身不变。测试期间
+`/proc/interrupts` 预留预算（proc 计数 3），不再为内存带宽预算 FD 目标；该新增
+不影响自动 FD 上限公式本身（上述 uncore UID 与功耗表计路径已计入公式）。测试期间
 定期刷新源库存，
 超过自动预算时也会先重新探测，允许热插拔与源恢复；显式
 `ARMSTAT_MAX_OPEN_FDS` 始终优先。上限不裁剪至启动时的软 `RLIMIT_NOFILE`，
@@ -1402,7 +1664,7 @@ max(256, 继承 FD 数 + 64 + 2 × 可表示的 present CPU 数
 
 发布验收要求主机测试、静态分析、ASan/UBSan 检查、真实绘图、能力强制目标测试、人工
 检视文本/汇总/JSON/CSV，以及物理服务器上的持续运行。VM/容器只能证明可移植性
-与契约，不能证明物理 PMU、空闲、功耗、温度或带宽行为。
+与契约，不能证明物理 PMU、空闲、功耗或温度行为。
 
 ## 安装
 

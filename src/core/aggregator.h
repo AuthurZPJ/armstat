@@ -6,7 +6,7 @@
  *   - Delta calculations from snapshot data
  *   - Averages and percentages
  *   - Interval statistics (CPU freq, idle, ctx switches, etc.)
- *   - Power and memory bandwidth interval calculations (using unified delta)
+ *   - Per-meter power interval calculations (using unified delta)
  *
  * NOT RESPONSIBLE FOR:
  *   - Any sysfs/proc I/O (done in collector)
@@ -17,6 +17,7 @@
 #define ARMSTAT_AGGREGATOR_H
 
 #include "collector.h"
+#include "power.h"
 
 #define MAX_PACKAGES MAX_CPUS
 
@@ -56,15 +57,11 @@ struct interval_stats {
 	double per_cpu_iowait[MAX_CPUS];
 	double per_cpu_irq[MAX_CPUS];
 
-	/* Power/Energy */
-	double avg_power_mw;
-	double interval_energy_joules;
+	/* Per-meter ACPI power interval averages */
+	double avg_power_mw[MAX_POWER_METERS];
 
 	/* IPC (Instructions Per Cycle) */
 	double ipc;
-
-	/* Memory bandwidth (MiB/s) */
-	double mem_bw;
 
 	/* System stats deltas */
 	double ctx_switches;

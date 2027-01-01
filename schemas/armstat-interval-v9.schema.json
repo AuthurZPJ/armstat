@@ -83,19 +83,40 @@
           ],
           "description": "Mean current frequency of valid selected CPU samples, in MHz (point samples, not an interval average)."
         },
-        "uncore_freq": {
+        "uncore00": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Uncore frequency from the matching devfreq device, in MHz (summary only; current point sample)."
+          "description": "Current frequency of uncore UID 00 from the matching devfreq device, in MHz (point sample)."
+        },
+        "uncore01": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Current frequency of uncore UID 01 from the matching devfreq device, in MHz (point sample)."
+        },
+        "uncore02": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Current frequency of uncore UID 02 from the matching devfreq device, in MHz (point sample)."
+        },
+        "uncore03": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Current frequency of uncore UID 03 from the matching devfreq device, in MHz (point sample)."
         },
         "busy_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Mean busy percentage across valid selected CPU samples (100 minus idle)."
+          "description": "Mean busy percentage across valid selected CPU samples (100 minus idle); procstat Busy is the non-idle complement including steal and guest time (guest already in user/nice) and excluding idle/iowait, not hardware C0."
         },
         "ipc": {
           "type": [
@@ -104,12 +125,47 @@
           ],
           "description": "Instructions per cycle for the interval (aggregate instructions divided by cycles)."
         },
-        "power": {
+        "power00": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Package power averaged from the interval endpoints, in milliwatts."
+          "description": "Power of ACPI power meter 0 in milliwatts (hardware average; interval endpoint mean)."
+        },
+        "power01": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Power of ACPI power meter 1 in milliwatts (hardware average; interval endpoint mean)."
+        },
+        "power02": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Power of ACPI power meter 2 in milliwatts (hardware average; interval endpoint mean)."
+        },
+        "power03": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Power of ACPI power meter 3 in milliwatts (hardware average; interval endpoint mean)."
+        },
+        "power04": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Power of ACPI power meter 4 in milliwatts (hardware average; interval endpoint mean)."
+        },
+        "power05": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Power of ACPI power meter 5 in milliwatts (hardware average; interval endpoint mean)."
         },
         "temp0": {
           "type": [
@@ -138,6 +194,90 @@
             "null"
           ],
           "description": "Temperature of discovered sensor slot 3 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp4": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 4 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp5": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 5 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp6": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 6 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp7": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 7 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp8": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 8 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp9": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 9 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp10": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 10 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp11": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 11 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp12": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 12 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp13": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 13 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp14": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 14 in degrees Celsius (stable summary slot; text headers use the discovered label)."
+        },
+        "temp15": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Temperature of discovered sensor slot 15 in degrees Celsius (stable summary slot; text headers use the discovered label)."
         },
         "lpi0": {
           "type": [
@@ -200,49 +340,35 @@
             "number",
             "null"
           ],
-          "description": "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime."
+          "description": "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime; kernel iowait and NO_HZ accounting can be unreliable."
         },
         "iowait_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Mean iowait percentage across valid selected CPU samples from /proc/stat."
+          "description": "Mean iowait percentage across valid selected CPU samples from /proc/stat; kernel iowait is unreliable and may decrease, its valid CPU set is independent of Idle/Busy, and it is not guaranteed to be an Idle subset in schedstat mode."
         },
         "total_busy_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Sum of per-CPU Busy% across valid selected CPUs (software statistic; range 0..100*Nvalid)."
+          "description": "Sum of per-CPU Busy% across valid selected CPUs (software statistic; range 0..100*Nvalid; schedstat Busy% is task runtime, not hardware C0)."
         },
         "any_busy_min_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Lower bound on at-least-one-busy across valid selected CPUs: maximum per-CPU Busy% (software statistic, not a hardware Any%C0 counter)."
+          "description": "Guaranteed lower bound (may be loose; procstat mode) on at-least-one-busy across valid selected CPUs: maximum per-CPU Busy% (software statistic, not a temporal minimum or hardware Any%C0 counter)."
         },
         "any_busy_max_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Upper bound on at-least-one-busy across valid selected CPUs: min(100, TotlBusy%) (software statistic, not a hardware Any%C0 counter)."
-        },
-        "energy": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Energy for the interval in joules, derived from average power and measured interval duration."
-        },
-        "mem_bw": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Memory read bandwidth in MiB/s from the memory bandwidth counter."
+          "description": "Guaranteed upper bound (may be loose; procstat mode) on at-least-one-busy across valid selected CPUs: min(100, TotlBusy%) (software statistic, not a temporal maximum or hardware Any%C0 counter)."
         },
         "ctx_switches": {
           "type": [
@@ -302,28 +428,28 @@
             "number",
             "null"
           ],
-          "description": "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle)."
+          "description": "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle); procstat Busy is the non-idle complement including steal and guest time."
         },
         "idle_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Mean idle percentage across valid tracked CPU samples in the package."
+          "description": "Mean idle percentage across valid tracked CPU samples in the package; procstat idle includes iowait, while schedstat derives idle from task runtime."
         },
         "iowait_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Mean iowait percentage across valid tracked CPU samples in the package."
+          "description": "Mean iowait percentage across valid tracked CPU samples in the package; valid CPUs and denominator are independent of package Idle/Busy."
         },
         "cpu_count": {
           "type": [
             "integer",
             "null"
           ],
-          "description": "Number of tracked CPUs in the package."
+          "description": "Number of tracked CPUs in the package (not the valid denominator for averages)."
         }
       },
       "additionalProperties": false
@@ -400,7 +526,7 @@
             "number",
             "null"
           ],
-          "description": "Busy percentage of the CPU during the interval (100 minus idle)."
+          "description": "Busy percentage of the CPU during the interval (100 minus idle); procstat Busy is the non-idle complement including steal and guest time (guest already in user/nice) and excluding idle/iowait."
         },
         "ipc": {
           "type": [
@@ -526,21 +652,21 @@
             "number",
             "null"
           ],
-          "description": "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime."
+          "description": "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime; kernel iowait and NO_HZ accounting can be unreliable."
         },
         "iowait_percent": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Iowait percentage of the CPU during the interval from /proc/stat."
+          "description": "Iowait percentage of the CPU during the interval from /proc/stat; kernel iowait is unreliable and may decrease, and in schedstat mode it is not a subset of CPU Idle%."
         },
         "irq": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Per-CPU interrupt count during the interval, summed from complete per-CPU rows of /proc/interrupts."
+          "description": "Per-CPU interrupt count during the interval, summed from complete per-CPU rows of /proc/interrupts; global ARM64 Err and x86 ERR/MIS rows are skipped."
         },
         "pmu": {
           "description": "Dynamic PMU event counts keyed by event name; values are non-negative integers. Empty objects and null (unavailable/not collected for this row) are accepted.",

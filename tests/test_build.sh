@@ -73,11 +73,16 @@ MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 	DESTDIR="$stage_dir" PREFIX=/usr install
 
 test -x "$stage_dir/usr/bin/armstat"
-test -x "$stage_dir/usr/bin/armstat-plot-summary"
-test -x "$stage_dir/usr/bin/armstat-plot-cpu"
+test -x "$stage_dir/usr/bin/armstat-plot"
+test ! -e "$stage_dir/usr/bin/armstat-plot-summary"
+test ! -e "$stage_dir/usr/bin/armstat-plot-cpu"
+test ! -e "$stage_dir/usr/bin/armstat-report"
 test -x "$stage_dir/usr/bin/armstat-mcp"
 test -r "$stage_dir/usr/share/armstat/plot_utils.py"
 test -r "$stage_dir/usr/share/armstat/armstat_loader.py"
+test -r "$stage_dir/usr/share/armstat/plot_sum.py"
+test -r "$stage_dir/usr/share/armstat/plot_cpu.py"
+test -r "$stage_dir/usr/share/armstat/plot_report.py"
 test -r "$stage_dir/usr/share/armstat/schemas/armstat-list-v2.schema.json"
 test -r "$stage_dir/usr/share/armstat/schemas/armstat-interval-v9.schema.json"
 test -r "$stage_dir/usr/share/armstat/schemas/armstat-probe-v2.schema.json"
@@ -90,16 +95,20 @@ test -r "$stage_dir/usr/share/doc/armstat/README.md"
 test -r "$stage_dir/usr/share/doc/armstat/README.zh-CN.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.zh-CN.md"
-"$stage_dir/usr/bin/armstat-plot-summary" --help >/dev/null
-"$stage_dir/usr/bin/armstat-plot-cpu" --help >/dev/null
+"$stage_dir/usr/bin/armstat-plot" --help >/dev/null
+"$stage_dir/usr/bin/armstat-plot" summary --help >/dev/null
+"$stage_dir/usr/bin/armstat-plot" cpu --help >/dev/null
+"$stage_dir/usr/bin/armstat-plot" report --help >/dev/null
 "$stage_dir/usr/bin/armstat-mcp" --self-test >/dev/null
 
 MAKEFLAGS= MFLAGS= MAKEOVERRIDES= make -s -j4 -C "$src_dir" O="$build_dir" \
 	DESTDIR="$stage_dir" PREFIX=/usr uninstall
 
 test ! -e "$stage_dir/usr/bin/armstat"
+test ! -e "$stage_dir/usr/bin/armstat-plot"
 test ! -e "$stage_dir/usr/bin/armstat-plot-summary"
 test ! -e "$stage_dir/usr/bin/armstat-plot-cpu"
+test ! -e "$stage_dir/usr/bin/armstat-report"
 test ! -e "$stage_dir/usr/bin/armstat-mcp"
 test ! -e "$stage_dir/usr/share/armstat"
 test ! -e "$stage_dir/usr/share/man/man8/armstat.8"

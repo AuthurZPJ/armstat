@@ -40,12 +40,10 @@ int show_power = 1;
 int show_temp = 1;
 int show_pmu = 0;
 int show_sysstat = 0;
-int show_membw = 0;
 int show_package = 1;
 int show_core = 0;
 int show_numa = 0;
 int show_ipc = 1;
-int show_energy = 0;
 
 /* Startup availability is separate from explicit field selection. */
 static int ipc_field_availability = 1;
@@ -66,8 +64,15 @@ static char idle_state_usage_labels[8][24] = {
 	"LPI-4_usage", "LPI-5_usage", "LPI-6_usage", "LPI-7_usage"
 };
 /* Summary temperature text labels follow discovered sensor labels. */
-static char summary_temp_labels[4][32] = {
-	"Temp0", "Temp1", "Temp2", "Temp3"
+static char summary_temp_labels[MAX_TEMP_SENSORS][32] = {
+	"temp1", "temp2", "temp3", "temp4",
+	"temp5", "temp6", "temp7", "temp8",
+	"temp9", "temp10", "temp11", "temp12",
+	"temp13", "temp14", "temp15", "temp16"
+};
+/* Power labels follow hwmon power1_label when present, else power1..power6. */
+static char power_labels[MAX_POWER_METERS][32] = {
+	"power1", "power2", "power3", "power4", "power5", "power6"
 };
 
 static void set_default_idle_state_labels(void)
@@ -109,8 +114,8 @@ static void clear_idle_state_columns(void)
 	 1,								\
 	 .getter.get_double = get_summary_idle_state##idx}
 
-#define TEMP_VDIE_FIELD(idx)							\
-	{"temp_vdie" #idx, summary_temp_labels[idx], "temp" #idx, "degC",	\
+#define TEMP_FIELD(idx)								\
+	{"temp" #idx, summary_temp_labels[idx], "temp" #idx, "degC",		\
 	 FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, 2, FIELD_GROUP_TEMP,		\
 	 FIELD_SERIES_SUMMARY_TEMP, idx,					\
 	 &show_temp,							\
@@ -118,10 +123,33 @@ static void clear_idle_state_columns(void)
 	 " in degrees Celsius (stable summary slot; text headers use the "	\
 	 "discovered label).",							\
 	 "Requires a discovered temperature sensor in slot " #idx		\
-	 " (one of the first four sensors); absent slots are hidden and "	\
+	 " (up to 16 discovered sensors); absent slots are hidden and "		\
 	 "failed readings are unavailable.",					\
 	 1,								\
-	 .getter.get_double = get_temp_vdie##idx}
+	 .getter.get_double = get_temp_slot##idx}
+
+#define UNCORE_FIELD(idx)							\
+	{"uncore0" #idx, "Uncore0" #idx, "uncore0" #idx, "MHz",		\
+	 FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, 2,				\
+	 FIELD_GROUP_FREQ | FIELD_GROUP_UNCORE, FIELD_SERIES_UNCORE_FREQ,	\
+	 idx, &show_freq,							\
+	 "Current frequency of uncore UID 0" #idx " from the matching "		\
+	 "devfreq device, in MHz (point sample).",				\
+	 "Requires a readable uncore devfreq source for UID 0" #idx		\
+	 " (HISI04F1:0" #idx " or a legacy keyword-matched devfreq device).",	\
+	 1,								\
+	 .getter.get_double = get_summary_uncore##idx}
+
+#define POWER_FIELD(idx)							\
+	{"power0" #idx, power_labels[idx], "power0" #idx, "mW",			\
+	 FIELD_SCOPE_SYSTEM, FIELD_TYPE_DOUBLE, 2, FIELD_GROUP_POWER,		\
+	 FIELD_SERIES_POWER_METER, idx, &show_power,				\
+	 "Power of ACPI power meter " #idx " in milliwatts (hardware "		\
+	 "average; interval endpoint mean).",					\
+	 "Requires a readable ACPI power_meter power1_average source for "	\
+	 "meter " #idx " (hwmonX/ or hwmonX/device/).",				\
+	 1,								\
+	 .getter.get_double = get_summary_power##idx}
 
 #define CPU_IDLE_USAGE_FIELD(idx)						\
 	{"idle_state_usage" #idx, idle_state_usage_labels[idx], "lpi" #idx "_usage", "/s", \
@@ -204,41 +232,55 @@ struct field_desc all_fields[] = {
 			 "Requires cpufreq and at least one valid current-frequency sample in the package.", 0),
 	PACKAGE_DOUBLE_FIELD("pkg_busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_pkg_busy_percent,
-			 "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle).", NULL, 0),
+			 "Mean busy percentage across valid tracked CPU samples in the package (100 minus package idle); procstat Busy is the non-idle complement including steal and guest time.", NULL, 0),
 	PACKAGE_DOUBLE_FIELD("pkg_idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_pkg_idle_percent,
-			 "Mean idle percentage across valid tracked CPU samples in the package.", NULL, 0),
+			 "Mean idle percentage across valid tracked CPU samples in the package; procstat idle includes iowait, while schedstat derives idle from task runtime.", NULL, 0),
 	PACKAGE_DOUBLE_FIELD("pkg_iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_iowait, get_pkg_iowait_percent,
-			 "Mean iowait percentage across valid tracked CPU samples in the package.", NULL, 0),
+			 "Mean iowait percentage across valid tracked CPU samples in the package; valid CPUs and denominator are independent of package Idle/Busy.", NULL, 0),
 	PACKAGE_INT_FIELD("pkg_cpu_count", "CPUs", "cpu_count", "count", FIELD_GROUP_PACKAGE,
 		      &show_package, get_pkg_cpu_count,
-		      "Number of tracked CPUs in the package.", NULL, 0),
+		      "Number of tracked CPUs in the package (not the valid denominator for averages).", NULL, 0),
 
 	/* Common system-wide fields (SUM row) */
 	SYSTEM_DOUBLE_FIELD("summary_freq_mhz", "Freq", "freq", "MHz", 2, FIELD_GROUP_FREQ,
 			    &show_freq, get_summary_avg_mhz,
 			    "Mean current frequency of valid selected CPU samples, in MHz (point samples, not an interval average).",
 			    "Requires cpufreq and at least one valid current-frequency sample.", 1),
-	SYSTEM_DOUBLE_FIELD("uncore_freq", "UncoreFreq", "uncore_freq", "MHz", 2, FIELD_GROUP_FREQ,
-			    &show_freq, get_summary_uncore_freq_mhz,
-			    "Uncore frequency from the matching devfreq device, in MHz (summary only; current point sample).",
-			    "Requires a unique matching /sys/class/devfreq device with a readable cur_freq.", 1),
+	UNCORE_FIELD(0),
+	UNCORE_FIELD(1),
+	UNCORE_FIELD(2),
+	UNCORE_FIELD(3),
 	SYSTEM_DOUBLE_FIELD("busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_busy_percent,
-			    "Mean busy percentage across valid selected CPU samples (100 minus idle).", NULL, 1),
+			    "Mean busy percentage across valid selected CPU samples (100 minus idle); procstat Busy is the non-idle complement including steal and guest time (guest already in user/nice) and excluding idle/iowait, not hardware C0.", NULL, 1),
 	SYSTEM_DOUBLE_FIELD("ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
 			    &show_ipc, get_summary_ipc,
 			    "Instructions per cycle for the interval (aggregate instructions divided by cycles).",
 			    "Requires active perf-backed cycles and instructions events with valid data from every selected CPU and nonzero cycles.", 1),
-	SYSTEM_DOUBLE_FIELD("power_mw", "Power", "power", "mW", 2, FIELD_GROUP_POWER,
-			    &show_power, get_summary_power_mw,
-			    "Package power averaged from the interval endpoints, in milliwatts.",
-			    "Requires exactly one matching power_meter/power1_average sensor.", 1),
-	TEMP_VDIE_FIELD(0),
-	TEMP_VDIE_FIELD(1),
-	TEMP_VDIE_FIELD(2),
-	TEMP_VDIE_FIELD(3),
+	POWER_FIELD(0),
+	POWER_FIELD(1),
+	POWER_FIELD(2),
+	POWER_FIELD(3),
+	POWER_FIELD(4),
+	POWER_FIELD(5),
+	TEMP_FIELD(0),
+	TEMP_FIELD(1),
+	TEMP_FIELD(2),
+	TEMP_FIELD(3),
+	TEMP_FIELD(4),
+	TEMP_FIELD(5),
+	TEMP_FIELD(6),
+	TEMP_FIELD(7),
+	TEMP_FIELD(8),
+	TEMP_FIELD(9),
+	TEMP_FIELD(10),
+	TEMP_FIELD(11),
+	TEMP_FIELD(12),
+	TEMP_FIELD(13),
+	TEMP_FIELD(14),
+	TEMP_FIELD(15),
 	SUMMARY_IDLE_FIELD(0),
 	SUMMARY_IDLE_FIELD(1),
 	SUMMARY_IDLE_FIELD(2),
@@ -251,31 +293,23 @@ struct field_desc all_fields[] = {
 	/* Uncommon system-wide fields */
 	SYSTEM_DOUBLE_FIELD("idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_idle_percent,
-			    "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime.",
+			    "Mean idle percentage across valid selected CPU samples; procstat idle includes iowait, while schedstat derives idle from task runtime; kernel iowait and NO_HZ accounting can be unreliable.",
 			    NULL, 0),
 	SYSTEM_DOUBLE_FIELD("iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_iowait, get_summary_iowait_percent,
-			    "Mean iowait percentage across valid selected CPU samples from /proc/stat.", NULL, 0),
+			    "Mean iowait percentage across valid selected CPU samples from /proc/stat; kernel iowait is unreliable and may decrease, its valid CPU set is independent of Idle/Busy, and it is not guaranteed to be an Idle subset in schedstat mode.", NULL, 0),
 	SYSTEM_DOUBLE_FIELD("total_busy_percent", "TotlBusy%", "total_busy_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_total_busy_percent,
-			    "Sum of per-CPU Busy% across valid selected CPUs (software statistic; range 0..100*Nvalid).",
+			    "Sum of per-CPU Busy% across valid selected CPUs (software statistic; range 0..100*Nvalid; schedstat Busy% is task runtime, not hardware C0).",
 			    "Requires valid per-CPU Busy/Idle samples from at least one selected CPU; invalid CPUs are excluded.", 0),
 	SYSTEM_DOUBLE_FIELD("any_busy_min_percent", "AnyBusyMin%", "any_busy_min_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_any_busy_min_percent,
-			    "Lower bound on at-least-one-busy across valid selected CPUs: maximum per-CPU Busy% (software statistic, not a hardware Any%C0 counter).",
-			    "Requires valid per-CPU Busy/Idle samples from at least one selected CPU; invalid CPUs are excluded.", 0),
+			    "Guaranteed lower bound (may be loose; procstat mode) on at-least-one-busy across valid selected CPUs: maximum per-CPU Busy% (software statistic, not a temporal minimum or hardware Any%C0 counter).",
+			    "Requires valid per-CPU Busy/Idle samples from at least one selected CPU; invalid CPUs are excluded; schedstat mode reports task runtime, not temporal bounds.", 0),
 	SYSTEM_DOUBLE_FIELD("any_busy_max_percent", "AnyBusyMax%", "any_busy_max_percent", "%", 2, FIELD_GROUP_IDLE,
 			    &show_idle, get_summary_any_busy_max_percent,
-			    "Upper bound on at-least-one-busy across valid selected CPUs: min(100, TotlBusy%) (software statistic, not a hardware Any%C0 counter).",
-			    "Requires valid per-CPU Busy/Idle samples from at least one selected CPU; invalid CPUs are excluded.", 0),
-	SYSTEM_DOUBLE_FIELD("energy_joules", "Energy", "energy", "J", 2, FIELD_GROUP_ENERGY,
-			    &show_energy, get_summary_energy_joules,
-			    "Energy for the interval in joules, derived from average power and measured interval duration.",
-			    "Requires valid power readings at both interval endpoints; unavailable when power is unavailable or the interval is zero-length.", 0),
-	SYSTEM_DOUBLE_FIELD("mem_bw", "MemBW", "mem_bw", "MiB/s", 2, FIELD_GROUP_MEMBW,
-			    &show_membw, get_summary_mem_bw,
-			    "Memory read bandwidth in MiB/s from the memory bandwidth counter.",
-			    "Requires exactly one matching /sys/class/memory/mem*/mem_bytes_read source and valid consecutive counter samples.", 0),
+			    "Guaranteed upper bound (may be loose; procstat mode) on at-least-one-busy across valid selected CPUs: min(100, TotlBusy%) (software statistic, not a temporal maximum or hardware Any%C0 counter).",
+			    "Requires valid per-CPU Busy/Idle samples from at least one selected CPU; invalid CPUs are excluded; schedstat mode reports task runtime, not temporal bounds.", 0),
 	SYSTEM_DOUBLE_FIELD("ctx_switches", "CtxSw", "ctx_switches", "count/interval", 0, FIELD_GROUP_SYSSTAT,
 			    &show_sysstat, get_summary_ctx_switches,
 			    "Context switches during the interval (delta of /proc/stat ctxt).", NULL, 0),
@@ -318,7 +352,7 @@ struct field_desc all_fields[] = {
 			 "Requires a readable per-CPU or global cpufreq boost file.", 1),
 	CPU_DOUBLE_FIELD("cpu_busy_percent", "Busy%", "busy_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_cpu_busy_percent,
-			 "Busy percentage of the CPU during the interval (100 minus idle).", NULL, 1),
+			 "Busy percentage of the CPU during the interval (100 minus idle); procstat Busy is the non-idle complement including steal and guest time (guest already in user/nice) and excluding idle/iowait.", NULL, 1),
 	CPU_DOUBLE_FIELD("cpu_ipc", "IPC", "ipc", "instructions/cycle", 2, FIELD_GROUP_IPC,
 			 &show_ipc, get_cpu_ipc,
 			 "Instructions per cycle for the CPU during the interval (instructions divided by cycles).",
@@ -343,20 +377,20 @@ struct field_desc all_fields[] = {
 	CPU_IDLE_USAGE_FIELD(7),
 	CPU_DOUBLE_FIELD("cpu_idle_percent", "Idle%", "idle_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_idle, get_cpu_idle_percent,
-			 "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime.",
+			 "Idle percentage of the CPU during the interval; procstat idle includes iowait, while schedstat derives idle from task runtime; kernel iowait and NO_HZ accounting can be unreliable.",
 			 NULL, 0),
 	CPU_DOUBLE_FIELD("cpu_iowait_percent", "IOWait%", "iowait_percent", "%", 2, FIELD_GROUP_IDLE,
 			 &show_iowait, get_cpu_iowait_percent,
-			 "Iowait percentage of the CPU during the interval from /proc/stat.", NULL, 0),
+			 "Iowait percentage of the CPU during the interval from /proc/stat; kernel iowait is unreliable and may decrease, and in schedstat mode it is not a subset of CPU Idle%.", NULL, 0),
 	CPU_DOUBLE_FIELD("cpu_irq", "IRQ", "irq", "count/interval", 0, FIELD_GROUP_SYSSTAT,
 			 &show_sysstat, get_cpu_irq,
-			 "Per-CPU interrupt count during the interval, summed from complete per-CPU rows of /proc/interrupts.",
+			 "Per-CPU interrupt count during the interval, summed from complete per-CPU rows of /proc/interrupts; global ARM64 Err and x86 ERR/MIS rows are skipped.",
 			 "Requires readable /proc/interrupts with complete per-CPU count rows for the CPU and valid consecutive samples; unavailable when the source is missing or counters reset.",
 			 0),
 };
 #define NUM_FIELDS (int)(sizeof(all_fields) / sizeof(all_fields[0]))
-_Static_assert(NUM_FIELDS <= 64,
-	       "NUM_FIELDS exceeds uint64_t bitmask capacity");
+_Static_assert(NUM_FIELDS <= MAX_FIELDS,
+	       "NUM_FIELDS exceeds field_mask_t bitmask capacity");
 
 /*
  * Field override bitmasks.
@@ -368,13 +402,15 @@ _Static_assert(NUM_FIELDS <= 64,
  * If any show bit is set, whitelist semantics apply: only fields with
  * their show bit set are visible.
  */
-static uint64_t field_show_mask;
-static uint64_t field_hide_mask;
+static field_mask_t field_show_mask;
+static field_mask_t field_hide_mask;
 static int cpu_row_hide_override;
 static int package_row_hide_override;
 
 #undef SUMMARY_IDLE_FIELD
-#undef TEMP_VDIE_FIELD
+#undef TEMP_FIELD
+#undef UNCORE_FIELD
+#undef POWER_FIELD
 #undef CPU_IDLE_USAGE_FIELD
 #undef CPU_IDLE_FIELD
 #undef SYSTEM_DOUBLE_FIELD
@@ -398,12 +434,19 @@ static int field_is_effectively_enabled(int field_index)
 		return 0;
 
 	/*
-	 * Uncore frequency is part of the frequency group, but it should only
-	 * take a default column slot when the platform actually exposes a usable
-	 * devfreq-backed uncore source.
+	 * Uncore UID fields are part of the frequency group, but each takes a
+	 * default column slot only when its UID has a readable devfreq source.
 	 */
-	if (field->id && strcmp(field->id, "uncore_freq") == 0 &&
-	    !has_uncore_freq_support())
+	if (field->series == FIELD_SERIES_UNCORE_FREQ &&
+	    (field->series_index < 0 ||
+	     field->series_index >= MAX_UNCORE_FREQS ||
+	     !has_uncore_freq_uid(field->series_index)))
+		return 0;
+
+	if (field->series == FIELD_SERIES_POWER_METER &&
+	    (field->series_index < 0 ||
+	     field->series_index >= MAX_POWER_METERS ||
+	     !has_power_meter(field->series_index)))
 		return 0;
 
 	if (field_series_is_idle_state(field->series) &&
@@ -415,16 +458,17 @@ static int field_is_effectively_enabled(int field_index)
 	 * flag (or an exact-field override) decides whether the user selected the
 	 * field; the discovered sensor-slot mask decides whether it can exist on
 	 * this platform. Keeping those decisions separate prevents a runtime
-	 * visibility refresh from erasing an explicit `-s TempN` request.
+	 * visibility refresh from erasing an explicit `-s tempN` request.
 	 */
 	if (field->series == FIELD_SERIES_SUMMARY_TEMP &&
-	    (field->series_index < 0 || field->series_index >= 4 ||
+	    (field->series_index < 0 ||
+	     field->series_index >= MAX_TEMP_SENSORS ||
 	     !(get_temp_slot_mask() & (1U << field->series_index))))
 		return 0;
 
-	if (field_hide_mask & (1ULL << field_index))
+	if (field_hide_mask & FIELD_MASK_BIT(field_index))
 		return 0;
-	if (field_show_mask & (1ULL << field_index))
+	if (field_show_mask & FIELD_MASK_BIT(field_index))
 		return 1;
 	if (field_show_mask)
 		return 0;  /* whitelist: only explicitly shown fields */
@@ -443,12 +487,12 @@ void clear_field_overrides(void)
 
 void set_field_override_by_index(int field_index, int enable, int whitelist)
 {
-	uint64_t bit;
+	field_mask_t bit;
 
 	if (field_index < 0 || field_index >= NUM_FIELDS)
 		return;
 
-	bit = 1ULL << field_index;
+	bit = FIELD_MASK_BIT(field_index);
 	if (enable) {
 		if (whitelist || field_show_mask)
 			field_show_mask |= bit;
@@ -464,7 +508,7 @@ int field_is_hidden_by_override(int field_index)
 	if (field_index < 0 || field_index >= NUM_FIELDS)
 		return 0;
 
-	return (field_hide_mask & (1ULL << field_index)) != 0;
+	return (field_hide_mask & FIELD_MASK_BIT(field_index)) != 0;
 }
 
 void clear_row_hide_overrides(void)
@@ -499,23 +543,20 @@ void set_ipc_field_availability(int available)
 }
 
 /*
- * Add the fields flagged common for the requested scopes, plus energy when
- * -J requested it in a common view. Existing show selections and explicit
- * hide overrides are preserved so CLI order semantics stay intact.
+ * Add the fields flagged common for the requested scopes. Existing show
+ * selections and explicit hide overrides are preserved so CLI order semantics
+ * stay intact.
  */
-void select_common_fields(unsigned int scopes, int include_energy)
+void select_common_fields(unsigned int scopes)
 {
-	uint64_t common = 0;
+	field_mask_t common = 0;
 
 	for (int i = 0; i < NUM_FIELDS; i++) {
 		const struct field_desc *field = &all_fields[i];
-		uint64_t bit = 1ULL << i;
+		field_mask_t bit = FIELD_MASK_BIT(i);
 
 		if (field->common &&
 		    (scopes & FIELD_SCOPE_MASK(field->scope)))
-			common |= bit;
-		else if (include_energy &&
-			 (field->group_mask & FIELD_GROUP_ENERGY))
 			common |= bit;
 	}
 
@@ -599,7 +640,7 @@ unsigned int get_requested_series_mask(enum field_scope scope,
 		return 0;
 	for (int i = 0; i < NUM_FIELDS; i++) {
 		const struct field_desc *field = &all_fields[i];
-		uint64_t bit = 1ULL << i;
+		field_mask_t bit = FIELD_MASK_BIT(i);
 		unsigned int state_bit;
 		int inherited;
 
@@ -676,7 +717,6 @@ void enable_power(int e)  { show_power  = e; }
 void enable_temp(int e)   { show_temp   = e; }
 void enable_pmu(int e)    { show_pmu    = e; }
 void enable_sysstat(int e){ show_sysstat = e; }
-void enable_membw(int e)  { show_membw  = e; }
 void enable_numa(int e)   { show_numa   = e; }
 void enable_package(int e)
 {
@@ -685,7 +725,6 @@ void enable_package(int e)
 }
 void enable_core(int e)   { show_core   = e; }
 void enable_ipc(int e)    { show_ipc    = e; }
-void enable_energy(int e) { show_energy = e; }
 
 static int summary_temp_label_in_use(int index, const char *label)
 {
@@ -705,7 +744,7 @@ static void update_summary_temp_label(int index)
 	int suffix = 1;
 
 	if (!label || !*label) {
-		snprintf(candidate, sizeof(candidate), "Temp%d", index);
+		snprintf(candidate, sizeof(candidate), "temp%d", index + 1);
 	} else {
 		for (const unsigned char *p = (const unsigned char *)label;
 		     *p && out + 1 < sizeof(candidate); p++) {
@@ -717,7 +756,8 @@ static void update_summary_temp_label(int index)
 		}
 		candidate[out] = '\0';
 		if (!out)
-			snprintf(candidate, sizeof(candidate), "Temp%d", index);
+			snprintf(candidate, sizeof(candidate), "temp%d",
+				 index + 1);
 	}
 
 	snprintf(unique, sizeof(unique), "%s", candidate);
@@ -737,6 +777,56 @@ void update_temp_field_visibility(void)
 	/* Availability is evaluated lazily by field_is_effectively_enabled(). */
 }
 
+static int power_label_in_use(int index, const char *label)
+{
+	for (int i = 0; i < index; i++) {
+		if (strcmp(power_labels[i], label) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static void update_power_field_label(int index)
+{
+	char candidate[32];
+	char unique[32];
+	const char *label = get_power_meter_label(index);
+	size_t out = 0;
+	int suffix = 1;
+
+	if (!label || !*label) {
+		snprintf(candidate, sizeof(candidate), "power%d", index + 1);
+	} else {
+		for (const unsigned char *p = (const unsigned char *)label;
+		     *p && out + 1 < sizeof(candidate); p++) {
+			unsigned char c = *p;
+
+			if (c < 0x20 || c == 0x7f || c == ' ' || c == '\t')
+				c = '_';
+			candidate[out++] = (char)c;
+		}
+		candidate[out] = '\0';
+		if (!out)
+			snprintf(candidate, sizeof(candidate), "power%d",
+				 index + 1);
+	}
+
+	snprintf(unique, sizeof(unique), "%s", candidate);
+	while (power_label_in_use(index, unique)) {
+		suffix++;
+		snprintf(unique, sizeof(unique), "%.*s#%d",
+			 (int)sizeof(unique) - 14, candidate, suffix);
+	}
+	snprintf(power_labels[index], sizeof(power_labels[index]), "%s",
+		 unique);
+}
+
+void update_power_field_labels(void)
+{
+	for (int i = 0; i < MAX_POWER_METERS; i++)
+		update_power_field_label(i);
+}
+
 static void set_all_show_flags(int val)
 {
 	show_cpu    = val;
@@ -749,12 +839,10 @@ static void set_all_show_flags(int val)
 	show_temp   = val;
 	show_pmu    = 0;
 	show_sysstat= 0;
-	show_membw  = 0;
 	show_package= 0;
 	show_core   = 0;
 	show_numa   = 0;
 	show_ipc    = val;
-	show_energy = 0;
 	ipc_field_availability = 1;
 }
 
@@ -766,9 +854,10 @@ void reset_columns(void)
 	show_package = 1;
 	set_section_package_output(0);
 	update_temp_field_visibility();
+	update_power_field_labels();
 	clear_field_overrides();
 	clear_row_hide_overrides();
-	select_common_fields(FIELD_SCOPE_MASK(FIELD_SCOPE_SYSTEM), 0);
+	select_common_fields(FIELD_SCOPE_MASK(FIELD_SCOPE_SYSTEM));
 }
 
 void clear_columns(void)
@@ -776,6 +865,7 @@ void clear_columns(void)
 	set_all_show_flags(0);
 	set_section_package_output(0);
 	update_temp_field_visibility();
+	update_power_field_labels();
 	clear_field_overrides();
 	clear_row_hide_overrides();
 	clear_idle_state_columns();

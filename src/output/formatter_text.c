@@ -659,7 +659,7 @@ void serialize_text(const struct interval_record *rec)
 				width = candidate;
 		}
 		if (width > terminal.columns) {
-			diag_info("Note: text table is %d columns wide, wider than the %d-column terminal; use -S -s freq or -s/-H to choose fewer columns.",
+			diag_info("Note: text table is %d columns wide, wider than the %d-column terminal; use -S -s summary_freq_mhz,busy_percent (or -S -s freq when few/no uncore UID columns exist) or -s/-H to choose fewer columns.",
 				  width, terminal.columns);
 			narrow_terminal_noted = 1;
 		}

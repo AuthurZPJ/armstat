@@ -79,7 +79,45 @@ registry. The P1 interval v9 schema was regenerated additively: it added
 `schema_version: 9`. These fields remain optional selected fields like other
 uncommon fields. The later CLI refactor did not change interval fields or
 property order, so `armstat-interval-v9.schema.json` is unchanged by that
-refactor.
+refactor. The uncore UID change replaces the `summary.uncore_freq` property
+with `summary.uncore00`–`summary.uncore03`, and the power change removes
+`summary.power_mw`/`summary.energy_joules` and adds
+`summary.power00`–`summary.power05`, so the interval schema is regenerated for
+those property changes while `schema_version` stays 9. The temperature change
+extends the four `summary.temp0`–`summary.temp3` properties to the 16
+`summary.temp0`–`summary.temp15` properties (adding `summary.temp4`–`summary.temp15`,
+each a number or `null`), so the interval schema is regenerated again without
+a `schema_version` bump. The MemBW removal deletes `summary.mem_bw` (so
+`any_busy_max_percent` is followed directly by `ctx_switches`) and regenerates
+the interval schema again without a `schema_version` bump; strict
+`additionalProperties: false` means old exports carrying `summary.mem_bw` fail
+the updated schema, while new exports omit it.
+Interval JSON/CSV carry only numeric temperature values under `temp0`–`temp15`;
+slot, label, source, and path are discovery metadata available from `--probe`
+(and shown in `-D`'s sensor table).
+
+For example, a selected summary section may include any subset of the
+temperature slots; discovered but unreadable slots are `null`, and absent slots
+are omitted:
+
+```json
+{
+  "schema_version": 9,
+  "interval": 1,
+  "duration_us": 1000000,
+  "timestamp": 1774665600,
+  "timestamp_ns": 1774665600000000000,
+  "timestamp_iso": "2026-03-28T00:00:00.000000000+00:00",
+  "summary": {
+    "freq": 2200.0,
+    "temp0": 45.0,
+    "temp15": null
+  }
+}
+```
+
+The schema defines all 16 optional properties `summary.temp0`–`summary.temp15`;
+it does not encode runtime sensor labels or discovery order.
 
 ## Validation examples
 
@@ -121,15 +159,17 @@ interval exports. Each `fields[]` entry contains:
 
 Fields are emitted in human reading order, scope by scope: package fields
 first (`Pkg`, `Freq`, `Busy%`, `Idle%`, `IOWait%`, `CPUs`), then summary common
-fields (`Freq`, `UncoreFreq`, `Busy%`, `IPC`, `Power`, `Temp0-3`,
+fields (`Freq`, `Uncore00`, `Uncore01`, `Uncore02`, `Uncore03`, `Busy%`, `IPC`,
+`power00`–`power05`, `temp0`–`temp15` (static labels `temp1`–`temp16`),
 `LPI-0..7`), summary uncommon fields (`Idle%`, `IOWait%`, `TotlBusy%`,
-`AnyBusyMin%`, `AnyBusyMax%`, `Energy`, `MemBW`, `CtxSw`, `IRQs`, `SoftIRQs`),
+`AnyBusyMin%`, `AnyBusyMax%`, `CtxSw`, `IRQs`, `SoftIRQs`),
 then CPU common fields (`Pkg`, `Core`, `Node`, `Freq`, `Min`, `Max`, `Governor`,
 `Boost`, `Busy%`, `IPC`, `LPI-0..7`) and CPU uncommon fields (`LPI usage 0..7`,
 `Idle%`, `IOWait%`, `IRQ`). Package fields are not common. The current registry
-has 62 fields (35 common): package 6, summary 27 (17 common, 10 uncommon), and
-CPU 29 (18 common, 11 uncommon). There are 17 PMU events, 16 groups, and 9
-notes.
+has 80 fields (55 common): package 6, summary 45 (37 common, 8 uncommon), and
+CPU 29 (18 common, 11 uncommon). There are 17 PMU events, 15 groups, and 9
+notes. In field order, `any_busy_max_percent` is followed directly by
+`ctx_switches` (the removed `mem_bw` no longer sits between them).
 
 Each `groups[]` entry carries `name`, `aliases`, `description`,
 `field_group`, `row_group`, `enables_cpu_rows`, `included_in_all`, and `opt_in`.
@@ -138,16 +178,29 @@ Each `groups[]` entry carries `name`, `aliases`, `description`,
 (`cpu`, `core`, `numa`, `freq`, `freq-config`, `idle`, `idle-usage`, `pmu`,
 `sysstat`, `ipc`) add CPU rows; `-S` suppresses CPU/package rows and keeps
 summary-only fields. `cpu` is the CPU-only common shortcut (so `-S -s cpu` has
-no summary fields and fails startup); `power`, `temp`, `membw`, and `energy`
-remain summary-only. `sysstat` (alias `irq`) selects summary
+no summary fields and fails startup); `power`, `temp`, and `uncore` remain
+summary-only: `power` selects all `power00`–`power05` fields, and
+`uncore` (aliases `uncore` and `uncore_freq`) selects all four
+`uncore00`–`uncore03` summary-only UID fields
+(`groups: ["freq", "uncore"]`). `sysstat` (alias `irq`) selects summary
 CtxSw/IRQs/SoftIRQs plus per-CPU IRQ rows; `cpu_irq` selects the exact CPU IRQ
 field. `cpu_irq` requires a readable `/proc/interrupts` header containing the CPU
 column and at least one complete per-CPU count row; otherwise only that CPU's IRQ
 is unavailable. The summary busy bounds use only valid selected CPUs; if no valid
 selected CPU exists, all three fields are unavailable (`null`/empty).
-`membw` has `included_in_all: true` and `opt_in: false`; `pmu` has
-`included_in_all: false` and `opt_in: true`; `all` has
-`included_in_all: false` and `enables_cpu_rows: false`.
+There is no `membw` group and no `membw`/`mem` alias: `-s membw`, `-s mem`,
+`-s mem_bw`, `-H membw`, and `-s all,membw` are unknown column group/field
+items. `uncore`, `power`, `temp`, and `sysstat` have `included_in_all: true`
+and `opt_in: false`; `pmu` has `included_in_all: false` and `opt_in: true`;
+`all` has
+`included_in_all: false` and `enables_cpu_rows: false`. `uncore` has
+`field_group: "uncore"`, `enables_cpu_rows: false`, `included_in_all: true`,
+and `opt_in: false`; `power` has `field_group: "power"`,
+`enables_cpu_rows: false`, `included_in_all: true`, and `opt_in: false`, with
+alias `power` and fields `power00`–`power05` (`groups: ["power"]`). `temp` has
+`field_group: "temp"`, `enables_cpu_rows: false`, `included_in_all: true`, and
+`opt_in: false`, with alias `temp` and fields `temp0`–`temp15`
+(`groups: ["temp"]`).
 
 `common` marks the default views and is a required boolean in the list schema;
 consumers should use it instead of hard-coding the current field set. CLI
@@ -156,17 +209,22 @@ one union, `-H`/`--hide` always subtracts from the final selection, and there is
 no first-`-s` reset, no restore by a later `-a`/`-s`, and no order-sensitive
 `-H all` recovery. The relevant views and metadata are:
 
-- default: common SUM fields only (17); `-S`/`--summary`: summary-only common SUM;
+- default: common SUM fields only (37 static; at runtime about 21 + discovered
+  temperature sensors, or 21 base columns with no temperature sensors);
+  `-S`/`--summary`: summary-only common SUM;
+- `-S -a`/`-S --all`/`-S -s all`: all 45 summary fields (37 common and 8
+  uncommon) with no CPU/package rows;
 - `--with-cpu` (long-only, no short option): with no explicit `-s`, common SUM
   plus the 18 common CPU fields/rows and no package rows; with explicit `-s`,
   selected fields plus the 18 common CPU fields/rows and no common SUM added;
   package rows follow the selection; `-S --with-cpu` equals the common SUM view;
 - `-s cpu`: the 18 common CPU columns only (the `-s cpu` shortcut); `-S -s cpu`
   is an empty-selection error;
-- `-a`/`--all` and `-s all`: the full view of all 62 registered fields, including
-  MemBW, plus package and CPU rows; raw PMU remains explicit via `-p`/`-I` or
-  `-s pmu`; `-s all,membw` is redundant but accepted; `--with-cpu` is not an
-  alias for `-a`, and `--all` is valid;
+- `-a`/`--all` and `-s all`: the full view of all 80 registered fields plus
+  package and CPU rows; raw PMU remains explicit via `-p`/`-I` or `-s pmu`;
+  `--with-cpu` is not an alias for `-a`, and `--all` is valid; there is no
+  `membw` group or `mem` alias, and `-s membw`/`-s mem`/`-s mem_bw`/`-H membw`/
+  `-s all,membw` are unknown items;
 - groups that select CPU rows (`cpu`, `core`, `numa`, `freq`, `freq-config`,
   `idle`, `idle-usage`, `pmu`, `sysstat`, `ipc`): add CPU rows unless `-S` is
   used; `-s freq`, `-s idle`, `-s pmu`, `-s sysstat`, and `-s ipc` are
@@ -175,7 +233,21 @@ no first-`-s` reset, no restore by a later `-a`/`-s`, and no order-sensitive
   and `any_busy_max_percent` fields; `-s sysstat` includes summary
   CtxSw/IRQs/SoftIRQs and CPU `irq`; `-s cpu_irq` selects only CPU `irq`;
   `-s IRQ` resolves to the `sysstat` group because group aliases precede labels;
-- `-J` adds `energy_joules` to any selected view; `-p`/`-I` append raw PMU
+- `-s freq` includes all four uncore UID fields; `-s uncore` and `-s uncore_freq`
+  select all four summary-only UID fields, `-s uncore00` selects one, and
+  `-H uncore` hides all four while leaving summary/CPU `Freq` untouched;
+  `-H freq` hides `Freq` and all four UID fields; `uncore_freq` is a group
+  alias, not a field ID;
+- `-s power` and `-s power00` select all or one power meter field; `-H power`
+  hides all power meter fields while leaving other summary columns untouched;
+  `energy` is not a group or field, so `-s energy`/`-H energy` are unknown
+  items and `-J`/`--joules` are unrecognized options;
+- `-s temp` selects all 16 summary-only `temp0`–`temp15` fields (absent slots
+  stay hidden), `-s temp0` selects one, and `-H temp` hides all temperature
+  fields; the former `temp_vdie0`–`temp_vdie3` field IDs are removed, so
+  `-s temp_vdie0` is an unknown item; `-H temp` leaves other summary columns
+  untouched;
+- `-p`/`-I` append raw PMU
   columns and, without an explicit `-s`, include common CPU rows. A custom `-p`
   list naming both literal `cycles` and `instructions` (optional spaces around
   commas) also enables IPC where IPC fields are selected (for example in the
@@ -186,9 +258,11 @@ no first-`-s` reset, no restore by a later `-a`/`-s`, and no order-sensitive
 - `-H` always subtracts, regardless of order. `-H cpu` removes CPU rows and all
   CPU fields; `-H pkg` removes package rows, all package fields, and CPU `Pkg`;
   `-H pmu` hides raw PMU while keeping IPC fields; `-H ipc` hides IPC fields
-  while keeping raw PMU; `-H all` clears every field and raw PMU column and
+  while keeping raw PMU; `-H uncore` hides the four uncore UID fields while
+  keeping `Freq`; `-H power` hides the power meter fields while keeping `Freq`;
+  `-H all` clears every field and raw PMU column and
   normal sampling fails with `runtime.no_output_columns`, even with `-a`, `-s`,
-  `-J`, `-I`, or `-p` (structurally empty selections fail during argument
+  `-I`, or `-p` (structurally empty selections fail during argument
   resolution; selections that can become empty only after discovery fail the
   startup check after discovery). `--list`, `--probe`, and `-D` ignore view
   selection;
@@ -200,18 +274,32 @@ no first-`-s` reset, no restore by a later `-a`/`-s`, and no order-sensitive
   but sampling fails with `cpu.keyword_topology` when topology is unreadable.
 
 Note 2 of the list metadata covers declarative/union selection, `-a`/`--all`/
-`-s all` including MemBW, `--with-cpu`, `-S`, `-H` (including `-H all`), and
-CPU-row groups. Note 5 covers raw PMU via `-p`/`-I`/`-s pmu`; note 7 covers
-`included_in_all`/`opt_in` and MemBW in all; note 8 covers common defaults,
-`--with-cpu`, and `-a`/`--all`/`-s all` including MemBW while raw PMU stays
-explicit. These metadata/CLI semantics remain within list v2, so
-`list_schema_version` stays 2; `armstat-list-v2.schema.json` is regenerated for
-updated descriptions/notes/group metadata without a structural version bump.
-The interval schema is unchanged by this CLI refactor; the P1 fields remain
-additive interval v9 properties. `--list` text marks common fields with a
+`-s all` selecting all registered fields and package rows, `--with-cpu`, `-S`,
+`-H` (including `-H all`), and CPU-row groups. Note 5 covers raw PMU via
+`-p`/`-I`/`-s pmu`; note 7 covers `included_in_all`/`opt_in` and that `pmu` stays
+opt-in; note 8 covers common defaults, `--with-cpu`, and `-a`/`--all`/`-s all`
+including every registered field and package rows while raw PMU stays explicit.
+These metadata/CLI semantics remain within list v2, so
+`list_schema_version` stays 2; `armstat-list-v2.schema.json` does not hard-code
+field IDs or group names, so it remains valid for the `uncore`, `power`, and
+`temp` groups and the `uncore00`–`uncore03`/`power00`–`power05`/`temp0`–`temp15`
+fields without a structural version bump. There is no `membw` group or `mem_bw`
+field in list v2. The interval
+schema is regenerated for the same registry changes (`summary.uncore_freq`,
+`summary.power_mw`, and `summary.energy_joules` removed; `summary.uncore00`–
+`summary.uncore03` and `summary.power00`–`summary.power05` added), again for
+the temperature change (`summary.temp0`–`summary.temp3` extended to
+`summary.temp0`–`summary.temp15`, adding `summary.temp4`–`summary.temp15`), and
+again for the MemBW removal (`summary.mem_bw` removed, with
+`any_busy_max_percent` followed directly by `ctx_switches`) while
+`schema_version` stays 9; the P1 fields remain additive interval v9 properties.
+Probe schema 2 is regenerated for the additive `uncore_frequency.devices` and
+`package_power.meters` arrays without a version bump, and again with
+`memory_bandwidth` removed from `required` and `properties` while
+`probe_schema_version` stays 2. `--list` text marks common fields with a
 leading `*`, prints the legend `* marks default/common fields (same as JSON
-"common": true).`, and its footer states that `-a`/`--all`/`-s all` include
-MemBW and package rows while raw PMU remains explicit.
+"common": true).`, and its footer states that `-a`/`--all`/`-s all` select all
+registered fields and package rows while raw PMU remains explicit.
 
 `list_schema_version` remains 2: `common`, the human-readable field order, and
 the default-view semantics are metadata within the v2 list contract. The
@@ -231,10 +319,51 @@ data = json.loads(
 Draft202012Validator(schema).validate(data)
 ```
 
-Probe text output is not JSON and is not validated by this schema. In probe
-JSON, optional identity, source, device, sensor, PMU, and errno fields may be
-`null`; candidate arrays and temperature sensor arrays contain at most 16
+Probe text output is not JSON and is not validated by this schema. Probe JSON
+top-level objects are `cpu`, `idle`, `busy_source`, `cpufreq`,
+`uncore_frequency`, `package_power`, `temperature`, and `pmu`, alongside
+top-level scalars such as `probe_schema_version`, identity fields, `euid`,
+`perf_event_paranoid`, and `nohz_full_cpus`. Probe schema version stays 2, but
+the `memory_bandwidth` object/section and the `mem_bw_supported`,
+`mem_bw_source`, `mem_bw_candidates`, `mem_bw_candidate_N`, and `mem_bw_note`
+text keys are removed, and probe text has no memory-bandwidth section. The
+updated schema is strict
+(`additionalProperties: false`): old probe JSON that still contains
+`memory_bandwidth` fails validation against it, and new probe JSON fails older
+schema copies that require `memory_bandwidth`. Consumers must stop requiring
+`memory_bandwidth` and validate against the updated schema. In probe JSON,
+nullable identity, source, device, sensor, PMU, and errno fields may be
+`null`; `uncore_frequency.device` and `mhz` are always present: `device` is
+`null` when no UID source is discovered, and `mhz` is `null` when the first
+available UID's `cur_freq` is unreadable. Candidate arrays and temperature sensor arrays contain at most 16
 entries, while `candidate_count`/`sensor_count` may report a larger total.
+`uncore_frequency.devices` is an array of at most four `{uid, device, mhz}`
+objects in ascending UID order: `uid` is a two-digit string, `device` is non-empty,
+and `mhz` is a number or `null`. It is additive within probe schema 2 alongside
+the retained `supported`, `device`, `mhz`, `candidate_count`, and `candidates`.
+Text probe prints `uncore_device_<i>_uid`, `uncore_device_<i>_device`, and
+`uncore_device_<i>_mhz` for each discovered entry (`i` is the array index, not
+the UID; `mhz` prints `unavailable` when unreadable).
+`package_power.meters` is an array of at most six `{index, label, source, mw}`
+objects in slot order: `index` is 0–5, `label` and `source` are non-empty
+strings, and `mw` is a number or `null`. It is additive within probe schema 2
+alongside the retained `available` (true when at least one meter `mw` is
+readable), `mw`/`source` (first readable meter, lowest index, not a sum),
+`candidate_count`, and `candidates`; the former
+`package_power_note` ambiguity note is removed because multiple meters are
+normal. Text probe prints `power_meter_<i>_index`, `power_meter_<i>_label`,
+`power_meter_<i>_source`, and `power_meter_<i>_mw` for each discovered meter
+(`i` is the array/slot index 0–5; `_mw` prints `unavailable` when unreadable).
+`temperature` has `policy` (always `sensors`), `sensor_count`, `per_core_power`
+(boolean), and `sensors`, an array of at most 16 `{slot, label, source, path,
+value_mc}` objects in ascending slot order (`value_mc` is an integer or `null`).
+`source` is `thermal_zone` or `hwmon`. `label` follows the discovery rules:
+thermal `type` (fallback `thermal_zoneN`) first, then hwmon `tempM_label`
+(fallback `tempM`, no `<chip>/` prefix), with `#2`-style suffixes for duplicate
+labels; it is the discovered label before summary-header sanitization.
+`sensor_count` counts present sensors, not the slot span. Text probe prints
+`temperature_policy`, `temp_sensors`, `per_core_power`, and
+`temp_sensor_<i>_slot`/`_label`/`_source`/`_path`/`_value_mc` for each sensor.
 `pmu.cycles_errno`/`cycles_error` and `pmu.requested_errno`/`requested_error`
 are populated together or are both `null`; `pmu.requested_open` may be `null`
 when the open result is unavailable. When `pmu.requested_events` is `null`,
@@ -325,7 +454,10 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
   addition can validate, but the interval schema must be regenerated for new
   fields to be accepted in interval exports (as done for the P1 additions).
   Field order is metadata, not a schema constraint; the generated interval
-  property order follows the registry's human reading order.
+  property order follows the registry's human reading order. Removing a
+  property or section is also a contract change: the MemBW removal regenerated
+  interval v9 and probe v2 within their existing version numbers, and the strict
+  schemas reject older documents that still carry the removed properties.
 - The schemas validate JSON shape and version/nullability rules, not metric
   arithmetic, cross-field formulas, candidate-count consistency, timestamp
   agreement, or platform behavior. `jsonschema`'s optional `format` keyword is
@@ -335,9 +467,33 @@ text captures. `status` is `ok`, `error`, or `interrupted`. `probe` and
   subsets and nulls but still requires interval metadata and row identities.
   P1 added `summary.total_busy_percent`, `summary.any_busy_min_percent`,
   `summary.any_busy_max_percent`, and `cpus[].irq`; the later CLI refactor did
-  not change interval fields. Regenerate the interval schema whenever registry
-  fields or order change; regenerate the list schema when list metadata
-  descriptions/notes change (as done for this CLI refactor).
+  not change interval fields. The uncore UID change replaces
+  `summary.uncore_freq` with `summary.uncore00`–`summary.uncore03`, the
+  power change removes `summary.power_mw`/`summary.energy_joules` and adds
+  `summary.power00`–`summary.power05`, the temperature change extends
+  `summary.temp0`–`summary.temp3` to `summary.temp0`–`summary.temp15` (adding
+  `summary.temp4`–`summary.temp15`), and the MemBW removal deletes
+  `summary.mem_bw` (so `any_busy_max_percent` is followed directly by
+  `ctx_switches`), so the interval schema is regenerated while `schema_version`
+  stays 9. Because the interval schema is strict
+  (`additionalProperties: false`), old exports that still carry
+  `summary.mem_bw` fail validation against the updated schema; new exports omit
+  it. The list schema is structurally unchanged (it does not hard-code field IDs
+  or group names), so list v2 remains valid for the `uncore`, `power`, and
+  `temp` groups and their field metadata, and list metadata has no `membw`
+  group or `mem_bw` field; `list_schema_version` stays 2. Probe schema 2 is
+  regenerated for the additive `uncore_frequency.devices` and
+  `package_power.meters` arrays, and then with `memory_bandwidth` removed from
+  `required` and `properties` while `probe_schema_version` stays 2: old probe
+  JSON containing `memory_bandwidth` fails the updated strict schema, and new
+  probe JSON fails older schema copies that require `memory_bandwidth`, so
+  consumers must stop requiring it and validate against the updated schema.
+  MemBW was removed because it depended on a non-mainline, vendor-BSP-specific
+  `/sys/class/memory/mem*/mem_bytes_read` interface (read-only and unsuitable
+  for multi-instance `unique`), and mainline DDRC/CMN PMU alternatives are not
+  implemented.
+  Regenerate the interval schema whenever registry fields or order change;
+  regenerate the list schema when list metadata descriptions/notes change.
 - Probe, diagnostics, and manifest schemas are defined in the generator rather
   than derived from `--list`. Update the generator's static templates if those
   contracts change. Probe text, diagnostics text, CSV, and raw snapshots are

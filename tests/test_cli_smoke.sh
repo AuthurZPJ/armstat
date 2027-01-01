@@ -47,6 +47,14 @@ grep -F -- "default: 0 = unlimited" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "text, json, ndjson, csv" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "With -f json/ndjson/csv, use -o FILE" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "--probe cannot be combined" "$tmp_dir/help.txt" >/dev/null
+if grep -F -- "--probe cannot be combined with -i, -n, -N, or -J" "$tmp_dir/help.txt" >/dev/null; then
+	echo "help unexpectedly still lists -J as a --probe conflict" >&2
+	exit 1
+fi
+if grep -F -- "-J, --joules" "$tmp_dir/help.txt" >/dev/null; then
+	echo "help unexpectedly still documents -J/--joules" >&2
+	exit 1
+fi
 grep -F -- "--list is static metadata" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Short options are case-sensitive" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "'-' and '_' are interchangeable" "$tmp_dir/help.txt" >/dev/null
@@ -55,19 +63,36 @@ grep -F -- "cpu, core, numa, freq, freq-config, idle, idle-usage," "$tmp_dir/hel
 grep -F -- "pmu, sysstat, ipc) add CPU rows." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-S keeps summary-only fields and suppresses CPU/package rows." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-H/--hide always subtracts, regardless of order; -H all leaves no output and fails" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Select a single metric with -s (e.g. -S -s energy) instead of -H all tricks." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Select a single metric with -s (e.g. -S -s power00) instead of -H all tricks." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-c filters sampling resources and CPU-derived SUM, not just displayed rows." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "core/package" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "0..3" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-a/--all includes MemBW and package rows; default, -S, and --with-cpu omit MemBW." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a/--all includes package rows; default, -S, and --with-cpu omit package rows." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects CPU IRQ alone." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p cycles,instructions enables IPC while the requested raw PMU columns stay shown;" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s uncore or -s uncore_freq selects all uncore UID fields; -s uncore00 selects one UID." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s power selects all ACPI power meters; -s power00 selects one meter." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s temp selects all discovered temperature sensors (up to 16); -s temp0 selects one." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "common summary (37 common SUM fields; absent sensors are hidden); --with-cpu adds the 18 common CPU fields/rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Narrow terminal: -S -s summary_freq_mhz,busy_percent is reliable; -S -s freq stays" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "narrow only when few/no uncore UID columns are exposed." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Migration: --all is now the full view (-a) and --with-cpu is the common CPU view;" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Column groups (aliases):" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "sysstat, irq" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "membw, mem" "$tmp_dir/help.txt" >/dev/null
-grep -F -- "energy, joules" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "uncore, uncore_freq" "$tmp_dir/help.txt" >/dev/null
+if grep -F -- "energy, joules" "$tmp_dir/help.txt" >/dev/null; then
+	echo "help unexpectedly still lists the removed energy group" >&2
+	exit 1
+fi
+if grep -F -- "membw" "$tmp_dir/help.txt" >/dev/null; then
+	echo "help unexpectedly still lists the removed membw group" >&2
+	exit 1
+fi
+if grep -F -- "MemBW" "$tmp_dir/help.txt" >/dev/null; then
+	echo "help unexpectedly still mentions MemBW" >&2
+	exit 1
+fi
+grep -F -- "-S -s freq               frequency summary (plus exposed uncore UIDs)" "$tmp_dir/help.txt" >/dev/null
 "$armstat_bin" -f json -l >"$tmp_dir/list.json" 2>"$tmp_dir/list-json.stderr"
 test ! -s "$tmp_dir/list-json.stderr"
 python3 - "$tmp_dir/list.json" <<'PY'
@@ -82,25 +107,39 @@ assert "cpu" in groups and "all" in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["package"]["row_group"] == "package"
 assert groups["package"]["included_in_all"] is True
-assert groups["membw"]["included_in_all"] is True
-assert groups["membw"]["opt_in"] is False
 assert groups["pmu"]["opt_in"] is True
 assert groups["pmu"]["included_in_all"] is False
 assert groups["all"]["included_in_all"] is False
 assert groups["all"]["enables_cpu_rows"] is False
+assert len(data["groups"]) == 15
+assert "membw" not in groups
+assert groups["uncore"]["aliases"] == ["uncore", "uncore_freq"]
+assert groups["uncore"]["row_group"] == "none"
+assert groups["uncore"]["enables_cpu_rows"] is False
+assert groups["uncore"]["included_in_all"] is True
+assert groups["uncore"]["opt_in"] is False
+assert "HISI04F1" in groups["uncore"]["description"]
+assert "UID" in groups["uncore"]["description"]
+assert groups["power"]["aliases"] == ["power"]
+assert groups["power"]["row_group"] == "none"
+assert groups["power"]["enables_cpu_rows"] is False
+assert groups["power"]["included_in_all"] is True
+assert groups["power"]["opt_in"] is False
+assert "ACPI power meter" in groups["power"]["description"]
+assert "energy" not in groups
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
              "idle-usage", "pmu", "ipc", "sysstat"):
     assert groups[name]["enables_cpu_rows"] is True, name
-for name in ("package", "power", "temp", "membw", "energy", "all"):
+for name in ("package", "uncore", "power", "temp", "all"):
     assert groups[name]["enables_cpu_rows"] is False, name
 assert groups["sysstat"]["aliases"] == ["sysstat", "irq"]
 assert "CPU IRQ" in groups["sysstat"]["description"]
 assert "cpu_irq" in groups["sysstat"]["description"]
 assert all(group["description"] for group in data["groups"])
 fields = {field["id"]: field for field in data["fields"]}
-assert len(data["fields"]) == 62
-assert sum(1 for field in data["fields"] if field["common"]) == 35
-assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 27
+assert len(data["fields"]) == 80
+assert sum(1 for field in data["fields"] if field["common"]) == 55
+assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 45
 assert sum(1 for field in data["fields"] if field["scope"] == "cpu") == 29
 assert sum(1 for field in data["fields"] if field["scope"] == "package") == 6
 assert fields["summary_freq_mhz"]["scope"] == "summary"
@@ -108,15 +147,25 @@ assert fields["summary_freq_mhz"]["unit"] == "MHz"
 assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
 assert fields["summary_freq_mhz"]["description"]
 assert fields["summary_freq_mhz"]["availability"]
-assert fields["temp_vdie0"]["scope"] == "summary"
-assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
-assert fields["temp_vdie0"]["groups"] == ["temp"]
+assert "temp_vdie0" not in fields
+for slot in range(16):
+    field = fields[f"temp{slot}"]
+    assert field["scope"] == "summary"
+    assert field["type"] == "number"
+    assert field["unit"] == "degC"
+    assert field["label"] == f"temp{slot + 1}"
+    assert field["json_key"] == f"temp{slot}"
+    assert field["json_path"] == f"summary.temp{slot}"
+    assert field["groups"] == ["temp"]
+    assert field["common"] is True
+    assert "discovered sensor slot" in field["description"]
+    assert "slot" in field["availability"]
 assert fields["freq_mhz"]["json_path"] == "cpus[].freq"
 assert fields["pkg_freq_mhz"]["json_path"] == "packages[].freq"
 assert fields["pkg_id"]["json_path"] == "packages[].package"
 assert "cpu_temp_c" not in fields
 assert fields["summary_freq_mhz"]["common"] is True
-assert fields["temp_vdie0"]["common"] is True
+assert fields["temp0"]["common"] is True
 assert fields["cpu_busy_percent"]["common"] is True
 assert fields["idle_state0"]["common"] is True
 assert fields["idle_percent"]["common"] is False
@@ -146,17 +195,49 @@ assert fields["cpu_irq"]["unit"] == "count/interval"
 assert fields["cpu_irq"]["groups"] == ["sysstat"]
 assert fields["cpu_irq"]["common"] is False
 assert "/proc/interrupts" in fields["cpu_irq"]["description"]
-assert fields["mem_bw"]["scope"] == "summary"
-assert fields["mem_bw"]["groups"] == ["membw"]
-assert fields["mem_bw"]["common"] is False
+assert "Err" in fields["cpu_irq"]["description"]
+assert "mem_bw" not in fields
+assert "membw" not in groups
+assert "uncore_freq" not in fields
+assert "power_mw" not in fields
+assert "energy_joules" not in fields
+for uid in range(4):
+    field = fields[f"uncore{uid:02d}"]
+    assert field["scope"] == "summary"
+    assert field["type"] == "number"
+    assert field["unit"] == "MHz"
+    assert field["label"] == f"Uncore{uid:02d}"
+    assert field["json_key"] == f"uncore{uid:02d}"
+    assert field["json_path"] == f"summary.uncore{uid:02d}"
+    assert field["groups"] == ["freq", "uncore"]
+    assert field["common"] is True
+    assert "devfreq" in field["description"]
+    assert "HISI04F1" in field["availability"]
+for meter in range(6):
+    field = fields[f"power{meter:02d}"]
+    assert field["scope"] == "summary"
+    assert field["type"] == "number"
+    assert field["unit"] == "mW"
+    assert field["label"] == f"power{meter + 1}"
+    assert field["json_key"] == f"power{meter:02d}"
+    assert field["json_path"] == f"summary.power{meter:02d}"
+    assert field["groups"] == ["power"]
+    assert field["common"] is True
+    assert "ACPI power meter" in field["description"]
+    assert "power_meter" in field["availability"]
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids[:6] == [
     "pkg_id", "pkg_freq_mhz", "pkg_busy_percent", "pkg_idle_percent",
     "pkg_iowait_percent", "pkg_cpu_count",
 ]
 common_sum = [
-    "summary_freq_mhz", "uncore_freq", "busy_percent", "ipc", "power_mw",
-    "temp_vdie0", "temp_vdie1", "temp_vdie2", "temp_vdie3",
+    "summary_freq_mhz",
+    "uncore00", "uncore01", "uncore02", "uncore03",
+    "busy_percent", "ipc",
+    "power00", "power01", "power02", "power03", "power04", "power05",
+    "temp0", "temp1", "temp2", "temp3", "temp4", "temp5", "temp6",
+    "temp7", "temp8", "temp9", "temp10", "temp11", "temp12", "temp13",
+    "temp14", "temp15",
     "sum_idle_state0", "sum_idle_state1", "sum_idle_state2", "sum_idle_state3",
     "sum_idle_state4", "sum_idle_state5", "sum_idle_state6", "sum_idle_state7",
 ]
@@ -169,13 +250,25 @@ common_cpu = [
 assert [field["id"] for field in data["fields"] if field["common"]] == (
     common_sum + common_cpu
 )
-assert field_ids.index("idle_percent") < field_ids.index("energy_joules")
+assert field_ids.index("summary_freq_mhz") < field_ids.index("uncore00")
+assert field_ids.index("uncore00") < field_ids.index("uncore01")
+assert field_ids.index("uncore03") < field_ids.index("busy_percent")
+assert field_ids.index("busy_percent") < field_ids.index("ipc")
+assert field_ids.index("ipc") < field_ids.index("power00")
+assert field_ids.index("power00") < field_ids.index("power01")
+assert field_ids.index("power05") < field_ids.index("temp0")
+assert field_ids.index("temp0") < field_ids.index("temp15")
+assert field_ids.index("temp15") < field_ids.index("sum_idle_state0")
+assert field_ids.index("idle_percent") < field_ids.index("iowait_percent")
 assert field_ids.index("cpu_idle_percent") < field_ids.index("cpu_iowait_percent")
 assert field_ids.index("idle_state7") < field_ids.index("idle_state_usage0")
 assert field_ids.index("iowait_percent") < field_ids.index("total_busy_percent")
 assert field_ids.index("total_busy_percent") < field_ids.index("any_busy_min_percent")
 assert field_ids.index("any_busy_min_percent") < field_ids.index("any_busy_max_percent")
-assert field_ids.index("any_busy_max_percent") < field_ids.index("energy_joules")
+assert field_ids.index("any_busy_max_percent") < field_ids.index("ctx_switches")
+assert "mem_bw" not in field_ids
+assert field_ids.index("ctx_switches") < field_ids.index("interrupts")
+assert field_ids.index("interrupts") < field_ids.index("soft_interrupts")
 assert field_ids.index("cpu_iowait_percent") < field_ids.index("cpu_irq")
 assert field_ids[-1] == "cpu_irq"
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
@@ -192,19 +285,34 @@ assert "Groups that select CPU rows" in data["notes"][1]
 assert "-S suppresses CPU/package rows and keeps summary-only fields" in data["notes"][1]
 assert "pmu, sysstat, ipc" in data["notes"][1]
 notes_text = "\n".join(data["notes"])
-for keyword in ("declarative", "-H/--hide", "-H all", "MemBW", "--with-cpu", "common"):
+for keyword in ("declarative", "-H/--hide", "-H all", "--with-cpu", "common"):
     assert keyword in notes_text, keyword
+assert "MemBW" not in notes_text
+assert "membw" not in notes_text
 PY
 "$armstat_bin" -l >"$tmp_dir/list.txt" 2>"$tmp_dir/list.stderr"
 test ! -s "$tmp_dir/list.stderr"
 grep -F -- "Built-in column groups:" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Exact fields (* = default common; stable ID" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "summary_freq_mhz" "$tmp_dir/list.txt" >/dev/null
-grep -F -- "temp_vdie0" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "temp0" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "temp15" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=temp1" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=temp16" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "groups=temp" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "total_busy_percent" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "any_busy_min_percent" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "any_busy_max_percent" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "cpu_irq" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "uncore00" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "Uncore03" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "groups=freq,uncore" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "uncore, uncore_freq" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "power00" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "power05" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=power1" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "text=power6" "$tmp_dir/list.txt" >/dev/null
+grep -F -- "groups=power" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "TotlBusy%" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "AnyBusyMin%" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "AnyBusyMax%" "$tmp_dir/list.txt" >/dev/null
@@ -214,20 +322,34 @@ if grep -F -- "cpu_temp_c" "$tmp_dir/list.txt" >/dev/null; then
 	exit 1
 fi
 grep -F -- "unit=MHz" "$tmp_dir/list.txt" >/dev/null
-grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null
+if grep -F -- "unit=MiB/s" "$tmp_dir/list.txt" >/dev/null; then
+	echo "list text unexpectedly still exposes MiB/s (MemBW)" >&2
+	exit 1
+fi
+if grep -F -- "membw" "$tmp_dir/list.txt" >/dev/null; then
+	echo "list text unexpectedly still lists membw" >&2
+	exit 1
+fi
+if grep -F -- "MemBW" "$tmp_dir/list.txt" >/dev/null; then
+	echo "list text unexpectedly still mentions MemBW" >&2
+	exit 1
+fi
 grep -F -- "type=boolean" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "groups):" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "* marks default/common fields (same as JSON \"common\": true)." "$tmp_dir/list.txt" >/dev/null
-grep -F -- "-a/--all and -s all select all registered fields and package rows, including MemBW; raw PMU stays explicit (-p/-I or -s pmu)." "$tmp_dir/list.txt" >/dev/null
+grep -F -- "-a/--all and -s all select all registered fields and package rows; raw PMU stays explicit (-p/-I or -s pmu)." "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Use -f json for field descriptions" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "Groups that select CPU rows" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "pmu, sysstat, ipc" "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-S suppresses CPU/package rows and keeps summary-only fields." "$tmp_dir/list.txt" >/dev/null
 grep -F -- "-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone." "$tmp_dir/list.txt" >/dev/null
 grep -E '^  \* summary_freq_mhz ' "$tmp_dir/list.txt" >/dev/null
+grep -E '^  \* uncore00 ' "$tmp_dir/list.txt" >/dev/null
+grep -E '^  \* power00 ' "$tmp_dir/list.txt" >/dev/null
+grep -E '^  \* power05 ' "$tmp_dir/list.txt" >/dev/null
 grep -E '^    total_busy_percent ' "$tmp_dir/list.txt" >/dev/null
 grep -E '^    cpu_irq ' "$tmp_dir/list.txt" >/dev/null
-for group in package core numa freq idle power temp ipc membw sysstat energy; do
+for group in package core numa freq idle power temp ipc sysstat; do
 	grep -F -- "groups=$group" "$tmp_dir/list.txt" >/dev/null
 done
 python3 - "$tmp_dir/list.txt" <<'PY'
@@ -238,12 +360,24 @@ rows = [
     line for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
     if " groups=" in line
 ]
-assert len(rows) >= 62, len(rows)
+assert len(rows) >= 80, len(rows)
 positions = {line.index(" groups=") for line in rows}
 assert len(positions) == 1, sorted(positions)
-assert sum(1 for line in rows if line.startswith("  * ")) == 35
+assert sum(1 for line in rows if line.startswith("  * ")) == 55
+assert any(line.startswith("  * uncore00 ") for line in rows)
+assert any(line.startswith("  * uncore03 ") for line in rows)
+assert any(line.startswith("  * power00 ") for line in rows)
+assert any(line.startswith("  * power05 ") for line in rows)
 assert any(line.startswith("    total_busy_percent ") for line in rows)
 assert any(line.startswith("    cpu_irq ") for line in rows)
+for slot in range(16):
+    line, = [row for row in rows if row.startswith(f"  * temp{slot} ")]
+    assert f"text=temp{slot + 1}" in line, line
+    assert f"json=temp{slot}" in line, line
+    assert "groups=temp" in line, line
+ids = [row.split()[1] for row in rows]
+assert ids.index("power05") < ids.index("temp0") < ids.index("temp15")
+assert ids.index("temp15") < ids.index("sum_idle_state0")
 PY
 mkdir "$tmp_dir/dash-cwd"
 (
@@ -267,8 +401,8 @@ groups = {group["name"]: group for group in data["groups"]}
 assert groups["cpu"]["enables_cpu_rows"] is True
 assert groups["all"]["included_in_all"] is False
 fields = {field["id"]: field for field in data["fields"]}
-assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
-assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
+assert fields["temp0"]["json_path"] == "summary.temp0"
+assert any(field["id"] == "temp15" and field["groups"] == ["temp"]
            for field in data["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in data["fields"])
 PY
@@ -289,14 +423,14 @@ expect_cli_error()
 }
 
 # Long options are case-insensitive and accept '-' or '_' spellings.
-"$armstat_bin" --num-iterations 0 --header-iterations 0 --summary --joules \
+"$armstat_bin" --num-iterations 0 --header-iterations 0 --summary \
 	--out "$tmp_dir/list-option.out" --no-perf -l >"$tmp_dir/canonical.txt" \
 	2>"$tmp_dir/canonical.stderr"
 test ! -s "$tmp_dir/canonical.stderr"
 test ! -s "$tmp_dir/canonical.txt"
 test -s "$tmp_dir/list-option.out"
 grep -F -- "summary_freq_mhz" "$tmp_dir/list-option.out" >/dev/null
-for alias in --Summary --summary --Joules --joules --all --with-cpu \
+for alias in --Summary --summary --all --with-cpu \
 	--with_cpu --quiet-all --quiet_all --no-headers; do
 	"$armstat_bin" "$alias" -l >"$tmp_dir/alias-list.txt" \
 		2>"$tmp_dir/alias-list.stderr"
@@ -346,7 +480,7 @@ grep -F -- "Usage: armstat [options]" "$tmp_dir/all-help.txt" >/dev/null
 test ! -s "$tmp_dir/help-then-unknown.stderr"
 grep -F -- "Usage: armstat [options]" "$tmp_dir/help-then-unknown.txt" >/dev/null
 
-for removed in --export -O; do
+for removed in --export -O -J --joules; do
 	if "$armstat_bin" "$removed" >"$tmp_dir/removed.stdout" \
 		2>"$tmp_dir/removed.stderr"; then
 		echo "removed option unexpectedly succeeded: $removed" >&2
@@ -475,9 +609,14 @@ grep -F -- "command mode cannot be combined" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error --probe -l
 grep -F -- "--probe cannot be combined with --list" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error --probe -n 1
-grep -F -- "--probe cannot be combined with -i, -n, -N, or -J" "$tmp_dir/cli.stderr" >/dev/null
+grep -F -- "--probe cannot be combined with -i, -n, or -N" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error --probe -J
-grep -F -- "--probe cannot be combined with -i, -n, -N, or -J" "$tmp_dir/cli.stderr" >/dev/null
+grep -F -- "Error: unrecognized option '-J'" "$tmp_dir/cli.stderr" >/dev/null
+if grep -F -- "--probe cannot be combined" "$tmp_dir/cli.stderr" >/dev/null; then
+	echo "removed -J unexpectedly reported a --probe conflict" >&2
+	exit 1
+fi
+grep -F -- "--probe cannot be combined" "$tmp_dir/help.txt" >/dev/null
 expect_cli_error --probe -f csv
 grep -F -- "--probe supports only text or json output" "$tmp_dir/cli.stderr" >/dev/null
 expect_cli_error -f ndjson -l
@@ -540,6 +679,60 @@ grep -F -- "unknown column group/field 'not-a-real-field'" \
 	"$tmp_dir/unknown-field.stderr" >/dev/null
 grep -F -- "Next: run 'armstat --list'" \
 	"$tmp_dir/unknown-field.stderr" >/dev/null
+
+# Uncore UID groups/aliases select structurally, so hiding every selected UID
+# fails before discovery; -s freq includes all four UID fields.
+expect_cli_error -s uncore00 -H uncore00
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s uncore -H all
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s uncore_freq -H uncore00,uncore01,uncore02,uncore03
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s freq -H freq_mhz,summary_freq_mhz,uncore
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+
+# Power group selection is structural too: hiding every selected meter fails
+# before discovery, while hiding one leaves the rest of the group.
+expect_cli_error -s power -H power00,power01,power02,power03,power04,power05
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s power00 -H power00
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -H energy
+grep -F -- "unknown column group/field 'energy'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s energy
+grep -F -- "unknown column group/field 'energy'" "$tmp_dir/cli.stderr" >/dev/null
+
+# Temperature selection is structural too: the group selects all 16 slots,
+# hiding every selected slot fails before discovery, and old temp_vdie IDs are
+# unknown rather than aliases.
+expect_cli_error -s temp -H temp
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s temp -H temp0,temp1,temp2,temp3,temp4,temp5,temp6,temp7,temp8,temp9,temp10,temp11,temp12,temp13,temp14,temp15
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s temp0 -H temp0
+grep -F -- "selected columns cannot produce data" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s temp_vdie0
+grep -F -- "unknown column group/field 'temp_vdie0'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -H temp_vdie0
+grep -F -- "unknown column group/field 'temp_vdie0'" "$tmp_dir/cli.stderr" >/dev/null
+
+# MemBW was removed: its group, aliases, field, and all-unions are unknown.
+expect_cli_error -s membw
+grep -F -- "unknown column group/field 'membw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s mem
+grep -F -- "unknown column group/field 'mem'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s mem_bw
+grep -F -- "unknown column group/field 'mem_bw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -H membw
+grep -F -- "unknown column group/field 'membw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -H mem_bw
+grep -F -- "unknown column group/field 'mem_bw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s all,membw
+grep -F -- "unknown column group/field 'membw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -s all -s membw
+grep -F -- "unknown column group/field 'membw'" "$tmp_dir/cli.stderr" >/dev/null
+expect_cli_error -H membw -s all
+grep -F -- "unknown column group/field 'membw'" "$tmp_dir/cli.stderr" >/dev/null
 
 if "$armstat_bin" --busy-source mystery >/dev/null 2>&1; then
 	echo "unknown busy source unexpectedly succeeded" >&2

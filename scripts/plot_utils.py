@@ -37,6 +37,7 @@ from plot_core import (
     XSeries,
     downsample_series,
     field_axis_label,
+    field_display_label,
     field_list_label,
     field_unit,
     flatten_dict,

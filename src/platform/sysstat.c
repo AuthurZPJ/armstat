@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <strings.h>
 #include <errno.h>
 #include <limits.h>
 #include <fcntl.h>
@@ -544,12 +545,15 @@ int sysstat_parse_interrupts_line(const char *line, int cpu_count,
 	if (label_end == label_start)
 		return 1;
 	/*
-	 * ERR/MIS are global error/missed counters, not per-CPU IRQ rows.
-	 * Skip them even if a kernel ever prints enough numeric columns.
+	 * Global error/missed counters are not per-CPU IRQ rows: ARM64
+	 * prints "Err:", while x86 prints "ERR:" and "MIS:". Match the
+	 * label case-insensitively so a single-CPU ARM64 system does not
+	 * count "Err:" as CPU0's first interrupt row. Skip these rows even
+	 * if a kernel ever prints enough numeric columns for them.
 	 */
 	if (label_end - label_start == 3 &&
-	    (strncmp(label_start, "ERR", 3) == 0 ||
-	     strncmp(label_start, "MIS", 3) == 0))
+	    (strncasecmp(label_start, "ERR", 3) == 0 ||
+	     strncasecmp(label_start, "MIS", 3) == 0))
 		return 1;
 
 	cursor = colon + 1;

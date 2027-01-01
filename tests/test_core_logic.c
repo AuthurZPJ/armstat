@@ -622,6 +622,7 @@ static void test_interrupts_parser(void)
 		"  1:         10         20     GICv3  30 Level     arch_timer\n"
 		"  2:          5          7     GICv3  27 Level     arch_timer\n"
 		"IPI0:         1          2       Rescheduling interrupts\n"
+		"Err:          0\n"
 		"ERR:          0\n"
 		"MIS:          0\n";
 	static const char overflow[] =
@@ -630,8 +631,17 @@ static void test_interrupts_parser(void)
 		"  2: 1 0\n";
 	static const char no_rows[] =
 		"CPU0 CPU1\n"
+		"Err: 0\n"
 		"ERR: 0\n"
 		"MIS: 0\n";
+	static const char single_cpu[] =
+		"           CPU0\n"
+		"  1:         10     GICv3  30 Level     arch_timer\n"
+		"IPI0:         2       Rescheduling interrupts\n"
+		"Err:          5\n";
+	static const char single_cpu_err_only[] =
+		"CPU0\n"
+		"Err: 5\n";
 
 	assert(sysstat_parse_interrupts_header(
 		"           CPU0       CPU2       CPU7\n",
@@ -667,6 +677,16 @@ static void test_interrupts_parser(void)
 	assert(sysstat_parse_interrupts_line("ERR: 0\n", 3, counts) == 1);
 	assert(sysstat_parse_interrupts_line("MIS: 0\n", 3, counts) == 1);
 	assert(sysstat_parse_interrupts_line("ERR: 1 2 3\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("Err: 5\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("Err: 5\n", 2, counts) == 1);
+	assert(sysstat_parse_interrupts_line("Err: 1 2 3\n", 3, counts) == 1);
+	assert(sysstat_parse_interrupts_line("ERR: 0\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("MIS: 0\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("err: 5\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("mis: 5\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("Err : 5\n", 1, counts) == 1);
+	assert(sysstat_parse_interrupts_line("NMI: 1 2 3\n", 3, counts) == 0);
+	assert(counts[0] == 1 && counts[1] == 2 && counts[2] == 3);
 	assert(sysstat_parse_interrupts_line("NMI: 1 2\n", 3, counts) == 1);
 	assert(sysstat_parse_interrupts_line("NMI: 1 2 x\n", 3, counts) == 1);
 	assert(sysstat_parse_interrupts_line("no colon\n", 3, counts) == 1);
@@ -686,6 +706,26 @@ static void test_interrupts_parser(void)
 					       MAX_CPUS) == 0);
 	assert(valid[0] && valid[2] && !valid[1]);
 	assert(counts[0] == 16 && counts[2] == 29);
+	fclose(fp);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs(single_cpu, fp);
+	rewind(fp);
+	memset(counts, 0, sizeof(counts));
+	memset(valid, 0, sizeof(valid));
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) == 0);
+	assert(valid[0] && !valid[1]);
+	assert(counts[0] == 12);
+	fclose(fp);
+
+	fp = tmpfile();
+	assert(fp != NULL);
+	fputs(single_cpu_err_only, fp);
+	rewind(fp);
+	assert(sysstat_parse_interrupts_stream(fp, counts, valid,
+					       MAX_CPUS) < 0);
 	fclose(fp);
 
 	fp = tmpfile();
@@ -792,49 +832,43 @@ static void test_per_cpu_irq_delta_and_rebaseline(void)
 
 static void test_power_failure_is_unavailable_and_rebaselines(void)
 {
-	reset_energy();
-	update_power_interval_stats(0, 100000, 1);
-	assert(fabs(get_interval_avg_power_mw() - 100000.0) < 0.01);
-	assert(fabs(get_interval_energy_joules()) < 0.01);
+	reset_power_interval();
+	update_power_interval_stats(0, 0, 100000, 1);
+	assert(fabs(get_interval_avg_power_mw(0) - 100000.0) < 0.01);
 
-	update_power_interval_stats(1000000, 120000, 1);
-	assert(fabs(get_interval_avg_power_mw() - 110000.0) < 0.01);
-	assert(fabs(get_interval_energy_joules() - 110.0) < 0.01);
+	/* Meters are independent: one meter's update never touches another. */
+	update_power_interval_stats(1, 0, 50000, 1);
+	assert(fabs(get_interval_avg_power_mw(1) - 50000.0) < 0.01);
+	assert(fabs(get_interval_avg_power_mw(0) - 100000.0) < 0.01);
 
-	update_power_interval_stats(1000000, 0, 0);
-	assert(isnan(get_interval_avg_power_mw()));
-	assert(isnan(get_interval_energy_joules()));
+	update_power_interval_stats(0, 1000000, 120000, 1);
+	assert(fabs(get_interval_avg_power_mw(0) - 110000.0) < 0.01);
+	assert(fabs(get_interval_avg_power_mw(1) - 50000.0) < 0.01);
 
-	update_power_interval_stats(1000000, 130000, 1);
-	assert(isnan(get_interval_avg_power_mw()));
-	assert(isnan(get_interval_energy_joules()));
+	/* A zero-delta resample reports the current reading without bridging. */
+	update_power_interval_stats(1, 0, 60000, 1);
+	assert(fabs(get_interval_avg_power_mw(1) - 60000.0) < 0.01);
 
-	update_power_interval_stats(1000000, 140000, 1);
-	assert(fabs(get_interval_avg_power_mw() - 135000.0) < 0.01);
-	assert(fabs(get_interval_energy_joules() - 135.0) < 0.01);
-}
+	update_power_interval_stats(0, 1000000, 0, 0);
+	assert(isnan(get_interval_avg_power_mw(0)));
+	assert(fabs(get_interval_avg_power_mw(1) - 60000.0) < 0.01);
 
-static void test_membw_failure_is_unavailable_and_rebaselines(void)
-{
-	reset_mem_bw();
-	update_mem_bw_interval_stats(0, 1000, 1);
-	assert(fabs(get_interval_mem_bw()) < 0.01);
+	update_power_interval_stats(0, 1000000, 130000, 1);
+	assert(isnan(get_interval_avg_power_mw(0)));
 
-	update_mem_bw_interval_stats(1000000, 1000 + 1024 * 1024, 1);
-	assert(fabs(get_interval_mem_bw() - 1.0) < 0.01);
+	update_power_interval_stats(0, 1000000, 140000, 1);
+	assert(fabs(get_interval_avg_power_mw(0) - 135000.0) < 0.01);
+	assert(fabs(get_interval_avg_power_mw(1) - 60000.0) < 0.01);
 
-	update_mem_bw_interval_stats(1000000, 0, 0);
-	assert(isnan(get_interval_mem_bw()));
+	/* Out-of-range slots are ignored and read back as unavailable. */
+	update_power_interval_stats(-1, 1000000, 1, 1);
+	update_power_interval_stats(MAX_POWER_METERS, 1000000, 1, 1);
+	assert(isnan(get_interval_avg_power_mw(-1)));
+	assert(isnan(get_interval_avg_power_mw(MAX_POWER_METERS)));
 
-	update_mem_bw_interval_stats(1000000, 1000 + 3 * 1024 * 1024, 1);
-	assert(isnan(get_interval_mem_bw()));
-
-	update_mem_bw_interval_stats(1000000, 1000 + 5 * 1024 * 1024, 1);
-	assert(fabs(get_interval_mem_bw() - 2.0) < 0.01);
-
-	/* Counter reset is also a new baseline, never a fabricated zero rate. */
-	update_mem_bw_interval_stats(1000000, 10, 1);
-	assert(isnan(get_interval_mem_bw()));
+	reset_power_interval();
+	for (int i = 0; i < MAX_POWER_METERS; i++)
+		assert(isnan(get_interval_avg_power_mw(i)));
 }
 
 static void test_sampling_time_arithmetic(void)
@@ -1332,7 +1366,6 @@ int main(void)
 	test_interrupts_parser();
 	test_per_cpu_irq_delta_and_rebaseline();
 	test_power_failure_is_unavailable_and_rebaselines();
-	test_membw_failure_is_unavailable_and_rebaselines();
 	test_sampling_time_arithmetic();
 	test_sampling_deadline_reports_skipped_intervals();
 	test_sysstat_failure_is_unavailable_and_rebaselines();

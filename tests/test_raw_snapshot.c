@@ -88,14 +88,19 @@ static void init_raw_fixture(struct raw_fixture *fixture)
 	snapshot->counters.interrupts = 0;
 	snapshot->counters.soft_interrupts = 123;
 	snapshot->counters.sysstat_valid = 1;
-	snapshot->counters.mem_bw_valid = 1;
 	snapshot->counters.pmu_count = 1;
 	snapshot->counters.pmu_valid = 1;
 	snapshot->counters.pmu[0] = 4545454545ULL;
-	snapshot->package_power_mw = 120000;
-	snapshot->package_power_valid = 1;
-	snapshot->uncore_freq_hz = 1600000000;
-	snapshot->uncore_freq_valid = 1;
+	snapshot->power_mw[0] = 120000;
+	snapshot->power_valid[0] = 1;
+	snapshot->power_mw[2] = 50000;
+	snapshot->power_valid[2] = 1;
+	snapshot->uncore_freq_hz[0] = 1600000000;
+	snapshot->uncore_freq_valid[0] = 1;
+	snapshot->uncore_freq_hz[1] = 1800000000;
+	snapshot->uncore_freq_valid[1] = 1;
+	snapshot->uncore_freq_hz[3] = 2000000000;
+	snapshot->uncore_freq_valid[3] = 1;
 	snapshot->temp_count = 3;
 	snapshot->temps[0] = 777;
 	snapshot->temps[2] = -500;
@@ -195,20 +200,50 @@ static void test_units_cumulative_values_and_sparse_cpu_identity(void)
 	assert(cpu == 4 && strcmp(a, "-") == 0 && strcmp(b, "-") == 0);
 	assert(strcmp(c, "-") == 0 && strcmp(boost, "-") == 0);
 	assert(strcmp(governor, "-") == 0);
-	assert(strstr(output, "memory_read[bytes]: 0") != NULL);
-	assert(strstr(output, "package_power[mW]: 120000") != NULL);
-	assert(strstr(output, "uncore_frequency[Hz]: 1600000000") != NULL);
+	assert(strstr(output, "memory_read") == NULL);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char expected[96];
+
+		snprintf(expected, sizeof(expected),
+			 "power_meter_%02d_label: -", meter);
+		assert(strstr(output, expected) != NULL);
+		snprintf(expected, sizeof(expected),
+			 "power_meter_%02d_source: -", meter);
+		assert(strstr(output, expected) != NULL);
+	}
+	assert(strstr(output, "power_meter_00[mW]: 120000") != NULL);
+	assert(strstr(output, "power_meter_01[mW]: -") != NULL);
+	assert(strstr(output, "power_meter_02[mW]: 50000") != NULL);
+	for (int meter = 3; meter < MAX_POWER_METERS; meter++) {
+		char expected[64];
+
+		snprintf(expected, sizeof(expected),
+			 "power_meter_%02d[mW]: -", meter);
+		assert(strstr(output, expected) != NULL);
+	}
+	assert(strstr(output, "package_power[mW]") == NULL);
+	assert(strstr(output, "power_source:") == NULL);
+	assert(strstr(output, "uncore_source_00: -") != NULL);
+	assert(strstr(output, "uncore_source_01: -") != NULL);
+	assert(strstr(output, "uncore_source_02: -") != NULL);
+	assert(strstr(output, "uncore_source_03: -") != NULL);
+	assert(strstr(output, "uncore_frequency_00[Hz]: 1600000000") != NULL);
+	assert(strstr(output, "uncore_frequency_01[Hz]: 1800000000") != NULL);
+	assert(strstr(output, "uncore_frequency_02[Hz]: -") != NULL);
+	assert(strstr(output, "uncore_frequency_03[Hz]: 2000000000") != NULL);
+	assert(strstr(output, "uncore_frequency[Hz]") == NULL);
+	assert(strstr(output, "uncore_source:") == NULL);
 	assert(strstr(output, "normalized from the hwmon source unit to mW") != NULL);
 	assert(strstr(output, "temp_cpu_mapping:") == NULL);
 	assert(strstr(output, "Slot Label") != NULL &&
 	       strstr(output, "Temperature[mC]") != NULL);
 	table_row(output, "temperature_policy:", "2", row, sizeof(row));
 	assert(sscanf(row, "%d %31s %31s %31s", &node, a, b, c) == 4);
-	assert(node == 2 && strcmp(a, "Temp2") == 0 &&
+	assert(node == 2 && strcmp(a, "temp3") == 0 &&
 	       strcmp(b, "-500") == 0 && strcmp(c, "-") == 0);
 	table_row(output, "temperature_policy:", "0", row, sizeof(row));
 	assert(sscanf(row, "%d %31s %31s %31s", &node, a, b, c) == 4);
-	assert(node == 0 && strcmp(a, "Temp0") == 0 &&
+	assert(node == 0 && strcmp(a, "temp1") == 0 &&
 	       strcmp(b, "-") == 0);
 	assert(strchr(output, '%') == NULL);
 	assert(strstr(output, "PMU") == NULL && strstr(output, "Busy") == NULL);
@@ -281,9 +316,10 @@ static void test_missing_arrays_and_unavailable_sensor_values(void)
 	fixture.snapshot.authoritative_iowait_jiffies = NULL;
 	fixture.snapshot.authoritative_runtime_ns = NULL;
 	fixture.snapshot.counters.sysstat_valid = 0;
-	fixture.snapshot.counters.mem_bw_valid = 0;
-	fixture.snapshot.package_power_valid = 0;
-	fixture.snapshot.uncore_freq_valid = 0;
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++)
+		fixture.snapshot.power_valid[meter] = 0;
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++)
+		fixture.snapshot.uncore_freq_valid[uid] = 0;
 	fixture.snapshot.temp_valid_mask = 0;
 	output = capture_raw(&fixture.snapshot, &result);
 	assert(result == 0);
@@ -295,9 +331,24 @@ static void test_missing_arrays_and_unavailable_sensor_values(void)
 	assert(sscanf(row, "%d %31s %31s", &cpu, a, b) == 3);
 	assert(strcmp(a, "-") == 0 && strcmp(b, "-") == 0);
 	assert(strstr(output, "ctxt[count]: -") != NULL);
-	assert(strstr(output, "memory_read[bytes]: -") != NULL);
-	assert(strstr(output, "package_power[mW]: -") != NULL);
-	assert(strstr(output, "uncore_frequency[Hz]: -") != NULL);
+	assert(strstr(output, "memory_read") == NULL);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char expected[64];
+
+		snprintf(expected, sizeof(expected),
+			 "power_meter_%02d[mW]: -", meter);
+		assert(strstr(output, expected) != NULL);
+	}
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char expected[64];
+
+		snprintf(expected, sizeof(expected),
+			 "uncore_source_%02d: -", uid);
+		assert(strstr(output, expected) != NULL);
+		snprintf(expected, sizeof(expected),
+			 "uncore_frequency_%02d[Hz]: -", uid);
+		assert(strstr(output, expected) != NULL);
+	}
 	free(output);
 	init_raw_fixture(&fixture);
 	fixture.idle[0] = NULL;
@@ -312,6 +363,35 @@ static void test_missing_arrays_and_unavailable_sensor_values(void)
 	assert(sscanf(row, "%d %31s %31s %31s %31s %63s",
 		      &cpu, a, b, c, d, governor) == 6);
 	assert(strlen(governor) == sizeof(fixture.freqs[0].governor));
+	free(output);
+}
+
+static void test_sixteen_temperature_slots_are_rendered(void)
+{
+	struct raw_fixture fixture;
+	char row[256], a[32], b[32], c[32];
+	char *output;
+	int slot, result;
+
+	init_raw_fixture(&fixture);
+	fixture.snapshot.temp_count = 16;
+	fixture.snapshot.temp_valid_mask = 0;
+	for (slot = 0; slot < 16; slot++) {
+		fixture.snapshot.temps[slot] = 20000 + slot * 500;
+		fixture.snapshot.temp_valid_mask |= 1U << slot;
+	}
+	output = capture_raw(&fixture.snapshot, &result);
+	assert(result == 0);
+	table_row(output, "temperature_policy:", "0", row, sizeof(row));
+	assert(sscanf(row, "%d %31s %31s %31s", &slot, a, b, c) == 4);
+	assert(slot == 0 && strcmp(a, "temp1") == 0 &&
+	       strcmp(b, "20000") == 0 && strcmp(c, "-") == 0);
+	table_row(output, "temperature_policy:", "15", row, sizeof(row));
+	assert(sscanf(row, "%d %31s %31s %31s", &slot, a, b, c) == 4);
+	assert(slot == 15 && strcmp(a, "temp16") == 0 &&
+	       strcmp(b, "27500") == 0 && strcmp(c, "-") == 0);
+	assert(strstr(output, "temp17") == NULL);
+	assert(strstr(output, "Temp17") == NULL);
 	free(output);
 }
 
@@ -378,6 +458,7 @@ int main(int argc, char **argv)
 	test_units_cumulative_values_and_sparse_cpu_identity();
 	test_all_idle_states_preserve_independent_validity();
 	test_missing_arrays_and_unavailable_sensor_values();
+	test_sixteen_temperature_slots_are_rendered();
 	test_invalid_snapshot_is_rejected_before_output();
 	test_stdout_write_failure_is_reported();
 	cleanup_cpu_inventory();

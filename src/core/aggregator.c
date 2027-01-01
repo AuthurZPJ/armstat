@@ -75,9 +75,8 @@ int init_aggregator(void)
 {
 	clear_aggregator_baselines();
 
-	/* Initialize power subsystem for energy tracking */
-	reset_energy();
-	reset_mem_bw();
+	/* Initialize per-meter power interval state */
+	reset_power_interval();
 
 	return 0;
 }
@@ -113,9 +112,8 @@ static void initialize_interval_stats(struct interval_stats *stats, int cpu_coun
 	stats->any_busy_min_percent = NAN;
 	stats->any_busy_max_percent = NAN;
 	stats->ipc = NAN;
-	stats->avg_power_mw = NAN;
-	stats->interval_energy_joules = NAN;
-	stats->mem_bw = NAN;
+	for (int i = 0; i < MAX_POWER_METERS; i++)
+		stats->avg_power_mw[i] = NAN;
 	stats->ctx_switches = NAN;
 	stats->interrupts = NAN;
 	stats->soft_interrupts = NAN;
@@ -335,22 +333,17 @@ static void calculate_system_stats(const struct sys_snapshot *raw,
 				   struct interval_stats *stats,
 				   unsigned long long delta_us)
 {
-	long long current_total_power;
+	/* ACPI power meters are independent platform-level signals. */
+	for (int i = 0; i < MAX_POWER_METERS; i++) {
+		long long current_power = raw->power_mw[i];
 
-	/* Use pre-read mem_bw_counter from collector to avoid duplicate I/O */
-	update_mem_bw_interval_stats(delta_us, current->mem_bw_counter,
-				     current->mem_bw_valid);
-	stats->mem_bw = get_interval_mem_bw();
-
-	/* Use package-level power when available instead of summing per-CPU powers. */
-	current_total_power = raw->package_power_mw;
-	update_power_interval_stats(delta_us,
-				    current_total_power >= 0 ?
-					(unsigned long long)current_total_power : 0,
-				    raw->package_power_valid &&
-					current_total_power >= 0);
-	stats->avg_power_mw = get_interval_avg_power_mw();
-	stats->interval_energy_joules = get_interval_energy_joules();
+		update_power_interval_stats(i, delta_us,
+					    current_power >= 0 ?
+						(unsigned long long)current_power : 0,
+					    raw->power_valid[i] &&
+						current_power >= 0);
+		stats->avg_power_mw[i] = get_interval_avg_power_mw(i);
+	}
 
 	if (delta_us > 0 && current->sysstat_valid &&
 	    prev_counters.sysstat_valid) {
@@ -667,8 +660,7 @@ void calculate_interval_stats(const struct sys_snapshot *raw,
 void reset_aggregator(void)
 {
 	clear_aggregator_baselines();
-	reset_energy();
-	reset_mem_bw();
+	reset_power_interval();
 }
 
 void cleanup_aggregator(void)

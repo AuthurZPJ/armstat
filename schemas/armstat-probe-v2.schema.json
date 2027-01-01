@@ -23,7 +23,6 @@
     "uncore_frequency",
     "package_power",
     "temperature",
-    "memory_bandwidth",
     "pmu"
   ],
   "properties": {
@@ -98,7 +97,8 @@
       "$ref": "#/$defs/busy_source"
     },
     "nohz_full_cpus": {
-      "type": "integer"
+      "type": "integer",
+      "description": "Count of nohz_full CPUs parsed from sysfs; it does not alter Busy/Idle source selection."
     },
     "cpufreq": {
       "$ref": "#/$defs/cpufreq"
@@ -111,9 +111,6 @@
     },
     "temperature": {
       "$ref": "#/$defs/temperature"
-    },
-    "memory_bandwidth": {
-      "$ref": "#/$defs/memory_bandwidth"
     },
     "pmu": {
       "$ref": "#/$defs/pmu"
@@ -190,7 +187,7 @@
     },
     "busy_source": {
       "type": "object",
-      "description": "Busy/Idle source requested and effective hint names.",
+      "description": "Requested Busy/Idle source mode and effective policy name; effective is the selected policy, not proof that the source was readable or that per-CPU fallback occurred.",
       "required": [
         "requested",
         "effective"
@@ -255,13 +252,14 @@
     },
     "uncore_frequency": {
       "type": "object",
-      "description": "Uncore/devfreq frequency discovery.",
+      "description": "Uncore/devfreq frequency discovery; devices lists the per-UID HISI04F1 (or legacy keyword-matched) sources.",
       "required": [
         "supported",
         "device",
         "mhz",
         "candidate_count",
-        "candidates"
+        "candidates",
+        "devices"
       ],
       "properties": {
         "supported": {
@@ -289,19 +287,53 @@
           "items": {
             "type": "string"
           }
+        },
+        "devices": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/uncoreDevice"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "uncoreDevice": {
+      "type": "object",
+      "description": "One uncore devfreq source keyed by its ACPI UID.",
+      "required": [
+        "uid",
+        "device",
+        "mhz"
+      ],
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{2}$"
+        },
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mhz": {
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
     },
     "package_power": {
       "type": "object",
-      "description": "Package power sensor discovery.",
+      "description": "ACPI power meter discovery; meters lists up to six per-meter entries in field order.",
       "required": [
         "available",
         "mw",
         "source",
         "candidate_count",
-        "candidates"
+        "candidates",
+        "meters"
       ],
       "properties": {
         "available": {
@@ -329,6 +361,45 @@
           "items": {
             "type": "string"
           }
+        },
+        "meters": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/powerMeter"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "powerMeter": {
+      "type": "object",
+      "description": "One ACPI power_meter source and its interval power in mW.",
+      "required": [
+        "index",
+        "label",
+        "source",
+        "mw"
+      ],
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mw": {
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -390,39 +461,6 @@
           "maxItems": 16,
           "items": {
             "$ref": "#/$defs/tempSensor"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "memory_bandwidth": {
-      "type": "object",
-      "description": "Memory-bandwidth source discovery.",
-      "required": [
-        "supported",
-        "source",
-        "candidate_count",
-        "candidates"
-      ],
-      "properties": {
-        "supported": {
-          "type": "boolean"
-        },
-        "source": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "candidate_count": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "candidates": {
-          "type": "array",
-          "maxItems": 16,
-          "items": {
-            "type": "string"
           }
         }
       },

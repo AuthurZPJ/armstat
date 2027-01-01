@@ -138,17 +138,19 @@ static void fill_record_summary(struct interval_record *rec,
 				const struct interval_stats *stats)
 {
 	rec->summary.avg_mhz = stats->avg_mhz;
-	rec->summary.uncore_freq_mhz = raw && raw->uncore_freq_valid ?
-		raw->uncore_freq_hz / 1000000.0 : NAN;
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		rec->summary.uncore_freq_mhz[uid] =
+			raw && raw->uncore_freq_valid[uid] ?
+			raw->uncore_freq_hz[uid] / 1000000.0 : NAN;
+	}
 	rec->summary.busy_percent = stats->busy_percent;
 	rec->summary.idle_percent = stats->avg_idle_percent;
 	rec->summary.iowait_percent = stats->avg_iowait_percent;
 	rec->summary.total_busy_percent = stats->total_busy_percent;
 	rec->summary.any_busy_min_percent = stats->any_busy_min_percent;
 	rec->summary.any_busy_max_percent = stats->any_busy_max_percent;
-	rec->summary.power_mw = stats->avg_power_mw;
-	rec->summary.energy_joules = stats->interval_energy_joules;
-	rec->summary.mem_bw = stats->mem_bw;
+	for (int i = 0; i < MAX_POWER_METERS; i++)
+		rec->summary.power_mw[i] = stats->avg_power_mw[i];
 	rec->summary.ctx_switches = stats->ctx_switches;
 	rec->summary.interrupts = stats->interrupts;
 	rec->summary.soft_interrupts = stats->soft_interrupts;

@@ -1,20 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * power_interval.c - Interval-based power and energy calculations
+ * power_interval.c - Interval-based per-meter power averaging
  *
  * Responsibilities:
- *   - Calculate avg_power from readings
- *   - Energy integration over time
+ *   - Calculate per-meter average power from endpoint samples
  *
  * Does NOT handle:
  *   - Sensor discovery (power_sensor.c)
- *   - Memory bandwidth (membw.c)
+ *   - Energy integration (removed; Power is the reported interval average)
  */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
 #include <math.h>
 
 #include "power.h"
@@ -23,98 +18,80 @@
  * STATE
  * ============================================================================ */
 
-/* Interval-based calculated values */
-static double interval_avg_power_mw;         /* Average power during interval (mW) */
-static double interval_energy_joules;        /* Energy consumed during last interval (Joules) */
-
-/* Energy tracking */
-static int energy_initialized;
-static int power_gap;
-
-/* Power delta tracking */
-static unsigned long long prev_power_reading;  /* Previous total power for delta */
+static double interval_avg_power_mw[MAX_POWER_METERS];
+static unsigned long long prev_power_reading[MAX_POWER_METERS];
+static int power_initialized[MAX_POWER_METERS];
+static int power_gap[MAX_POWER_METERS];
 
 /* ============================================================================
  * PUBLIC API
  * ============================================================================ */
 
 /*
- * Reset energy counters
+ * Reset per-meter power interval state.
  */
-void reset_energy(void)
+void reset_power_interval(void)
 {
-	interval_energy_joules = NAN;
-	energy_initialized = 0;
-	interval_avg_power_mw = NAN;
-	prev_power_reading = 0;
-	power_gap = 0;
+	for (int i = 0; i < MAX_POWER_METERS; i++) {
+		interval_avg_power_mw[i] = NAN;
+		prev_power_reading[i] = 0;
+		power_initialized[i] = 0;
+		power_gap[i] = 0;
+	}
 }
 
 /*
- * Update interval statistics with current power reading
+ * Update interval statistics for one power meter.
  *
+ * @index: meter slot (0..MAX_POWER_METERS-1)
  * @delta_us: time elapsed since last update (microseconds)
- * @current_power: current total power reading (milliwatts)
+ * @current_power: current power reading (milliwatts)
+ * @current_valid: nonzero when the current reading is usable
  */
-void update_power_interval_stats(unsigned long long delta_us,
+void update_power_interval_stats(int index, unsigned long long delta_us,
 				 unsigned long long current_power,
 				 int current_valid)
 {
 	double avg_mw;
 
+	if (index < 0 || index >= MAX_POWER_METERS)
+		return;
+
 	if (!current_valid) {
-		interval_avg_power_mw = NAN;
-		interval_energy_joules = NAN;
-		energy_initialized = 0;
-		power_gap = 1;
+		interval_avg_power_mw[index] = NAN;
+		power_initialized[index] = 0;
+		power_gap[index] = 1;
 		return;
 	}
 
 	/* First call or recovery - initialize without bridging a missing sample. */
-	if (!energy_initialized || delta_us == 0) {
-		prev_power_reading = current_power;
-		if (delta_us == 0 && !power_gap) {
-			interval_avg_power_mw = (double)current_power;
-			interval_energy_joules = 0.0;
-		} else {
-			interval_avg_power_mw = NAN;
-			interval_energy_joules = NAN;
-		}
-		energy_initialized = 1;
-		power_gap = 0;
+	if (!power_initialized[index] || delta_us == 0) {
+		prev_power_reading[index] = current_power;
+		if (delta_us == 0 && !power_gap[index])
+			interval_avg_power_mw[index] = (double)current_power;
+		else
+			interval_avg_power_mw[index] = NAN;
+		power_initialized[index] = 1;
+		power_gap[index] = 0;
 		return;
 	}
 
 	/*
-	 * Treat power as a sampled signal and integrate with a trapezoid over the
-	 * shared collector interval. This gives us a real interval average instead
-	 * of simply relabeling the current reading as "avg power".
+	 * Treat each meter's power as a sampled signal and integrate with a
+	 * trapezoid over the shared collector interval.
 	 */
-	avg_mw = (double)prev_power_reading / 2.0 +
+	avg_mw = (double)prev_power_reading[index] / 2.0 +
 		(double)current_power / 2.0;
-	interval_avg_power_mw = avg_mw;
-
-	/* Calculate energy: E = P * t
-	 * Power in mW, time in us -> energy in mJ = mW * us / 1000000
-	 * Convert to Joules: mJ / 1000 = J */
-	double delta_s = (double)delta_us / 1000000.0;
-	interval_energy_joules = (avg_mw * delta_s) / 1000.0;
-
-	prev_power_reading = current_power;
+	interval_avg_power_mw[index] = avg_mw;
+	prev_power_reading[index] = current_power;
 }
 
 /*
- * Get average power for the interval
+ * Get interval-average power for one meter in milliwatts.
  */
-double get_interval_avg_power_mw(void)
+double get_interval_avg_power_mw(int index)
 {
-	return interval_avg_power_mw;
-}
-
-/*
- * Get energy for the last interval (in Joules)
- */
-double get_interval_energy_joules(void)
-{
-	return interval_energy_joules;
+	if (index < 0 || index >= MAX_POWER_METERS)
+		return NAN;
+	return interval_avg_power_mw[index];
 }

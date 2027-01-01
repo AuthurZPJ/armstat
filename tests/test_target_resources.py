@@ -13,16 +13,27 @@ from unittest.mock import patch
 import target_resources as resources
 
 
-def inventory(cpus=128, states=2, shared_frequency=False):
+def inventory(cpus=128, states=2, shared_frequency=False, uncore=0, power=0,
+              power_candidates=None):
     targets = Counter({"/proc/stat": 1, "/proc/schedstat": 1})
     for cpu in range(cpus):
         target = "/policy0/cpuinfo_cur_freq" if shared_frequency else f"/cpu{cpu}/frequency"
         targets[target] += 1
         for state in range(states):
             targets[f"/cpu{cpu}/state{state}/time"] += 1
+    for slot in range(uncore):
+        targets[f"/uncore{slot}/frequency"] += 1
+    for meter in range(power):
+        targets[f"/power{meter}/power1_average"] += 1
+    counts = {"frequency": cpus, "idle_time": cpus * states, "proc": 2}
+    if uncore:
+        counts["uncore"] = uncore
+    if power:
+        counts["power"] = power
     return {"cpu_ids": list(range(cpus)), "targets": dict(targets),
-            "counts": {"frequency": cpus, "idle_time": cpus * states, "proc": 2},
-            "pmu_fds": cpus * 2}
+            "counts": counts, "pmu_fds": cpus * 2,
+            "uncore_candidates": uncore,
+            "power_candidates": power if power_candidates is None else power_candidates}
 
 
 def logical_fds(source_inventory):
@@ -68,6 +79,130 @@ def run_monitor(initial, duration=5.2, fd_callback=None, inventory_callback=None
         stack.enter_context(patch.object(resources, "discover_inventory",
                                        side_effect=lambda *args: inventory_callback(clock.now)))
         return resources.monitor(123, plan, 16384, explicit)
+
+
+def make_uncore_system(directory, devices, present="0\n"):
+    base = Path(directory)
+    cpu_root = base / "sys/devices/system/cpu"
+    cpu_root.mkdir(parents=True)
+    (cpu_root / "present").write_text(present, encoding="ascii")
+    proc = base / "proc"
+    proc.mkdir()
+    for name in ("stat", "schedstat", "interrupts"):
+        (proc / name).touch()
+    devfreq = base / "sys/class/devfreq"
+    devfreq.mkdir(parents=True)
+    for name, has_cur_freq in devices.items():
+        device = devfreq / name
+        device.mkdir()
+        if has_cur_freq:
+            (device / "cur_freq").touch()
+    return base, proc
+
+
+def cur_freq_target(base, name):
+    return str((base / "sys/class/devfreq" / name / "cur_freq").resolve())
+
+
+def discovered_uncore_targets(result, base):
+    root = str((base / "sys/class/devfreq").resolve()) + "/"
+    return {target for target in result["targets"] if target.startswith(root)}
+
+
+def make_power_system(directory, meters, present="0\n"):
+    base = Path(directory)
+    cpu_root = base / "sys/devices/system/cpu"
+    cpu_root.mkdir(parents=True)
+    (cpu_root / "present").write_text(present, encoding="ascii")
+    proc = base / "proc"
+    proc.mkdir()
+    for name in ("stat", "schedstat", "interrupts"):
+        (proc / name).touch()
+    hwmon_root = base / "sys/class/hwmon"
+    hwmon_root.mkdir(parents=True)
+    for name, spec in meters.items():
+        if isinstance(spec, str):
+            spec = {"kind": spec}
+        chip = hwmon_root / name
+        chip.mkdir()
+        (chip / "name").write_text(spec.get("name", "power_meter") + "\n",
+                                   encoding="ascii")
+        kind = spec.get("kind", "direct")
+        if kind in ("direct", "both"):
+            (chip / "power1_average").touch()
+        if kind in ("device", "both"):
+            (chip / "device").mkdir()
+            (chip / "device/power1_average").touch()
+        if kind not in ("direct", "device", "both", "none"):
+            raise ValueError(kind)
+        if spec.get("label"):
+            (chip / "power1_label").write_text(spec["label"] + "\n",
+                                               encoding="ascii")
+    return base, proc
+
+
+def power_target(base, hwmon, nested=False):
+    path = base / "sys/class/hwmon" / hwmon
+    if nested:
+        path /= "device"
+    return str((path / "power1_average").resolve())
+
+
+def discovered_power_targets(result, base):
+    root = str((base / "sys/class/hwmon").resolve()) + "/"
+    return [target for target in result["targets"] if target.startswith(root)]
+
+
+def make_memory_system(directory, devices, present="0\n"):
+    base = Path(directory)
+    cpu_root = base / "sys/devices/system/cpu"
+    cpu_root.mkdir(parents=True)
+    (cpu_root / "present").write_text(present, encoding="ascii")
+    proc = base / "proc"
+    proc.mkdir()
+    for name in ("stat", "schedstat", "interrupts"):
+        (proc / name).touch()
+    memory_root = base / "sys/class/memory"
+    memory_root.mkdir(parents=True)
+    for name, has_counter in devices.items():
+        device = memory_root / name
+        device.mkdir()
+        if has_counter:
+            (device / "mem_bytes_read").touch()
+    return base, proc
+
+
+def make_temperature_system(directory, thermal, hwmon, present="0\n"):
+    """Build a sysfs tree; specs are labels, True (present, no label), or None."""
+    base = Path(directory)
+    cpu_root = base / "sys/devices/system/cpu"
+    cpu_root.mkdir(parents=True)
+    (cpu_root / "present").write_text(present, encoding="ascii")
+    proc = base / "proc"
+    proc.mkdir()
+    for name in ("stat", "schedstat", "interrupts"):
+        (proc / name).touch()
+    thermal_root = base / "sys/class/thermal"
+    thermal_root.mkdir(parents=True)
+    for zone, spec in thermal.items():
+        zone_dir = thermal_root / f"thermal_zone{zone}"
+        zone_dir.mkdir()
+        if spec is not None:
+            (zone_dir / "temp").touch()
+            if isinstance(spec, str):
+                (zone_dir / "type").write_text(spec + "\n", encoding="ascii")
+    hwmon_root = base / "sys/class/hwmon"
+    hwmon_root.mkdir(parents=True)
+    for index, channels in hwmon.items():
+        chip = hwmon_root / f"hwmon{index}"
+        chip.mkdir()
+        for channel, spec in channels.items():
+            if spec is not None:
+                (chip / f"temp{channel}_input").touch()
+                if isinstance(spec, str):
+                    (chip / f"temp{channel}_label").write_text(
+                        spec + "\n", encoding="ascii")
+    return base, proc
 
 
 class BudgetTests(unittest.TestCase):
@@ -124,6 +259,81 @@ class BudgetTests(unittest.TestCase):
         fds["0"] = "pipe:[unaccounted]"
         self.assertEqual(resources.residual_fd_count(fds, source_inventory, {}), 1)
 
+    def test_uncore_uids_are_budgeted_and_accounted(self):
+        inherited = {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}
+        source_inventory = inventory(128, 2, uncore=2)
+        # Each of the two uncore UID caches adds one FD to the automatic ceiling.
+        expected = 3 + 64 + 128 * (3 + 2) + 2
+        self.assertEqual(
+            resources.automatic_fd_limit(source_inventory, inherited), expected)
+        fds = logical_fds(source_inventory)
+        self.assertEqual(
+            resources.residual_fd_count(fds, source_inventory, inherited), 0)
+        fds["9000"] = "/uncore0/frequency"
+        self.assertEqual(
+            resources.residual_fd_count(fds, source_inventory, inherited), 1)
+
+    def test_power_meters_are_budgeted_and_accounted(self):
+        inherited = {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}
+        source_inventory = inventory(128, 2, uncore=2, power=6,
+                                     power_candidates=9)
+        # Every cached meter source adds one FD; extra candidates create no field.
+        expected = 3 + 64 + 128 * (3 + 2) + 2 + 6
+        self.assertEqual(
+            resources.automatic_fd_limit(source_inventory, inherited), expected)
+        self.assertEqual(source_inventory["power_candidates"], 9)
+        fds = logical_fds(source_inventory)
+        self.assertEqual(
+            resources.residual_fd_count(fds, source_inventory, inherited), 0)
+        fds["9000"] = "/power0/power1_average"
+        self.assertEqual(
+            resources.residual_fd_count(fds, source_inventory, inherited), 1)
+
+    def test_temperature_sources_are_covered_by_reserve_not_ceiling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_temperature_system(
+                directory, thermal={0: True, 1: True, 2: True, 3: True},
+                hwmon={0: {1: True, 2: True, 3: True}}, present="0-127\n")
+            discovered = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(discovered["counts"]["temp"], 7)
+            inherited = {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}
+            # The 64-slot reserve covers procfs and all cached temperature
+            # descriptors; only per-CPU and perf descriptors raise the ceiling.
+            self.assertEqual(
+                resources.automatic_fd_limit(discovered, inherited),
+                3 + 64 + 2 * 128)
+            fds = logical_fds(discovered)
+            self.assertEqual(
+                resources.residual_fd_count(fds, discovered, inherited), 0)
+            fds["9000"] = str(
+                (base / "sys/class/thermal/thermal_zone0/temp").resolve())
+            self.assertEqual(
+                resources.residual_fd_count(fds, discovered, inherited), 1)
+
+    def test_memory_bandwidth_sources_are_not_discovered_or_budgeted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # A single readable mem_bytes_read used to be a budgeted MemBW
+            # target; it must no longer be discovered or accounted.
+            base, proc = make_memory_system(
+                directory, {"mem0": True, "mem1": False}, present="0-127\n")
+            discovered = resources.discover_inventory(base / "sys", proc)
+            self.assertNotIn("membw", discovered["counts"])
+            self.assertFalse(any("mem_bytes_read" in target
+                                 for target in discovered["targets"]))
+            inherited = {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}
+            self.assertEqual(
+                resources.automatic_fd_limit(discovered, inherited),
+                3 + 64 + 2 * 128)
+            fds = logical_fds(discovered)
+            self.assertEqual(
+                resources.residual_fd_count(fds, discovered, inherited), 0)
+            fds["9000"] = str(
+                (base / "sys/class/memory/mem0/mem_bytes_read").resolve())
+            # An unexpected memory source descriptor is residual, not an
+            # allowance covered by the inventory.
+            self.assertEqual(
+                resources.residual_fd_count(fds, discovered, inherited), 1)
+
 
 class InventoryTests(unittest.TestCase):
     def test_sparse_heterogeneous_states_and_policy_aliases(self):
@@ -154,10 +364,250 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(result["counts"]["frequency"], 3)
             self.assertEqual(result["counts"]["idle_time"], 5)
             self.assertEqual(result["counts"]["proc"], 3)
+            self.assertEqual(result["uncore_candidates"], 0)
+            self.assertNotIn("uncore", result["counts"])
+            self.assertEqual(result["power_candidates"], 0)
+            self.assertNotIn("power", result["counts"])
             self.assertEqual(result["targets"][str((policy / "cpuinfo_cur_freq").resolve())], 3)
             self.assertFalse(any("usage" in target for target in result["targets"]))
             self.assertFalse(any("state8" in target or "state15" in target
                                  for target in result["targets"]))
+
+    def test_uncore_hisi_uids_are_discovered_and_budgeted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "HISI04F1:00": True,
+                "HISI04F1:01": True,
+                "HISI04F1:04": True,
+                "cpufreq0": True,
+            }, present="0-127\n")
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 3)
+            self.assertEqual(result["counts"]["uncore"], 2)
+            expected = {
+                cur_freq_target(base, "HISI04F1:00"),
+                cur_freq_target(base, "HISI04F1:01"),
+            }
+            self.assertEqual(discovered_uncore_targets(result, base), expected)
+            for target in expected:
+                self.assertEqual(result["targets"][target], 1)
+            # 128 CPUs reserve two perf FDs each; the two UID caches add two.
+            self.assertEqual(
+                resources.automatic_fd_limit(
+                    result, {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}),
+                3 + 64 + 2 * 128 + 2)
+
+    def test_uncore_hisi_uid_parsing_is_strict_and_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "HISI04F1:00": True,
+                "hisi04f1:02": True,
+                "HISI04F1:0a": True,
+                "HISI04F1:0": True,
+                "HISI04F1:000": True,
+                "HISI04F1:0g": True,
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 3)
+            self.assertEqual(result["counts"]["uncore"], 2)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "HISI04F1:00"),
+                cur_freq_target(base, "hisi04f1:02"),
+            })
+
+    def test_uncore_legacy_keywords_fill_remaining_uid_slots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "HISI04F1:01": True,
+                "HISI04F1:03": True,
+                "uncore0": True,
+                "FABRIC1": True,
+                "noc2": True,
+                "interconnect3": True,
+                "cpufreq0": True,
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 6)
+            self.assertEqual(result["counts"]["uncore"], 4)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "FABRIC1"),
+                cur_freq_target(base, "HISI04F1:01"),
+                cur_freq_target(base, "interconnect3"),
+                cur_freq_target(base, "HISI04F1:03"),
+            })
+
+    def test_uncore_legacy_keyword_fallback_is_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "uncore0": True,
+                "Interconnect-1": True,
+                "FABRIC2": True,
+                "noc3": True,
+                "cci4": True,
+                "ccn5": True,
+                "cmn6": True,
+                "devfreq0": True,
+                ".uncore_hidden": True,
+                "HISI04F1:0": True,
+                "HISI04F1:000": True,
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 7)
+            self.assertEqual(result["counts"]["uncore"], 4)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "FABRIC2"),
+                cur_freq_target(base, "Interconnect-1"),
+                cur_freq_target(base, "cci4"),
+                cur_freq_target(base, "ccn5"),
+            })
+
+    def test_uncore_candidates_require_cur_freq(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_uncore_system(directory, {
+                "HISI04F1:00": False,
+                "HISI04F1:01": True,
+                "uncore0": False,
+                "fabric0": True,
+                "noc0": True,
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 3)
+            self.assertEqual(result["counts"]["uncore"], 3)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, "fabric0"),
+                cur_freq_target(base, "HISI04F1:01"),
+                cur_freq_target(base, "noc0"),
+            })
+
+    def test_uncore_more_than_four_candidates_use_four_slots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            devices = {f"HISI04F1:0{uid}": True for uid in range(4)}
+            devices.update({f"uncore{index}": True for index in range(10)})
+            base, proc = make_uncore_system(directory, devices)
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 14)
+            self.assertEqual(result["counts"]["uncore"], 4)
+            self.assertEqual(discovered_uncore_targets(result, base), {
+                cur_freq_target(base, f"HISI04F1:0{uid}") for uid in range(4)
+            })
+
+    def test_uncore_candidate_count_beyond_cache_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            devices = {f"uncore{index:02d}": True for index in range(20)}
+            base, proc = make_uncore_system(directory, devices)
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["uncore_candidates"], 20)
+            self.assertEqual(result["counts"]["uncore"], 4)
+            targets = discovered_uncore_targets(result, base)
+            self.assertEqual(len(targets), 4)
+            self.assertTrue(targets <= {
+                cur_freq_target(base, name) for name in devices
+            })
+
+    def test_power_meters_direct_and_device_paths_use_numeric_hwmon_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_power_system(directory, {
+                "hwmon10": "device",
+                "hwmon2": "direct",
+                "hwmon0": {"kind": "direct", "label": "SOMEPOWER"},
+            }, present="0-127\n")
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 3)
+            self.assertEqual(result["counts"]["power"], 3)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, "hwmon0"),
+                power_target(base, "hwmon2"),
+                power_target(base, "hwmon10", nested=True),
+            ])
+            for target in discovered_power_targets(result, base):
+                self.assertEqual(result["targets"][target], 1)
+            self.assertEqual(
+                resources.automatic_fd_limit(
+                    result, {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}),
+                3 + 64 + 2 * 128 + 3)
+
+    def test_power_meter_device_fallback_and_direct_preference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_power_system(directory, {
+                "hwmon0": {"kind": "both", "label": "total"},
+                "hwmon1": "device",
+                "hwmon2": "none",
+                "hwmon3": {"kind": "direct", "name": "other_sensor"},
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 2)
+            self.assertEqual(result["counts"]["power"], 2)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, "hwmon0"),
+                power_target(base, "hwmon1", nested=True),
+            ])
+
+    def test_power_meters_require_name_and_average_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_power_system(directory, {
+                "hwmon0": "none",
+                "hwmon1": {"kind": "direct", "name": "power_meter_extra"},
+                "hwmon2": "device",
+                "hwmon3": "direct",
+                "hwmonx": "direct",
+            })
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 2)
+            self.assertEqual(result["counts"]["power"], 2)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, "hwmon2", nested=True),
+                power_target(base, "hwmon3"),
+            ])
+
+    def test_power_meter_labels_do_not_affect_discovery_or_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_power_system(directory, {
+                "hwmon0": {"kind": "direct", "label": "total power"},
+                "hwmon1": {"kind": "direct", "label": "total power"},
+                "hwmon2": {"kind": "device", "label": "  "},
+                "hwmon3": {"kind": "direct", "label": "P12V"},
+                "hwmon4": {"kind": "none", "label": "orphan"},
+            }, present="0-127\n")
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 4)
+            self.assertEqual(result["counts"]["power"], 4)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, "hwmon0"),
+                power_target(base, "hwmon1"),
+                power_target(base, "hwmon2", nested=True),
+                power_target(base, "hwmon3"),
+            ])
+            self.assertEqual(
+                resources.automatic_fd_limit(
+                    result, {"0": "/dev/null", "1": "/tmp/out", "2": "/tmp/err"}),
+                3 + 64 + 2 * 128 + 4)
+
+    def test_power_more_than_six_candidates_use_lowest_six_hwmon_indices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            meters = {f"hwmon{index}": "direct"
+                      for index in (10, 2, 0, 11, 1, 3, 12, 4)}
+            base, proc = make_power_system(directory, meters)
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 8)
+            self.assertEqual(result["counts"]["power"], 6)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, f"hwmon{index}")
+                for index in (0, 1, 2, 3, 4, 10)
+            ])
+            self.assertNotIn(power_target(base, "hwmon11"), result["targets"])
+            self.assertNotIn(power_target(base, "hwmon12"), result["targets"])
+
+    def test_power_candidate_count_beyond_probe_candidate_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            meters = {f"hwmon{index}": "device" for index in range(20)}
+            base, proc = make_power_system(directory, meters)
+            result = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(result["power_candidates"], 20)
+            self.assertEqual(result["counts"]["power"], 6)
+            self.assertEqual(discovered_power_targets(result, base), [
+                power_target(base, f"hwmon{index}", nested=True)
+                for index in range(6)
+            ])
 
     def test_cpu_list_validation_and_representation(self):
         self.assertEqual(resources.cpu_ids("0-2,128,1023-1025,2048"), [0, 1, 2, 128, 1023])
@@ -168,28 +618,88 @@ class InventoryTests(unittest.TestCase):
 
     def test_temperature_inventory_tracks_labeled_sensor_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            cpu_root = base / "sys/devices/system/cpu"
-            cpu_root.mkdir(parents=True)
-            (cpu_root / "present").write_text("0\n")
-            proc = base / "proc"
-            proc.mkdir()
-            (proc / "stat").touch()
-            (proc / "schedstat").touch()
-            for zone in (0, 2):
-                zone_dir = base / f"sys/class/thermal/thermal_zone{zone}"
-                zone_dir.mkdir(parents=True)
-                (zone_dir / "temp").touch()
-            for hwmon, channels in ((0, (1, 3)), (1, (1,))):
-                chip = base / f"sys/class/hwmon/hwmon{hwmon}"
-                chip.mkdir(parents=True)
-                for channel in channels:
-                    (chip / f"temp{channel}_input").touch()
+            base, proc = make_temperature_system(
+                directory,
+                thermal={0: "soc-thermal", 2: "board"},
+                hwmon={0: {1: "board", 3: True}, 1: {1: "cluster"}},
+            )
             for node in (0, 2):
                 (base / f"sys/devices/system/node/node{node}").mkdir(parents=True)
 
             discovered = resources.discover_inventory(base / "sys", proc)
             self.assertEqual(discovered["counts"]["temp"], 5)
+            self.assertEqual(resources.discover_temperature(base / "sys"), [
+                base / "sys/class/thermal/thermal_zone0/temp",
+                base / "sys/class/thermal/thermal_zone2/temp",
+                base / "sys/class/hwmon/hwmon0/temp1_input",
+                base / "sys/class/hwmon/hwmon0/temp3_input",
+                base / "sys/class/hwmon/hwmon1/temp1_input",
+            ])
+
+    def test_temperature_discovery_orders_numerically_and_caps_at_sixteen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_temperature_system(
+                directory,
+                thermal={0: True, 2: True, 10: True, 12: True},
+                hwmon={0: {channel: True
+                           for channel in (1, 2, 10, 11, 3, 4, 5, 6)},
+                       2: {channel: True for channel in range(1, 5)},
+                       10: {1: True}},
+                present="0-127\n")
+            expected = [
+                base / f"sys/class/thermal/thermal_zone{zone}/temp"
+                for zone in (0, 2, 10, 12)
+            ] + [
+                base / f"sys/class/hwmon/hwmon0/temp{channel}_input"
+                for channel in (1, 2, 3, 4, 5, 6, 10, 11)
+            ] + [
+                base / f"sys/class/hwmon/hwmon2/temp{channel}_input"
+                for channel in range(1, 5)
+            ]
+            self.assertEqual(len(expected), 16)
+            self.assertEqual(resources.discover_temperature(base / "sys"),
+                             expected)
+            discovered = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(discovered["counts"]["temp"], 16)
+            self.assertEqual(len(discovered["targets"]), 16 + 3)
+            self.assertNotIn(
+                str((base / "sys/class/hwmon/hwmon10/temp1_input").resolve()),
+                discovered["targets"])
+
+    def test_temperature_discovery_skips_missing_and_non_numeric_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, proc = make_temperature_system(
+                directory,
+                thermal={0: True, 1: None, 2: True},
+                hwmon={0: {1: True, 2: None}, 1: {1: True}},
+            )
+            thermal_root = base / "sys/class/thermal"
+            for name in ("thermal_zoneX", "thermal_zone"):
+                (thermal_root / name).mkdir()
+                (thermal_root / name / "temp").touch()
+            # The C collector rebuilds canonical paths from parsed ids, so a
+            # non-canonical zone directory does not select its own temp file.
+            (thermal_root / "thermal_zone01").mkdir()
+            (thermal_root / "thermal_zone01/temp").touch()
+            hwmon_root = base / "sys/class/hwmon"
+            (hwmon_root / "hwmonx").mkdir()
+            (hwmon_root / "hwmonx/temp1_input").touch()
+            (hwmon_root / "hwmon2").write_text("not a directory\n",
+                                               encoding="ascii")
+            (thermal_root / "thermal_zone9").write_text("not a directory\n",
+                                                        encoding="ascii")
+            (hwmon_root / "hwmon0/temp1_inputx").touch()
+            (hwmon_root / "hwmon0/temp_input").touch()
+            expected = [
+                base / "sys/class/thermal/thermal_zone0/temp",
+                base / "sys/class/thermal/thermal_zone2/temp",
+                base / "sys/class/hwmon/hwmon0/temp1_input",
+                base / "sys/class/hwmon/hwmon1/temp1_input",
+            ]
+            self.assertEqual(resources.discover_temperature(base / "sys"),
+                             expected)
+            discovered = resources.discover_inventory(base / "sys", proc)
+            self.assertEqual(discovered["counts"]["temp"], 4)
 
 
 class GrowthTests(unittest.TestCase):
@@ -383,11 +893,13 @@ class GrowthTests(unittest.TestCase):
                     resources.read_fd_targets(123)
 
     def test_human_report_explains_budget_and_unchecked_growth(self):
-        result = run_monitor(inventory(128, 2), duration=0.3)
+        result = run_monitor(inventory(128, 2, uncore=2, power=3), duration=0.3)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             resources.print_monitor_result(result)
         self.assertIn("CPUs=128, current=128, LPI=256, perf=256", output.getvalue())
+        self.assertIn("uncore=2, power=3", output.getvalue())
+        self.assertNotIn("membw", output.getvalue())
         self.assertIn("FD growth not checked", output.getvalue())
 
 

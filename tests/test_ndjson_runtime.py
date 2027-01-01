@@ -52,7 +52,6 @@ def main():
                 assert len(load_cpu_series(path).samples) == 3
                 assert all("packages" in item and "cpus" in item for item in records)
                 assert all({
-                    "mem_bw",
                     "idle_percent",
                     "iowait_percent",
                     "total_busy_percent",
@@ -61,6 +60,7 @@ def main():
                     "ctx_switches",
                     "interrupts",
                 }.issubset(item["summary"]) for item in records)
+                assert all("mem_bw" not in item["summary"] for item in records)
                 assert any("irq" in cpu for item in records
                            for cpu in item["cpus"])
                 full_views.append((
@@ -73,7 +73,8 @@ def main():
                 assert all("cpus" in item and "packages" not in item
                            for item in records)
                 assert all("mem_bw" not in item["summary"] and
-                           "total_busy_percent" not in item["summary"]
+                           "total_busy_percent" not in item["summary"] and
+                           "any_busy_max_percent" not in item["summary"]
                            for item in records)
             else:
                 assert all("cpus" not in item and "packages" not in item

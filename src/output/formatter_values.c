@@ -169,7 +169,7 @@ DEFINE_CPU_IDLE_STATE_USAGE_GETTER(7)
 
 /* --- Temperature getters --- */
 
-/* Temperature slot getters for SUM level (stable field IDs retained). */
+/* Temperature slot getters for SUM level. */
 static double get_temp_by_slot(const struct interval_record *rec, int slot)
 {
 	if (!rec || slot < 0 || slot >= rec->temp_count ||
@@ -179,7 +179,7 @@ static double get_temp_by_slot(const struct interval_record *rec, int slot)
 }
 
 #define DEFINE_TEMP_SLOT_GETTER(slot_idx)				\
-double get_temp_vdie##slot_idx(const struct interval_record *rec, int row_idx)	\
+double get_temp_slot##slot_idx(const struct interval_record *rec, int row_idx)	\
 {									\
 	(void)row_idx;							\
 	return get_temp_by_slot(rec, slot_idx);				\
@@ -189,6 +189,18 @@ DEFINE_TEMP_SLOT_GETTER(0)
 DEFINE_TEMP_SLOT_GETTER(1)
 DEFINE_TEMP_SLOT_GETTER(2)
 DEFINE_TEMP_SLOT_GETTER(3)
+DEFINE_TEMP_SLOT_GETTER(4)
+DEFINE_TEMP_SLOT_GETTER(5)
+DEFINE_TEMP_SLOT_GETTER(6)
+DEFINE_TEMP_SLOT_GETTER(7)
+DEFINE_TEMP_SLOT_GETTER(8)
+DEFINE_TEMP_SLOT_GETTER(9)
+DEFINE_TEMP_SLOT_GETTER(10)
+DEFINE_TEMP_SLOT_GETTER(11)
+DEFINE_TEMP_SLOT_GETTER(12)
+DEFINE_TEMP_SLOT_GETTER(13)
+DEFINE_TEMP_SLOT_GETTER(14)
+DEFINE_TEMP_SLOT_GETTER(15)
 
 /* --- Package getters --- */
 
@@ -234,7 +246,19 @@ double get_summary_##name(const struct interval_record *rec, int row_idx)	\
 }
 
 DEFINE_SUMMARY_GETTER(avg_mhz, avg_mhz, NAN)
-DEFINE_SUMMARY_GETTER(uncore_freq_mhz, uncore_freq_mhz, NAN)
+
+#define DEFINE_SUMMARY_UNCORE_GETTER(uid)				\
+double get_summary_uncore##uid(const struct interval_record *rec, int row_idx)	\
+{									\
+	(void)row_idx;							\
+	return rec ? rec->summary.uncore_freq_mhz[uid] : NAN;		\
+}
+
+DEFINE_SUMMARY_UNCORE_GETTER(0)
+DEFINE_SUMMARY_UNCORE_GETTER(1)
+DEFINE_SUMMARY_UNCORE_GETTER(2)
+DEFINE_SUMMARY_UNCORE_GETTER(3)
+
 DEFINE_SUMMARY_GETTER(busy_percent, busy_percent, 0)
 DEFINE_SUMMARY_GETTER(idle_percent, idle_percent, 0)
 DEFINE_SUMMARY_GETTER(iowait_percent, iowait_percent, 0)
@@ -261,9 +285,20 @@ DEFINE_SUMMARY_IDLE_STATE_GETTER(5)
 DEFINE_SUMMARY_IDLE_STATE_GETTER(6)
 DEFINE_SUMMARY_IDLE_STATE_GETTER(7)
 
-DEFINE_SUMMARY_GETTER(power_mw, power_mw, NAN)
-DEFINE_SUMMARY_GETTER(energy_joules, energy_joules, 0)
-DEFINE_SUMMARY_GETTER(mem_bw, mem_bw, NAN)
+#define DEFINE_SUMMARY_POWER_GETTER(idx)					\
+double get_summary_power##idx(const struct interval_record *rec, int row_idx)	\
+{									\
+	(void)row_idx;							\
+	return rec ? rec->summary.power_mw[idx] : NAN;			\
+}
+
+DEFINE_SUMMARY_POWER_GETTER(0)
+DEFINE_SUMMARY_POWER_GETTER(1)
+DEFINE_SUMMARY_POWER_GETTER(2)
+DEFINE_SUMMARY_POWER_GETTER(3)
+DEFINE_SUMMARY_POWER_GETTER(4)
+DEFINE_SUMMARY_POWER_GETTER(5)
+
 DEFINE_SUMMARY_GETTER(ctx_switches, ctx_switches, NAN)
 DEFINE_SUMMARY_GETTER(interrupts, interrupts, NAN)
 DEFINE_SUMMARY_GETTER(soft_interrupts, soft_interrupts, NAN)

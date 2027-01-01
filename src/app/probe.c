@@ -211,8 +211,6 @@ static void collect_idle(struct probe_report *report)
 
 static void collect_uncore(struct probe_report *report)
 {
-	unsigned long long hz = 0;
-
 	report->uncore_freq_supported = has_uncore_freq_support();
 	report->uncore_freq_candidate_count =
 		get_uncore_freq_candidate_count();
@@ -227,41 +225,73 @@ static void collect_uncore(struct probe_report *report)
 	}
 	if (!report->uncore_freq_supported)
 		return;
-	{
-		const char *device = get_uncore_freq_device_name();
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		const char *device = get_uncore_freq_device_name_uid(uid);
+		struct probe_uncore_device *entry;
+		unsigned long long hz = 0;
 
-		if (device) {
-			copy_cstring(report->uncore_freq_device,
-				  sizeof(report->uncore_freq_device), device);
-			report->has_uncore_freq_device = 1;
+		if (!device)
+			continue;
+		entry = &report->uncore_devices[report->uncore_device_count++];
+		snprintf(entry->uid, sizeof(entry->uid), "%02d", uid);
+		copy_cstring(entry->device, sizeof(entry->device), device);
+		if (read_uncore_freq(uid, &hz) == 0) {
+			entry->mhz = hz / 1000000.0;
+			entry->has_mhz = 1;
 		}
-	}
-	if (read_uncore_freq(&hz) == 0) {
-		report->uncore_freq_mhz = hz / 1000000.0;
-		report->has_uncore_freq_mhz = 1;
+		if (!report->has_uncore_freq_device) {
+			copy_cstring(report->uncore_freq_device,
+				     sizeof(report->uncore_freq_device), device);
+			report->has_uncore_freq_device = 1;
+			if (entry->has_mhz) {
+				report->uncore_freq_mhz = entry->mhz;
+				report->has_uncore_freq_mhz = 1;
+			}
+		}
 	}
 }
 
 static void collect_package_power(struct probe_report *report)
 {
-	long long power_mw;
 	const char *source;
+	int count = get_power_meter_count();
 
-	if (read_total_power_mw(&power_mw) == 0) {
-		report->package_power_mw = power_mw;
-		report->has_package_power_mw = 1;
-	}
-	source = get_package_power_source_path();
-	if (source) {
-		copy_cstring(report->package_power_source,
-			  sizeof(report->package_power_source), source);
-		report->has_package_power_source = 1;
+	for (int i = 0; i < count && i < MAX_POWER_METERS; i++) {
+		struct probe_power_meter *meter =
+			&report->power_meters[report->power_meter_count++];
+		long long power_mw;
+		const char *label = get_power_meter_label(i);
+
+		meter->index = i;
+		if (label && *label)
+			copy_cstring(meter->label, sizeof(meter->label), label);
+		else
+			snprintf(meter->label, sizeof(meter->label),
+				 "power%d", i + 1);
+		source = get_power_meter_source_path(i);
+		if (source)
+			copy_cstring(meter->source, sizeof(meter->source),
+				     source);
+		if (read_power_meter_mw(i, &power_mw) == 0) {
+			meter->mw = power_mw;
+			meter->has_mw = 1;
+			if (!report->has_package_power_mw) {
+				report->package_power_mw = power_mw;
+				report->has_package_power_mw = 1;
+				if (meter->source[0]) {
+					copy_cstring(report->package_power_source,
+						     sizeof(report->package_power_source),
+						     meter->source);
+					report->has_package_power_source = 1;
+				}
+			}
+		}
 	}
 	report->package_power_candidate_count =
-		get_package_power_candidate_count();
+		get_power_meter_candidate_count();
 	for (int i = 0; i < report->package_power_candidate_count &&
 	     i < PROBE_MAX_CANDIDATES; i++) {
-		source = get_package_power_candidate_path(i);
+		source = get_power_meter_candidate_path(i);
 		if (source)
 			copy_cstring(report->package_power_candidates[i],
 				  sizeof(report->package_power_candidates[i]),
@@ -302,32 +332,10 @@ static void collect_temperatures(struct probe_report *report)
 	}
 }
 
-static void collect_mem_bw(struct probe_report *report)
-{
-	const char *source;
-
-	report->mem_bw_supported = get_mem_bw_support();
-	source = get_mem_bw_source_path();
-	if (source) {
-		copy_cstring(report->mem_bw_source, sizeof(report->mem_bw_source),
-			  source);
-		report->has_mem_bw_source = 1;
-	}
-	report->mem_bw_candidate_count = get_mem_bw_candidate_count();
-	for (int i = 0; i < report->mem_bw_candidate_count &&
-	     i < PROBE_MAX_CANDIDATES; i++) {
-		source = get_mem_bw_candidate_path(i);
-		if (source)
-			copy_cstring(report->mem_bw_candidates[i],
-				  sizeof(report->mem_bw_candidates[i]), source);
-	}
-}
-
 static void collect_sensors(struct probe_report *report)
 {
 	collect_package_power(report);
 	collect_temperatures(report);
-	collect_mem_bw(report);
 }
 
 static void collect_cpufreq(struct probe_report *report)
@@ -474,7 +482,6 @@ void probe_report_collect(struct probe_report *report, int no_perf,
 	_(UNCORE, "uncore_frequency") \
 	_(PACKAGE_POWER, "package_power") \
 	_(TEMPERATURE, "temperature") \
-	_(MEM_BW, "memory_bandwidth") \
 	_(PMU, "pmu")
 
 enum probe_section {
@@ -506,6 +513,8 @@ enum probe_field_kind {
 	PK_STRING_ARRAY,
 	PK_CPU_LIST,
 	PK_TEMP_SENSORS,
+	PK_UNCORE_DEVICES,
+	PK_POWER_METERS,
 	PK_TEXT_NOTE,
 	PK_CONST_INT,
 	PK_BOOL_JSON_ONLY,
@@ -600,33 +609,21 @@ static const struct probe_field probe_fields[] = {
 	PFF(PROBE_SECTION_UNCORE, "uncore_freq_mhz", "mhz", PK_OPT_FLOAT_OMIT, uncore_freq_mhz, has_uncore_freq_mhz),
 	PF(PROBE_SECTION_UNCORE, "uncore_freq_candidates", "candidate_count", PK_INT, uncore_freq_candidate_count),
 	PFA(PROBE_SECTION_UNCORE, "uncore_freq_candidate_%d", "candidates", PK_STRING_ARRAY, uncore_freq_candidates, uncore_freq_candidate_count, PROBE_ITEM_SIZE(uncore_freq_candidates), PROBE_MAX_CANDIDATES),
+	PFA(PROBE_SECTION_UNCORE, "uncore_device", "devices", PK_UNCORE_DEVICES, uncore_devices, uncore_device_count, PROBE_ITEM_SIZE(uncore_devices), MAX_UNCORE_FREQS),
 
 	/* Package power sensor. */
 	PF(PROBE_SECTION_PACKAGE_POWER, NULL, "available", PK_BOOL_JSON_ONLY, has_package_power_mw),
 	PFF(PROBE_SECTION_PACKAGE_POWER, "package_power_mw", "mw", PK_OPT_LLONG, package_power_mw, has_package_power_mw),
 	PFF(PROBE_SECTION_PACKAGE_POWER, "package_power_source", "source", PK_OPT_STRING_OMIT, package_power_source, has_package_power_source),
 	PF(PROBE_SECTION_PACKAGE_POWER, "package_power_candidates", "candidate_count", PK_INT, package_power_candidate_count),
-	{ .section = PROBE_SECTION_PACKAGE_POWER, .text_key = "package_power_note",
-	  .kind = PK_TEXT_NOTE,
-	  .count_offset = offsetof(struct probe_report, package_power_candidate_count),
-	  .text_value = "ambiguous; expected exactly one power_meter/power1_average source" },
 	PFA(PROBE_SECTION_PACKAGE_POWER, "package_power_candidate_%d", "candidates", PK_STRING_ARRAY, package_power_candidates, package_power_candidate_count, PROBE_ITEM_SIZE(package_power_candidates), PROBE_MAX_CANDIDATES),
+	PFA(PROBE_SECTION_PACKAGE_POWER, "power_meter", "meters", PK_POWER_METERS, power_meters, power_meter_count, PROBE_ITEM_SIZE(power_meters), MAX_POWER_METERS),
 
 	/* Labeled temperature sensors. */
 	PF(PROBE_SECTION_TEMPERATURE, "temperature_policy", "policy", PK_STRING, temperature_policy),
 	PF(PROBE_SECTION_TEMPERATURE, "temp_sensors", "sensor_count", PK_INT, temp_sensor_count),
 	PF(PROBE_SECTION_TEMPERATURE, "per_core_power", "per_core_power", PK_BOOL, per_core_power),
 	PFA(PROBE_SECTION_TEMPERATURE, "temp_sensor", "sensors", PK_TEMP_SENSORS, temp_sensors, temp_sensor_count, PROBE_ITEM_SIZE(temp_sensors), PROBE_MAX_CANDIDATES),
-
-	/* Memory bandwidth source. */
-	PF(PROBE_SECTION_MEM_BW, "mem_bw_supported", "supported", PK_BOOL, mem_bw_supported),
-	PFF(PROBE_SECTION_MEM_BW, "mem_bw_source", "source", PK_OPT_STRING_OMIT, mem_bw_source, has_mem_bw_source),
-	PF(PROBE_SECTION_MEM_BW, "mem_bw_candidates", "candidate_count", PK_INT, mem_bw_candidate_count),
-	{ .section = PROBE_SECTION_MEM_BW, .text_key = "mem_bw_note",
-	  .kind = PK_TEXT_NOTE,
-	  .count_offset = offsetof(struct probe_report, mem_bw_candidate_count),
-	  .text_value = "ambiguous; expected exactly one mem_bytes_read source" },
-	PFA(PROBE_SECTION_MEM_BW, "mem_bw_candidate_%d", "candidates", PK_STRING_ARRAY, mem_bw_candidates, mem_bw_candidate_count, PROBE_ITEM_SIZE(mem_bw_candidates), PROBE_MAX_CANDIDATES),
 
 	/* PMU open-only probe. */
 	PF(PROBE_SECTION_PMU, NULL, "no_perf", PK_BOOL_JSON_ONLY, no_perf),
@@ -674,6 +671,35 @@ static const struct probe_temp_field probe_temp_fields[] = {
 	{ "path", PK_STRING, offsetof(struct probe_temp_sensor, path), 0 },
 	{ "value_mc", PK_OPT_INT, offsetof(struct probe_temp_sensor, value_mc),
 	  offsetof(struct probe_temp_sensor, has_value) },
+};
+
+struct probe_uncore_field {
+	const char *key;
+	enum probe_field_kind kind;
+	size_t value_offset;
+	size_t flag_offset;
+};
+
+static const struct probe_uncore_field probe_uncore_fields[] = {
+	{ "uid", PK_STRING, offsetof(struct probe_uncore_device, uid), 0 },
+	{ "device", PK_STRING, offsetof(struct probe_uncore_device, device), 0 },
+	{ "mhz", PK_OPT_FLOAT_OMIT, offsetof(struct probe_uncore_device, mhz),
+	  offsetof(struct probe_uncore_device, has_mhz) },
+};
+
+struct probe_power_field {
+	const char *key;
+	enum probe_field_kind kind;
+	size_t value_offset;
+	size_t flag_offset;
+};
+
+static const struct probe_power_field probe_power_fields[] = {
+	{ "index", PK_INT, offsetof(struct probe_power_meter, index), 0 },
+	{ "label", PK_STRING, offsetof(struct probe_power_meter, label), 0 },
+	{ "source", PK_STRING, offsetof(struct probe_power_meter, source), 0 },
+	{ "mw", PK_OPT_LLONG, offsetof(struct probe_power_meter, mw),
+	  offsetof(struct probe_power_meter, has_mw) },
 };
 
 enum probe_value_type {
@@ -741,6 +767,45 @@ static void probe_resolve_temp(const struct probe_temp_sensor *sensor,
 							field->flag_offset);
 			value->text_unavailable = 1;
 		}
+	}
+}
+
+static void probe_resolve_uncore(const struct probe_uncore_device *device,
+				 const struct probe_uncore_field *field,
+				 struct probe_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	value->text_show = 1;
+	value->present = 1;
+	if (field->kind == PK_STRING) {
+		value->type = PV_STRING;
+		value->s = probe_read_str(device, field->value_offset);
+	} else {
+		value->type = PV_FLOAT;
+		value->d = probe_read_double(device, field->value_offset);
+		value->present = probe_read_int(device, field->flag_offset);
+		value->text_unavailable = 1;
+	}
+}
+
+static void probe_resolve_power(const struct probe_power_meter *meter,
+				const struct probe_power_field *field,
+				struct probe_value *value)
+{
+	memset(value, 0, sizeof(*value));
+	value->text_show = 1;
+	value->present = 1;
+	if (field->kind == PK_STRING) {
+		value->type = PV_STRING;
+		value->s = probe_read_str(meter, field->value_offset);
+	} else if (field->kind == PK_INT) {
+		value->type = PV_INT;
+		value->i = probe_read_int(meter, field->value_offset);
+	} else {
+		value->type = PV_LLONG;
+		value->i = probe_read_llong(meter, field->value_offset);
+		value->present = probe_read_int(meter, field->flag_offset);
+		value->text_unavailable = 1;
 	}
 }
 
@@ -997,6 +1062,54 @@ static void probe_text_temp_sensors(FILE *out,
 	}
 }
 
+static void probe_text_uncore_devices(FILE *out,
+				      const struct probe_report *report,
+				      const struct probe_field *field)
+{
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
+
+	for (int i = 0; i < count; i++) {
+		const struct probe_uncore_device *device =
+			&report->uncore_devices[i];
+
+		for (int j = 0; j < ARRAY_SIZE(probe_uncore_fields); j++) {
+			const struct probe_uncore_field *uncore =
+				&probe_uncore_fields[j];
+			struct probe_value value;
+
+			fprintf(out, "  uncore_device_%d_%s: ", i, uncore->key);
+			probe_resolve_uncore(device, uncore, &value);
+			probe_write_value(out, &value, 0);
+			fputc('\n', out);
+		}
+	}
+}
+
+static void probe_text_power_meters(FILE *out,
+				    const struct probe_report *report,
+				    const struct probe_field *field)
+{
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
+
+	for (int i = 0; i < count; i++) {
+		const struct probe_power_meter *meter =
+			&report->power_meters[i];
+
+		for (int j = 0; j < ARRAY_SIZE(probe_power_fields); j++) {
+			const struct probe_power_field *power =
+				&probe_power_fields[j];
+			struct probe_value value;
+
+			fprintf(out, "  power_meter_%d_%s: ", i, power->key);
+			probe_resolve_power(meter, power, &value);
+			probe_write_value(out, &value, 0);
+			fputc('\n', out);
+		}
+	}
+}
+
 static void probe_text_field(FILE *out, const struct probe_report *report,
 			     const struct probe_field *field)
 {
@@ -1037,6 +1150,12 @@ static void probe_text_field(FILE *out, const struct probe_report *report,
 		return;
 	case PK_TEMP_SENSORS:
 		probe_text_temp_sensors(out, report, field);
+		return;
+	case PK_UNCORE_DEVICES:
+		probe_text_uncore_devices(out, report, field);
+		return;
+	case PK_POWER_METERS:
+		probe_text_power_meters(out, report, field);
 		return;
 	default:
 		break;
@@ -1089,6 +1208,68 @@ static void probe_json_temp_sensors(FILE *out,
 				fputs(", ", out);
 			fprintf(out, "\"%s\": ", temp->key);
 			probe_resolve_temp(sensor, temp, &value);
+			probe_write_value(out, &value, 1);
+		}
+		fputc('}', out);
+	}
+	fputc(']', out);
+}
+
+static void probe_json_uncore_devices(FILE *out,
+				      const struct probe_report *report,
+				      const struct probe_field *field)
+{
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
+
+	fputc('[', out);
+	for (int i = 0; i < count; i++) {
+		const struct probe_uncore_device *device =
+			&report->uncore_devices[i];
+
+		if (i)
+			fputs(", ", out);
+		fputc('{', out);
+		for (int j = 0; j < ARRAY_SIZE(probe_uncore_fields); j++) {
+			const struct probe_uncore_field *uncore =
+				&probe_uncore_fields[j];
+			struct probe_value value;
+
+			if (j)
+				fputs(", ", out);
+			fprintf(out, "\"%s\": ", uncore->key);
+			probe_resolve_uncore(device, uncore, &value);
+			probe_write_value(out, &value, 1);
+		}
+		fputc('}', out);
+	}
+	fputc(']', out);
+}
+
+static void probe_json_power_meters(FILE *out,
+				    const struct probe_report *report,
+				    const struct probe_field *field)
+{
+	int count = probe_array_limit(field,
+				      probe_read_int(report, field->count_offset));
+
+	fputc('[', out);
+	for (int i = 0; i < count; i++) {
+		const struct probe_power_meter *meter =
+			&report->power_meters[i];
+
+		if (i)
+			fputs(", ", out);
+		fputc('{', out);
+		for (int j = 0; j < ARRAY_SIZE(probe_power_fields); j++) {
+			const struct probe_power_field *power =
+				&probe_power_fields[j];
+			struct probe_value value;
+
+			if (j)
+				fputs(", ", out);
+			fprintf(out, "\"%s\": ", power->key);
+			probe_resolve_power(meter, power, &value);
 			probe_write_value(out, &value, 1);
 		}
 		fputc('}', out);
@@ -1184,6 +1365,14 @@ static void probe_json_field(FILE *out, const struct probe_report *report,
 	case PK_TEMP_SENSORS:
 		probe_json_prefix(out, indent, field->json_key, first);
 		probe_json_temp_sensors(out, report, field);
+		return;
+	case PK_UNCORE_DEVICES:
+		probe_json_prefix(out, indent, field->json_key, first);
+		probe_json_uncore_devices(out, report, field);
+		return;
+	case PK_POWER_METERS:
+		probe_json_prefix(out, indent, field->json_key, first);
+		probe_json_power_meters(out, report, field);
 		return;
 	default:
 		break;

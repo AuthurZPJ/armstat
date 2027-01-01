@@ -279,7 +279,7 @@ def build_list_schema(data: Dict[str, Any]) -> Dict[str, Any]:
                     "True when the field is part of the default common view: "
                     "default and -S show common SUM fields, --with-cpu adds "
                     "common CPU fields, and -a/--all and -s all include every "
-                    "registered field (including MemBW) and package rows while "
+                    "registered field and package rows while "
                     "raw PMU remains explicit via -p/-I."
                 ),
             },
@@ -631,7 +631,9 @@ def build_probe_schema() -> Dict[str, Any]:
             "effective": {"type": "string"},
         },
         required=["requested", "effective"],
-        description="Busy/Idle source requested and effective hint names.",
+        description="Requested Busy/Idle source mode and effective policy name; "
+                    "effective is the selected policy, not proof that the "
+                    "source was readable or that per-CPU fallback occurred.",
     )
     cpufreq_def = _object(
         {
@@ -659,9 +661,25 @@ def build_probe_schema() -> Dict[str, Any]:
             "mhz": {"type": ["number", "null"]},
             "candidate_count": {"type": "integer", "minimum": 0},
             "candidates": candidate_array,
+            "devices": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {"$ref": "#/$defs/uncoreDevice"},
+            },
         },
-        required=["supported", "device", "mhz", "candidate_count", "candidates"],
-        description="Uncore/devfreq frequency discovery.",
+        required=["supported", "device", "mhz", "candidate_count", "candidates",
+                  "devices"],
+        description="Uncore/devfreq frequency discovery; devices lists the "
+                    "per-UID HISI04F1 (or legacy keyword-matched) sources.",
+    )
+    uncore_device_def = _object(
+        {
+            "uid": {"type": "string", "pattern": "^[0-9a-fA-F]{2}$"},
+            "device": {"type": "string", "minLength": 1},
+            "mhz": {"type": ["number", "null"]},
+        },
+        required=["uid", "device", "mhz"],
+        description="One uncore devfreq source keyed by its ACPI UID.",
     )
     package_power_def = _object(
         {
@@ -670,9 +688,26 @@ def build_probe_schema() -> Dict[str, Any]:
             "source": nullable_string(),
             "candidate_count": {"type": "integer", "minimum": 0},
             "candidates": candidate_array,
+            "meters": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {"$ref": "#/$defs/powerMeter"},
+            },
         },
-        required=["available", "mw", "source", "candidate_count", "candidates"],
-        description="Package power sensor discovery.",
+        required=["available", "mw", "source", "candidate_count", "candidates",
+                  "meters"],
+        description="ACPI power meter discovery; meters lists up to six "
+                    "per-meter entries in field order.",
+    )
+    power_meter_def = _object(
+        {
+            "index": {"type": "integer", "minimum": 0, "maximum": 5},
+            "label": {"type": "string", "minLength": 1},
+            "source": {"type": "string", "minLength": 1},
+            "mw": nullable_integer(),
+        },
+        required=["index", "label", "source", "mw"],
+        description="One ACPI power_meter source and its interval power in mW.",
     )
     temperature_def = _object(
         {
@@ -687,16 +722,6 @@ def build_probe_schema() -> Dict[str, Any]:
         },
         required=["policy", "sensor_count", "per_core_power", "sensors"],
         description="Labeled temperature sensor discovery (up to 16 entries).",
-    )
-    memory_bw_def = _object(
-        {
-            "supported": {"type": "boolean"},
-            "source": nullable_string(),
-            "candidate_count": {"type": "integer", "minimum": 0},
-            "candidates": candidate_array,
-        },
-        required=["supported", "source", "candidate_count", "candidates"],
-        description="Memory-bandwidth source discovery.",
     )
     pmu_def = _object(
         {
@@ -816,7 +841,6 @@ def build_probe_schema() -> Dict[str, Any]:
             "uncore_frequency",
             "package_power",
             "temperature",
-            "memory_bandwidth",
             "pmu",
         ],
         "properties": {
@@ -836,12 +860,15 @@ def build_probe_schema() -> Dict[str, Any]:
             "cpu": {"$ref": "#/$defs/cpu"},
             "idle": {"$ref": "#/$defs/idle"},
             "busy_source": {"$ref": "#/$defs/busy_source"},
-            "nohz_full_cpus": {"type": "integer"},
+            "nohz_full_cpus": {
+                "type": "integer",
+                "description": "Count of nohz_full CPUs parsed from sysfs; it "
+                               "does not alter Busy/Idle source selection.",
+            },
             "cpufreq": {"$ref": "#/$defs/cpufreq"},
             "uncore_frequency": {"$ref": "#/$defs/uncore_frequency"},
             "package_power": {"$ref": "#/$defs/package_power"},
             "temperature": {"$ref": "#/$defs/temperature"},
-            "memory_bandwidth": {"$ref": "#/$defs/memory_bandwidth"},
             "pmu": {"$ref": "#/$defs/pmu"},
         },
         "additionalProperties": False,
@@ -851,10 +878,11 @@ def build_probe_schema() -> Dict[str, Any]:
             "busy_source": busy_source_def,
             "cpufreq": cpufreq_def,
             "uncore_frequency": uncore_def,
+            "uncoreDevice": uncore_device_def,
             "package_power": package_power_def,
+            "powerMeter": power_meter_def,
             "tempSensor": sensor_def,
             "temperature": temperature_def,
-            "memory_bandwidth": memory_bw_def,
             "pmu": pmu_def,
         },
     }

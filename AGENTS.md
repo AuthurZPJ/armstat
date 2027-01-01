@@ -57,7 +57,7 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
 | MCP adapter | [armstat_mcp.py](scripts/armstat_mcp.py), installed as `armstat-mcp`; tool wrappers consume list/probe/capture/bundle interfaces | `python3 scripts/armstat_mcp.py --self-test` (part of `make test`); real probe/capture/bundle require ARM64 Linux |
 | Probe field | [probe.h](src/app/probe.h) report struct; `probe_fields[]` and collectors in [probe.c](src/app/probe.c) | `test_probe_output.c`, [probe schema](schemas/armstat-probe-v2.schema.json), target tests |
 | Export format or schema | `src/output/formatter_*`, [armstat_loader.py](scripts/armstat_loader.py), constants in [plot_core.py](scripts/plot_core.py); interval/list/probe/diagnostics/manifest schemas under [schemas/](schemas/); list `common`/order and interval property order | `test_plot_loaders.py`, `test_csv_streaming.py`, `test_ndjson_runtime.py`, `make schema-check` |
-| Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py); summary presets `freq`/`power`/`temp`/`power-temp`/`idle-lpi`/`busy-bounds`/`sysstat`, CPU presets `freq`/`idle`/`busy`/`iowait`/`ipc`/`irq`; CPU temp is summary-only; unified `--max-cpus` (default 8); strict `--cpu-filter` ID/range/keyword grammar; whole-second `--end-time` bounds include the whole second; sparse markers/ranges; comparison colors per metric/CPU with per-input line styles | `test_plot_loaders.py`, `test_plot_render.py` |
+| Plot behavior | [plot_core.py](scripts/plot_core.py), [plot_validation.py](scripts/plot_validation.py), [plot_cli.py](scripts/plot_cli.py), [plot_render.py](scripts/plot_render.py); unified entry [plot.py](scripts/plot.py) (`armstat-plot summary|cpu|report`); entries [plot_sum.py](scripts/plot_sum.py)/[plot_cpu.py](scripts/plot_cpu.py)/[plot_report.py](scripts/plot_report.py); default overviews (summary `freq`/`power`/`temp`/`ipc`/`busy`, CPU `freq`/`busy`/`ipc`); base summary presets `freq`/`power`/`temp`/`busy`/`ipc`, CPU presets `freq`/`busy`/`ipc`; extensions `throttle` (summary overview fields/order) and `hotspot` (Busy%+Freq top 8 by max), comparison, `--stats`, `--raw-labels`; CPU temp is summary-only; `--y`/`--y1` plus `--y2`..`--y10` (up to 10 panels; 1–5 single-column, 6–10 5×2 grid left y1–y5/right y6–y10); any CPU plot with >8 CPUs and no `-c`/`--top`/`--group-by` auto-tops 8 (overview/hotspot max of primary field, other plots avg/`--rank-by`), title records rule; `--top` visible in main options; >24-line warning; strict `-c/--cpu` CLI-compatible ID/range/keyword grammar; CLI-style long-option spelling and `-o/--out/--output`, `-f/--format`, `-l/--list`, `-?` aliases; whole-second `--end-time` bounds; sparse markers/ranges and date-time short spans; comparison elapsed alignment (default) or wall, strict fields, max 4 inputs × 8 CPUs, inventory warning; no in-plot notes or common-fields; `armstat-plot report` static self-contained HTML report (summary/CPU exports or one bundle; inline CSS/SVG; metadata/warnings/provenance; no comparison or live dashboard) | `test_plot_loaders.py`, `test_plot_render.py`, `test_plot_report.py`, `test_plot_cli.py` |
 | Startup, sampling loop, result and bundle lifecycle | [armstat.c](src/app/armstat.c): phased init helpers, `run_loop` helpers, mode/result emission, evidence-bundle orchestration | `test_runtime_smoke.c`, `test_command.c`, `test_cli_smoke.sh`, `test_target_arm64.sh` |
 
 ## Code and Documentation
@@ -82,7 +82,13 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   `armstat-interval-v9.schema.json` without bumping `schema_version`; list v2
   stays version 2. The CLI refactor did not change interval fields but changed
   list v2 descriptions/group metadata/notes, so `armstat-list-v2.schema.json` was
-  regenerated without a structural version bump.
+  regenerated without a structural version bump. The MemBW removal regenerated
+  interval v9 with `summary.mem_bw` removed (no `schema_version` bump; strict
+  schemas make old exports carrying `summary.mem_bw` fail the updated schema)
+  and probe v2 with `memory_bandwidth` removed (no probe schema bump; old probe
+  JSON with `memory_bandwidth` fails the updated strict schema and new probe
+  JSON fails older copies that require it). List v2 is structurally unchanged
+  and has no `membw` group or `mem_bw` field.
 - MCP tools are a local stdio front end over the same CLI contracts, not a
   second implementation of telemetry. Keep tool arguments, forced flags
   (`--diagnostics=json`, `--require-complete`, bounded `-n`), timeouts, and
@@ -99,88 +105,263 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   `select_common_fields()` and the CLI common-view paths. Adding or reordering a
   field, or changing its `common` flag, affects `--help`, `--list` JSON
   (`common`, notes, and field order), default/`-S`/`--with-cpu`/`-s cpu`/
-  `-a`/`--all`/`-s all`/`-J`/`-p`/`-I`/`-P`/`-H all` behavior, interval schema
+  `-a`/`--all`/`-s all`/`-p`/`-I`/`-P`/`-H all` behavior, interval schema
   property order, tests, and all user/maintainer documents. Keep the `--help`
   summaries, `--list` metadata, tests, generated schemas, and documents
   synchronized, and run `make schema-check` (and `make schemas` when generated
-  schema output changes). The current registry has 62 fields (35 common):
-  package 6, summary 27 (17 common, 10 uncommon), CPU 29 (18 common, 11
-  uncommon). Default, `-S`, and `--with-cpu` omit `total_busy_percent`,
-  `any_busy_min_percent`, `any_busy_max_percent`, CPU `irq`, and MemBW;
-  `-a`/`--all`/`-s all` include all 62 fields (including MemBW, busy bounds,
-  and CPU IRQ) plus package/CPU rows. Plot presets depend on exported fields:
-  summary `idle-lpi`, `busy-bounds`, and `sysstat` and CPU `idle`, `iowait`, and
-  `irq` require uncommon fields, so examples and docs must not imply default
-  exports provide them. `busy-bounds` uses `total_busy_percent`,
-  `any_busy_min_percent`, and `any_busy_max_percent`; CPU `irq` uses the per-CPU
-  `irq` field. CPU temperature is summary-only: plot it with
-  `armstat-plot-summary --preset temp`; CPU rows never carry temperature, there
+  schema output changes). The current registry has 80 fields (55 common) in 15
+  column groups: package 6, summary 45 (37 common, 8 uncommon), CPU 29 (18
+  common, 11 uncommon). Default, `-S`, and `--with-cpu` omit
+  `total_busy_percent`, `any_busy_min_percent`, `any_busy_max_percent`, and CPU
+  `irq`; `-a`/`--all`/`-s all` include all 80 fields (including busy bounds and
+  CPU IRQ) plus package/CPU rows. Plot presets depend on exported fields:
+  the base summary set is `freq`, `power`, `temp`, `busy`, and `ipc`; the base CPU set
+  is `freq`, `busy`, and `ipc`.
+  `throttle` (summary) and `hotspot` (CPU) are single-input extensions. Former
+  summary `power-temp`/`idle-lpi`/`busy-bounds`/`sysstat` and CPU
+  `idle`/`iowait`/`irq` presets were removed; docs give explicit `--y`/`--y2`
+  recipes. CPU temperature is summary-only: plot it with
+  `armstat-plot summary --preset temp`; CPU rows never carry temperature, there
   is no CPU `temp` preset, and generic CPU `temp` fields never resolve. CPU LPI
   states remain explicit (`--y lpi0`...`lpi7`); no multi-state CPU LPI preset or
   package-scope plotting was added. Prefer `--with-cpu` in CPU plot examples and
-  keep examples within the default limit of 8 CPUs or groups (`--top 8`,
-  `--cpu-filter 0-3`, or explicit `--max-cpus N`).
+  keep deterministic examples within 8 CPUs or groups (`--top 8` or `-c 0-3`);
+  any CPU plot with more than 8 CPUs and no `-c`/`--top`/`--group-by`
+  auto-selects the top 8 (overview/hotspot by max of the primary field, other
+  plots by avg or `--rank-by`), while explicit selections and groups above 8
+  are allowed.
+- Uncore frequency is four summary-only common UID fields `uncore00`–`uncore03`
+  (`Uncore00`–`Uncore03`, JSON/CSV keys `uncore00`–`uncore03`, MHz, current
+  point samples): `HISI04F1:00`–`:03` by ACPI UID, with legacy keyword-matched
+  devfreq devices (`uncore`/`interconnect`/`fabric`/`noc`/`cci`/`ccn`/`cmn`)
+  filling remaining UID slots in sorted name order, at most four UID fields.
+  Further matching devices (including `HISI04F1` UIDs above 03) are
+  `--probe` candidates only. `freq` includes all UID fields and still implies
+  CPU rows; the summary-only `uncore` group (aliases `uncore`, `uncore_freq`)
+  selects all four without CPU rows; `-s uncore00` selects one; `-H uncore`
+  hides only the UID fields; `-H freq` hides `Freq` and the UID fields;
+  `uncore_freq` is not a field ID. Probe `uncore_frequency` adds up to four
+  `devices[]` entries `{uid, device, mhz}` in ascending UID order (two-digit `uid`,
+  nullable `mhz`; text keys `uncore_device_<i>_uid/_device/_mhz` where `i` is
+  the array index, not the UID) while retaining `supported`, first available
+  UID (lowest UID) `device`/`mhz`, `candidate_count`, and `candidates`; probe schema stays 2
+  (additive). `ARMSTAT_REQUIRE_UNCORE` requires at least one readable UID
+  frequency (probe `supported` true, `devices` non-empty, and at least one
+  device `mhz` positive). Keep
+  field/group/probe metadata, target acceptance, schemas, tests, and docs
+  synchronized.
+- Power is six summary-only common fields `power00`–`power05` (`power1`–`power6`
+  or discovered hwmon `power1_label` text labels, JSON/CSV keys `power00`–
+  `power05`, mW, endpoint-average per meter): scan `/sys/class/hwmon/hwmon*`
+  for `name=power_meter` exposing `power1_average` directly or under `device/`
+  (the pre-v6.15 path), ordered by numeric hwmon index; at most six fields, further
+  candidates are probe-only. Labels prefer `power1_label`, else `power1`–
+  `power6` by slot, sanitized/truncated to 31 bytes with `#2`-style collision
+  suffixes. The summary-only `power` group (alias `power`) selects all six;
+  `-s power00` selects one; `-H power` hides all. `energy` is neither a field nor
+  a group: `energy_joules`/`power_mw` are removed, `-J`/`--joules` are
+  unrecognized options, and `-H energy` is an unknown item. Probe keeps the
+  `package_power` section and adds up to six `meters[]`
+  `{index, label, source, mw}` entries in slot order (`mw` nullable) while
+  retaining `available` (true
+  when at least one meter `mw` is readable), first readable meter `mw`/`source`
+  (lowest index, not a sum), `candidate_count`, and `candidates`; the
+  `package_power_note` ambiguity note is removed. Text adds
+  `power_meter_<i>_index/_label/_source/_mw` for each discovered meter (`i` is
+  the array/slot index 0–5; `_mw` prints `unavailable` when unreadable).
+  `ARMSTAT_REQUIRE_POWER` requires at least one positive meter `mw`. Raw dump
+  prints `power_meter_%02d_label`, `power_meter_%02d_source`, and
+  `power_meter_%02d[mW]` for slots 0–5 plus the mW normalization note. Each
+  exposed power meter's `power1_average` path is counted in the automatic target
+  FD ceiling (at most six), not covered by the 64-slot reserve. Probe schema
+  stays 2 (additive). Keep field/group/probe metadata, target acceptance,
+  schemas, tests, and docs synchronized.
+- Temperature is 16 summary-only common degC fields `temp0`–`temp15` (field IDs,
+  JSON keys, and CSV keys all `temp0`–`temp15`; static labels `temp1`–`temp16`):
+  runtime text headers prefer the discovered sensor label, else fall back to
+  `temp1`–`temp16` by slot, sanitized/truncated to 31 bytes with `#2`-style
+  collision suffixes. Discovery scans `thermal_zoneN/temp` first (`type` as
+  label, fallback `thermal_zoneN`), then hwmon `tempM_input` in numeric hwmon
+  and channel order (`tempM_label` as label, fallback `tempM`, no `<chip>/`
+  prefix), at most 16 summary slots; duplicate labels get `#2`, `#3`, and so on;
+  negative temperatures are preserved. `#2` only deduplicates identical labels:
+  there is no cross-source deduplication, so one physical sensor may appear in
+  both `thermal_zone` and hwmon (for example SCMI) under different labels and
+  occupy two slots. The summary-only `temp` group selects all 16; `-s temp0`
+  selects one; `-H temp` hides all. The former `temp_vdie0`–`temp_vdie3` field
+  IDs are removed (`-s temp_vdie0` is an unknown item). Interval JSON/CSV carry
+  only numeric values; slot/label/source/path are probe metadata (`-D` prints
+  slot/label/source rows). Probe `temperature` keeps `temperature_policy`
+  (JSON `policy`) as `sensors` and `per_core_power`, with up to 16 `sensors[]`
+  entries using the label rules
+  above; raw dump labels follow discovery. Default common SUM is statically 37
+  fields (about 21 + discovered temperature sensors at runtime, 21 base columns
+  with no temperature); `--with-cpu` is 37 common SUM + 18 common CPU; `-S -a`
+  is 45 summary fields; `-a` is 80. Summary common order is Freq,
+  Uncore00–03, Busy%, IPC, power00–05, temp0–15, LPI. Summary uncommon order is
+  Idle%, IOWait%, TotlBusy%, AnyBusyMin%, AnyBusyMax%, CtxSw, IRQs, SoftIRQs
+  (`any_busy_max_percent` is followed directly by `ctx_switches`). Keep
+  field/group/probe metadata, target acceptance, schemas, tests, and docs
+  synchronized.
 - Plotting contracts are shared by [plot_sum.py](scripts/plot_sum.py),
-  [plot_cpu.py](scripts/plot_cpu.py), and the modules above. Missing preset
-  fields error with a capture hint; omitting `--preset` and `--y` lists the
-  available presets. Loaders retain export-level `available_fields` separately
-  from projected/selected `numeric_fields`; field resolution and suggestions use
-  those export fields, not only retained values. Unknown names suggest close
-  fields actually present (for example `frq` -> `freq` and missing CPU `idle` ->
-  `idle_percent`; aliases may name their canonical target), known fields absent
-  from the export get capture hints instead of a different metric (busy bounds
-  and `idle_percent` -> `-S -s idle`, sysstat counters -> `-S -s sysstat`, CPU
-  residency `lpi*` -> `-s cpu,idle`, CPU `lpi*_usage` -> `-s idle-usage`
-  (summary `lpi*_usage` is CPU-only), CPU `irq` -> `-s sysstat`), and fields
-  present in the export but with no numeric values in the selected samples/CPUs
-  report that gap rather than `Unknown field`. Unknown `irq` points to
-  `interrupts` and per-CPU
-  IRQ to `-s sysstat`; `temp` points to summary temperature or available
-  `temp0`-`temp3` slots. `--cpu-filter` accepts ascending CPU IDs/ranges (`0-3` or
+  [plot_cpu.py](scripts/plot_cpu.py), [plot_report.py](scripts/plot_report.py),
+  [plot.py](scripts/plot.py), and the modules above. `armstat-plot` is the
+  unified entry point with `summary`, `cpu`, and `report` subcommands. The
+  helpers are
+  offline viewers for saved exports: the base layer is single-input,
+  overview-or-explicit time-series plotting. With no `--preset`/`--y`, summary
+  plots available `freq` plus numeric `uncore00`-`uncore03` (grouped in the
+  Freq panel in UID order), available numeric `power00`-`power05` (grouped in
+  the Power panel in slot order), available numeric `temp0`-`temp15` (grouped
+  into the Temp panel in slot order), `ipc`, `busy_percent` panels
+  (`Summary Overview`), and CPU plots available `freq`, `busy_percent`, `ipc`
+  (`CPU Overview`); missing overview fields are skipped with a warning, and
+  all-missing errors point to `--preset`/`--y`. Explicit plots do not silently
+  truncate large CPU sets; automatic top-8 selections are recorded in the
+  title, and `-c/--cpu`/`--top`/`--group-by` override them. `--y`/`--y1`
+  selects the first panel and
+  `--y2`..`--y10` add up to nine more (ten total); each field is its own
+  x-sharing panel, never `twinx()`, and 1-5 panels are single-column while
+  6-10 use a 5x2 grid (left y1-y5, right y6-y10). No in-plot notes or
+  left/right axis hints remain. Base presets: summary `freq` (`freq`, plus
+  available numeric `uncore00`-`uncore03` in UID order), `power` (every
+  available numeric `power00`-`power05` in slot order; at least one required;
+  title `Power`), `temp` (available numeric
+  `temp0`-`temp15` in slot order), `busy` (`busy_percent`), `ipc`; CPU `freq`,
+  `busy`, `ipc`.
+  The summary overview and `throttle` group available numeric
+  `uncore00`-`uncore03` into the Freq panel in UID order; missing uncore fields
+  do not warn. They also group available numeric `power00`-`power05` into the
+  Power panel in slot order and warn `Power` when none are numeric. Plot labels
+  are `Power1`-`Power6` for the six slots and `Power` for a literal legacy
+  `power` field; `power`/`power_mw`/`power(mw)` are legacy aliases for
+  `power00`. Old CSV `power` columns canonicalize to `power00`; old JSON/NDJSON
+  literal `power` fields remain selectable with `--y power`, but presets and
+  overview/throttle do not add them and `power_mw`/`power(mw)` do not fall back
+  to them.
+  `energy`/`joules` aliases and labels are removed, and comparisons require
+  identical resolved power-slot sets.
+  Temperature plot labels are `Temp1`-`Temp16` for `temp0`-`temp15` (`--y
+  temp0` displays `Temp1`), while a literal legacy `temp` field is labeled
+  `Temp`; the `temp` preset, summary overview, and `throttle` use all available
+  numeric `temp0`-`temp15` in slot order. Loaders retain the legacy
+  `vdie0`-`vdie3`, `vdie0(c)`-`vdie3(c)`, and `temp_vdie0`-`temp_vdie3`
+  aliases for `temp0`-`temp3`; old CSV temperature headers canonicalize to
+  `temp0`-`temp3`.
+  Removed presets have explicit-field recipes in README/REFERENCE. Loaders
+  retain export-level `available_fields` separately from projected/selected
+  `numeric_fields`; field resolution and suggestions use those export fields,
+  not only retained values. Unknown names suggest close fields actually present
+  (for example `frq` -> `freq` and missing CPU `idle` -> `idle_percent`; aliases
+  may name their canonical target), known fields absent from the export get
+  capture hints instead of a different metric (busy bounds and `idle_percent` ->
+  `-S -s idle`, sysstat counters -> `-S -s sysstat`, CPU residency `lpi*` ->
+  `-s cpu,idle`, CPU `lpi*_usage` -> `-s idle-usage` (summary `lpi*_usage` is
+  CPU-only), CPU `irq` -> `-s sysstat`), and fields present in the export but
+  with no numeric values in the selected samples/CPUs report that gap rather
+  than `Unknown field`. Unknown `irq` points to `interrupts` and per-CPU IRQ to
+  `-s sysstat`; `temp` points to summary temperature or available `temp0`-
+  `temp15` slots. `-c/--cpu` accepts ascending CPU IDs/ranges (`0-3` or
   `0..3`), rejects reversed ranges, empty items, mixed separators within a
   range, and IDs above 1023, warns and skips requested IDs absent from an
   export, and accepts standalone case-insensitive `core`/`package` only for a
   single input from exported topology (first CPU per group); comparisons reject
   keywords, apply the filter per input, and overlay the intersection.
-  Summary comparisons warn and skip per-input lines when a requested field has
-  no numeric values in the selected samples, error if no input has data for a
-  requested field, and align inputs with no selected optional temp/LPI/uncore/
-  MemBW values to peer inputs' optional slots when those slots exist in the
-  export (different nonempty optional slot sets still error).
-  `--max-cpus N` (default 8) is the unified hard limit on CPUs or groups for
-  single, grouped, and comparison CPU plots (each entity can draw up to two lines
-  with `--y2`), and `--top` output must also fit; exceeding it errors instead of
-  warning. `--group-by`/`--top` are single-input only, `--rank-by` other than
-  `avg` requires `--top` and is rejected for comparisons, and non-default
-  `--aggregate` requires `--group-by`. `--end-time` whole-second bounds (integer
-  Unix seconds or ISO without fractional seconds) include the entire second, ISO
-  date-only bounds cover the whole local calendar day (including DST transitions),
+  `--top N` selects N CPUs or groups after filtering/grouping; `--rank-by
+  avg|max|last` normally requires `--top` (default `avg`, `max` for hotspot and
+  default overview, which have a default top selection) and can tune an
+  automatic top-8 selection; `--top` is visible in main options; `--group-by
+  node|core` with `--aggregate avg|max|min` (default `avg`, requires
+  `--group-by`); `--group-by` and `--top` are single-input only. Without
+  `-c/--cpu`, `--top`, or `--group-by`, any CPU plot with more than 8 CPUs
+  auto-selects the top 8 (overview/hotspot rank by max of the primary field,
+  overview falling back to the first available overview field; other plots by
+  avg or `--rank-by`); the title records the rule. Explicit selections and
+  groups may exceed 8; estimated line counts above
+  24 warn on stderr (entities × fields, or × inputs for comparisons).
+  Summary comparisons require identical resolved fields or presets; per-input
+  lines with no numeric data are warned and skipped, and an error is raised when
+  no input has data for a requested field. There is no `--common-fields`
+  reconciliation or optional-slot alignment. CPU comparisons warn about missing
+  requested IDs and differing inventories, skip common CPUs with no requested-field data,
+  and support at most 4 inputs and 8 common CPUs. Comparison defaults to elapsed
+  alignment (`elapsed time (s)` or `elapsed samples`); `--align wall` uses
+  absolute time normalized to the first input's timezone. `--label` sets one
+  label per input. Comparisons require an explicit `--preset` or
+  `--y`/`--y1`..`--y10`; the default overview is single-input only, comparisons
+  do not auto-top, and hotspot/throttle are single-input only. `--stats` prints
+  min/avg/max/p95 (nearest-rank), peak time for every plotted field, and for CPU
+  plots a ranking of the plotted entities (default overview: max Busy% when
+  present, otherwise the first field) with omitted entities listed and secondary
+  tables for the other fields; comparison stats are per input. `--end-time`
+  whole-second bounds (integer Unix seconds or
+  ISO without fractional seconds) include the entire second, ISO date-only
+  bounds cover the whole local calendar day (including DST transitions),
   fractional bounds remain exact instants, and `--start-time` remains exact;
-  `--sample-range` is applied first. Series with at most 20 finite points get
+  `--sample-range` is applied first; `--last N` then keeps the last N samples
+  (per input in comparisons). Series with at most 20 finite points get
   circle markers, and single/zero-span axes get an explicit range (time +/-1 s,
   sample +/-0.5) across summary, CPU, grouped, and comparison plots;
   comparisons derive the range from every input so a one-sample input cannot clip
-  the others. Comparison colors identify the metric (summary) or CPU (CPU) across
-  inputs while both axes cycle per-input line styles `-`, `--`, `:`, `-.`;
-  secondary right-axis lines keep the input style but are thinner (1.6) and
-  lighter (alpha 0.65). Styles repeat after four inputs, CPU colors after 20
-  CPUs, and summary colors after 10 fields; single-input styling and legend
-  labels are unchanged. Keep the `--help` epilogs (Common tasks, Preset captures,
-  CPU Selection and limits, Time window), tests, and all plotting docs
-  synchronized.
+  the others; time spans up to five seconds use full date-time labels with
+  seconds and spans up to ten minutes use `HH:MM:SS`.
+  Titles are minimal and use human-readable labels (`Freq`, `CPU Busy%`,
+  `CPU Busy% vs Freq`); default titles are `Summary Overview`/`CPU Overview`,
+  multi-panel titles are `Summary: ...`/`CPU: ...`, and CPU overview titles
+  record an active top rule; `--raw-labels` restores raw field IDs/colon labels,
+  including field-based titles (advanced). Single-series panels omit the legend;
+  multi-series panels share a figure legend; CPU/group multi-panel legends list
+  each CPU/group once and panel ylabels identify fields. Styles identify inputs
+  while colors identify fields/CPUs. `throttle` (summary) follows the summary
+  overview fields/order (`freq` + `uncore00`-`uncore03`, available numeric
+  `power00`-`power05`, available
+  `temp0`-`temp15`, `ipc`, `busy_percent`; missing skipped with warning);
+  `hotspot` (CPU) remains
+  Busy%+Freq panels for the top 8 CPUs by max unless `--top`/`-c/--cpu`
+  overrides. Package plotting and new chart types (beyond stacked panels) are
+  future research, not current features. Plot CLIs mirror armstat conventions:
+  long options ignore case and treat `-`/`_` as equivalent; `-o/--out/--output`,
+  `-f/--format`, `-l/--list` (alias of `--list-fields`), and `-?` are accepted;
+  preset/choice values are case-insensitive. Keep the `--help` epilogs (Common
+  tasks, Preset captures, Selection and limits, Extensions, Option conventions,
+  Time window), tests, and all plotting docs synchronized. `armstat-plot report`
+  generates a static, self-contained HTML report from one summary export, one
+  CPU export, both, or one evidence bundle; it embeds inline CSS and base64 SVG
+  charts (no server, external scripts, or network), includes overview charts,
+  statistics tables (including uncore UIDs), a per-CPU table, warnings, and
+  provenance
+  (manifest/probe/version when available), reuses the loaders/renderers,
+  rejects text captures and comparison reports, and supports `-c/--cpu`,
+  `--last`, sample/time windows, `--probe-json`, `--smooth`,
+  `-o/--out/--output`, `--title`, and `--recover-tail`.
 - Selection is declarative and order-independent: every `-s`/`--show` token
   forms one union, and `-H`/`--hide` always subtracts from the final selection.
   There is no first-`-s` reset, no restore by a later `-a`/`-s`, and no
   order-sensitive `-H all` recovery. `-a`/`--all` and `-s all` are the full view
-  of all 62 registered fields (including MemBW) plus package and CPU rows; raw
-  PMU stays explicit via `-p`/`-I` or `-s pmu`; `-s all,membw` is redundant but
-  accepted. `--with-cpu` is a long-only common-CPU view (no short option): with
+  of all 80 registered fields plus package and CPU rows; raw PMU stays explicit
+  via `-p`/`-I` or `-s pmu`. There is no `membw` group and no `membw`/`mem`
+  alias: `-s membw`, `-s mem`, `-s mem_bw`, `-H membw`, and `-s all,membw` are
+  unknown column group/field items. `--with-cpu` is a long-only common-CPU view
+  (no short option): with
   no explicit `-s` it adds the 18 common CPU fields/rows to common SUM; with an
   explicit `-s` it adds only those common CPU fields/rows and no common SUM;
   `-S --with-cpu` is common SUM. `-a` is not an alias for `--with-cpu`, and
   `--all` is valid; `--export` and `-O` are rejected. `-H cpu` removes CPU rows
   and all CPU fields; `-H pkg` removes package rows, all package fields, and CPU
-  `Pkg`; `-H pmu`/`-H ipc` separate raw PMU from IPC fields; `-H all` clears
+  `Pkg`; `-H pmu`/`-H ipc` separate raw PMU from IPC fields; `-H uncore` hides
+  only the four uncore UID fields while leaving summary/CPU `Freq`; `-H power`
+  hides all power meter fields; `-H temp` hides all temperature fields;
+  `-H freq` hides `Freq` and the four UID fields.
+  The summary-only `power` group (alias `power`) selects all `power00`–`power05`
+  without enabling CPU rows; `-s power00` selects one. The summary-only `temp`
+  group (alias `temp`) selects all `temp0`–`temp15` without enabling CPU rows;
+  `-s temp0` selects one; `-H temp` hides all temperature fields, and the former
+  `temp_vdie0`–`temp_vdie3` field IDs are removed (`-s temp_vdie0` is unknown).
+  The summary-only `uncore` group
+  (aliases `uncore`, `uncore_freq`) selects all four `uncore00`–`uncore03`
+  fields without enabling CPU rows; `freq` still enables CPU rows and includes
+  all four UID fields; `-s uncore00` selects one; `uncore_freq` is a group
+  alias, not a field ID. `-H all` clears
   every field and raw PMU column and normal sampling fails with
   `runtime.no_output_columns` (structurally empty selections fail during
   argument resolution; discovery-dependent empties fail the startup check after
@@ -211,12 +392,12 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   `Output`, `Automation`, and `Discovery and help` sections, notes, and the
   column-group list. `--list` text marks common rows with leading `*` and prints
   the legend `* marks default/common fields (same as JSON "common": true).`;
-  its footer states that `-a`/`--all` and `-s all` include MemBW and package rows
-  while raw PMU stays explicit, and documents `--cpu` keywords. JSON group
-  metadata carries `enables_cpu_rows`, `included_in_all`, and `opt_in`
-  (`membw` included in all and not opt-in; `pmu` opt-in and not included in all;
-  `all` neither). Notes 2/5/7/8 cover these rules. Keep help/list/schema/docs
-  aligned.
+  its footer states that `-a`/`--all` and `-s all` select all registered fields
+  and package rows while raw PMU stays explicit, and documents `--cpu` keywords.
+  JSON group metadata carries `enables_cpu_rows`, `included_in_all`, and `opt_in`
+  (`uncore`, `power`, `temp`, and `sysstat` included in all and not opt-in;
+  `pmu` opt-in and not included in all; `all` neither; there is no `membw`
+  group). Notes 2/5/7/8 cover these rules. Keep help/list/schema/docs aligned.
 - Custom `-p` lists must not silently append events or start automatic PMU
   discovery; a list containing both literal `cycles` and `instructions`
   (whitespace-tolerant) computes IPC where IPC fields are selected while raw
@@ -231,17 +412,71 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
   `Busy%` values: `TotlBusy% = Σ valid selected CPU Busy%` (range `0..N*100`, N
   valid selected CPUs), `AnyBusyMin% = max(valid selected CPU Busy%)`, and
   `AnyBusyMax% = min(100, TotlBusy%)`. Partial CPU validity uses only valid
-  selected CPUs; no valid CPU leaves all three unavailable. They are not hardware
-  C0, and ARM64 has no generic equivalent of Intel's package
+  selected CPUs; no valid CPU leaves all three unavailable. In procstat mode
+  these are guaranteed lower/upper bounds that may be loose, not temporal
+  minima/maxima; they do not apply as time bounds in schedstat mode. They are not
+  hardware C0, and ARM64 has no generic equivalent of Intel's package
   `MSR_PKG_ANY_CORE_C0_RES` for an exact turbostat `Any%C0`; never document or
   implement a single fabricated exact Any value. Keep the formulas, ordering
-  after `iowait_percent` and before `energy_joules`, help/list descriptions,
-  tests, and docs synchronized.
+  after `iowait_percent` and before `ctx_switches` (`any_busy_max_percent`
+  immediately precedes `ctx_switches`), help/list descriptions, tests, and docs
+  synchronized.
+- Busy/Idle semantics documentation must state that procstat `Busy%` is the
+  non-idle complement (`100 - Idle%`, with `Idle = idle + iowait`): it includes
+  `user`/`nice`/`system`/`irq`/`softirq`/`steal` and guest time already counted
+  in `user`/`nice`, and excludes idle/iowait; on VMs it means "not idle", not
+  hardware C0. Document that kernel iowait is unreliable and may decrease,
+  that idle and iowait are validated independently and summary/package IOWait
+  uses its own valid-CPU denominator (so it may be available without
+  Idle/Busy and is not a guaranteed subset; schedstat mode also does not
+  guarantee it), and that summary/package means average only valid CPUs so
+  denominators can vary while package `CPUs` is the tracked count. Document
+  that over-interval idle/iowait/runtime deltas are clamped to the interval
+  (possibly showing 100%/0%) and only conversion overflow/invalid `USER_HZ` is
+  unavailable; short intervals have USER_HZ quantization and procfs
+  read-offset effects. `auto` currently equals procstat for all selected CPUs
+  including `nohz_full`; the nohz_full mask is only counted for probe and does
+  not change source selection, and NO_HZ idle/iowait accounting can deviate
+  from wall time. Schedstat is diagnostic: runtime settles at task switches
+  (ongoing execution, idle IRQ/softirq time, and long-running/nohz_full tasks
+  can be missing), runtime deltas clamp to 100% Busy, `/proc/schedstat`
+  requires `CONFIG_SCHEDSTATS`, only nine-field CPU rows in version numbers
+  10–17 are accepted (v15–v17 verified; older layouts such as v14 12 fields
+  fall back per CPU to procstat), and probe `busy_source.effective` reports
+  the selected policy rather than proving source readability. Keep
+  README/README.zh-CN, REFERENCE pair, man, `--list` descriptions, and probe
+  schema descriptions synchronized; do not call the bounds "strict".
+- Memory bandwidth (MemBW) is removed. The registry has 80 fields (55 common) in
+  15 column groups; summary uncommon order is Idle%, IOWait%, TotlBusy%,
+  AnyBusyMin%, AnyBusyMax%, CtxSw, IRQs, SoftIRQs (`any_busy_max_percent` is
+  followed directly by `ctx_switches`). There is no `membw` group and no
+  `membw`/`mem` alias: `-s membw`, `-s mem`, `-s mem_bw`, `-H membw`, and
+  `-s all,membw` are unknown column group/field items. `-a`/`--all`/`-s all`
+  select all 80 registered fields plus package and CPU rows; `-S -a` selects all
+  45 summary fields. Probe schema stays 2, but the `memory_bandwidth` JSON
+  section and text keys `mem_bw_supported`, `mem_bw_source`,
+  `mem_bw_candidates`, `mem_bw_candidate_N`, and `mem_bw_note` are removed; the
+  schema is strict, so old probe JSON containing `memory_bandwidth` fails the
+  updated schema and new probe JSON fails older copies that require it. The raw
+  dump `memory_read[bytes]` row, `ARMSTAT_REQUIRE_MEMBW`, the `mem_bytes_read`
+  source, and the plot/loader `mem_bw` label, MiB/s unit, alias, and legacy CSV
+  support are removed (`--y mem_bw` reports `Unknown field 'mem_bw'`). MemBW
+  relied on the non-mainline, vendor-BSP-specific
+  `/sys/class/memory/mem*/mem_bytes_read` interface (read-only, unsuitable for
+  multi-instance `unique`); mainline DDRC/CMN PMU alternatives are not
+  implemented. Target-test FD accounting has no bandwidth term: the 64-slot
+  reserve covers procfs, temperature sensors (up to 16), and temporary reads,
+  while `target_resources.py` separately budgets `/proc/interrupts`; the
+  remaining requirement flags are FREQ, PMU, CPUIDLE, POWER, TEMP, and UNCORE.
+  Keep field/group/probe metadata, target acceptance, schemas, tests, and docs
+  synchronized.
 - Per-CPU `IRQ` (`cpu_irq`, JSON `cpus[].irq`) sums a CPU's per-CPU column in
   `/proc/interrupts` across complete per-CPU count rows and reports the interval
   delta; the header must list the CPU column and at least one complete per-CPU
-  count row must exist. Rows without complete per-CPU counts (including
-  `ERR:`/`MIS:`) are skipped. It is independent of summary `IRQs` (`/proc/stat`
+  count row must exist. Rows without complete per-CPU counts are skipped;
+  global error/missed-counter rows are skipped case-insensitively (ARM64 `Err:`
+  even with a single CPU column, x86 `ERR:`/`MIS:`). ARM64 IPI rows are counted.
+  It is independent of summary `IRQs` (`/proc/stat`
   `intr` global delta), which must remain unchanged; the two are not guaranteed
   to match. Read `/proc/interrupts` only when sysstat is enabled, tolerate
   unreadable/missing CPU columns or counter resets by making only the affected
@@ -251,8 +486,9 @@ in [repository layout and architecture](docs/REFERENCE.md#repository-layout-and-
 - Narrow-terminal hints are emitted once via `diag_info` from text width helpers
   only for interactive TTY automatic headers; pipes/redirection, explicit `-N`,
   and `--quiet-all` stay silent. Do not reduce the default columns; keep the
-  reliable `-S -s freq` (or `-S -s summary_freq_mhz,busy_percent`) recipe in
-  `--help`, README/man/reference, and the PTY width tests synchronized.
+  reliable `-S -s summary_freq_mhz,busy_percent` recipe (or `-S -s freq` when
+  few/no uncore UID columns are exposed) in `--help`, README/man/reference, and
+  the PTY width tests synchronized.
   `-S -s freq,idle` is only a few-LPI-states option: fixture width details
   belong in AGENTS/tests, not user docs; with busy bounds and discovered LPI
   states it is far wider than 80 columns.

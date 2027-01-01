@@ -268,7 +268,6 @@ static void configure_diagnostic_columns(void)
 	enable_power(1);
 	enable_temp(1);
 	enable_sysstat(1);
-	enable_membw(1);
 }
 
 static int init_collection_and_topology(const struct armstat_options *opts)
@@ -317,6 +316,7 @@ static int init_aggregation_and_formatting(const struct armstat_options *opts)
 	if (opts->debug) diag_debug("Initializing formatter...");
 	update_idle_state_visibility();
 	update_temp_field_visibility();
+	update_power_field_labels();
 	set_aggregator_package_output(!section_is_summary_mode() &&
 				      section_emit_package());
 
@@ -779,7 +779,7 @@ static int command_baseline(void *context)
 			   "failed to collect command baseline snapshot");
 		return -1;
 	}
-	/* Exclude initialization and reset energy/counter baselines at launch. */
+	/* Exclude initialization and reset power/counter baselines at launch. */
 	reset_aggregator();
 	snapshot->interval_delta_us = 0;
 	calculate_interval_stats(snapshot, &stats);

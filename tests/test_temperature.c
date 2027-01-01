@@ -88,13 +88,16 @@ const char *fixture_get_temp_policy_name(void);
 const char *fixture_get_temp_sensor_label(int slot);
 const char *fixture_get_temp_sensor_path(int slot);
 const char *fixture_get_temp_sensor_source(int slot);
-const char *fixture_get_package_power_source_path(void);
-int fixture_get_package_power_candidate_count(void);
-const char *fixture_get_package_power_candidate_path(int index);
+int fixture_get_power_meter_count(void);
+int fixture_has_power_meter(int index);
+const char *fixture_get_power_meter_label(int index);
+const char *fixture_get_power_meter_source_path(int index);
+int fixture_get_power_meter_candidate_count(void);
+const char *fixture_get_power_meter_candidate_path(int index);
 int fixture_read_all_temps_checked(int *temps, unsigned int *valid_mask,
 				   int max_slots);
 int fixture_get_per_core_power_support(void);
-int fixture_read_total_power_mw(long long *power_mw);
+int fixture_read_power_meter_mw(int index, long long *power_mw);
 
 #define init_power_sensor_subsystem fixture_init_power_sensor_subsystem
 #define close_power_sensor_subsystem fixture_close_power_sensor_subsystem
@@ -105,12 +108,15 @@ int fixture_read_total_power_mw(long long *power_mw);
 #define get_temp_sensor_label fixture_get_temp_sensor_label
 #define get_temp_sensor_path fixture_get_temp_sensor_path
 #define get_temp_sensor_source fixture_get_temp_sensor_source
-#define get_package_power_source_path fixture_get_package_power_source_path
-#define get_package_power_candidate_count fixture_get_package_power_candidate_count
-#define get_package_power_candidate_path fixture_get_package_power_candidate_path
+#define get_power_meter_count fixture_get_power_meter_count
+#define has_power_meter fixture_has_power_meter
+#define get_power_meter_label fixture_get_power_meter_label
+#define get_power_meter_source_path fixture_get_power_meter_source_path
+#define get_power_meter_candidate_count fixture_get_power_meter_candidate_count
+#define get_power_meter_candidate_path fixture_get_power_meter_candidate_path
 #define read_all_temps_checked fixture_read_all_temps_checked
 #define get_per_core_power_support fixture_get_per_core_power_support
-#define read_total_power_mw fixture_read_total_power_mw
+#define read_power_meter_mw fixture_read_power_meter_mw
 #define open fixture_open
 #define opendir fixture_opendir
 #define sysfs_path_exists fixture_exists
@@ -129,12 +135,15 @@ int fixture_read_total_power_mw(long long *power_mw);
 #undef get_temp_sensor_label
 #undef get_temp_sensor_path
 #undef get_temp_sensor_source
-#undef get_package_power_source_path
-#undef get_package_power_candidate_count
-#undef get_package_power_candidate_path
+#undef get_power_meter_count
+#undef has_power_meter
+#undef get_power_meter_label
+#undef get_power_meter_source_path
+#undef get_power_meter_candidate_count
+#undef get_power_meter_candidate_path
 #undef read_all_temps_checked
 #undef get_per_core_power_support
-#undef read_total_power_mw
+#undef read_power_meter_mw
 #undef open
 #undef opendir
 #undef sysfs_path_exists
@@ -189,6 +198,19 @@ static void setup_tree(void)
 	make_dir("class/hwmon/hwmon0");
 	make_dir("class/hwmon/hwmon1");
 	make_dir("class/hwmon/hwmon2");
+	make_dir("class/hwmon/hwmon3");
+	make_dir("class/hwmon/hwmon3/device");
+	make_dir("class/hwmon/hwmon4");
+	make_dir("class/hwmon/hwmon5");
+	make_dir("class/hwmon/hwmon6");
+	make_dir("class/hwmon/hwmon6/device");
+	make_dir("class/hwmon/hwmon7");
+	make_dir("class/hwmon/hwmon7/device");
+	make_dir("class/hwmon/hwmon8");
+	make_dir("class/hwmon/hwmon8/device");
+	make_dir("class/hwmon/hwmon9");
+	make_dir("class/hwmon/hwmon10");
+	make_dir("class/hwmon/hwmon11");
 	make_dir("devices");
 	make_dir("devices/system");
 
@@ -199,12 +221,13 @@ static void setup_tree(void)
 	write_file("class/thermal/thermal_zone2/type", "board\n");
 	write_file("class/thermal/thermal_zone2/temp", "38000\n");
 
+	/* The hwmon name is not part of the label: tempM_label (or tempM) is. */
 	write_file("class/hwmon/hwmon0/name", "scmi_sensors\n");
 	write_file("class/hwmon/hwmon0/temp1_label", "board\n");
 	write_file("class/hwmon/hwmon0/temp1_input", "41000\n");
 	write_file("class/hwmon/hwmon0/temp3_input", "39000\n");
 
-	/* Same chip/label as hwmon0/temp1; the display label must be unique. */
+	/* Same label as hwmon0/temp1; the display label must be unique. */
 	write_file("class/hwmon/hwmon1/name", "scmi_sensors\n");
 	write_file("class/hwmon/hwmon1/temp1_label", "board\n");
 	write_file("class/hwmon/hwmon1/temp1_input", "40000\n");
@@ -212,6 +235,55 @@ static void setup_tree(void)
 	write_file("class/hwmon/hwmon2/name", "soc_thermal\n");
 	write_file("class/hwmon/hwmon2/temp1_label", "cluster\n");
 	write_file("class/hwmon/hwmon2/temp1_input", "-5000\n");
+
+	/*
+	 * ACPI power_meter devices. Numeric hwmon ordering (3,4,5,6,7,8,10)
+	 * differs from lexical ordering (hwmon10 would sort before hwmon3).
+	 * hwmon10 is the seventh candidate and stays probe-only; hwmon9 has a
+	 * different hwmon name; hwmon11 lacks power1_average.
+	 */
+	write_file("class/hwmon/hwmon3/name", "power_meter\n");
+	write_file("class/hwmon/hwmon3/device/power1_average", "12000000\n");
+	write_file("class/hwmon/hwmon3/device/power1_label", "PSU B\n");
+
+	write_file("class/hwmon/hwmon4/name", "power_meter\n");
+	write_file("class/hwmon/hwmon4/power1_average", "42000000\n");
+
+	/*
+	 * Old-path label duplicates hwmon3's "PSU B" (raw labels stay unchanged
+	 * here; the column layer adds the #2 suffix); 1999 uW truncates to 1 mW.
+	 */
+	write_file("class/hwmon/hwmon5/name", "power_meter\n");
+	write_file("class/hwmon/hwmon5/power1_average", "1999\n");
+	write_file("class/hwmon/hwmon5/power1_label", "PSU B\n");
+
+	/* Average under device/, label at the direct hwmon path wins. */
+	write_file("class/hwmon/hwmon6/name", "power_meter\n");
+	write_file("class/hwmon/hwmon6/power1_label", "PSU C\n");
+	write_file("class/hwmon/hwmon6/device/power1_label", "WRONG\n");
+	write_file("class/hwmon/hwmon6/device/power1_average", "3000000\n");
+
+	/* Average direct, label only under device/ (pre-v6.15 layout). */
+	write_file("class/hwmon/hwmon7/name", "power_meter\n");
+	write_file("class/hwmon/hwmon7/power1_average", "4000000\n");
+	write_file("class/hwmon/hwmon7/device/power1_label", "PSU D\n");
+
+	/* Empty label falls back to the slot label in the column layer. */
+	write_file("class/hwmon/hwmon8/name", "power_meter\n");
+	write_file("class/hwmon/hwmon8/device/power1_average", "1000000\n");
+	write_file("class/hwmon/hwmon8/device/power1_label", "\n");
+
+	/* Not a power_meter hwmon: its power1_average is ignored. */
+	write_file("class/hwmon/hwmon9/name", "other_sensor\n");
+	write_file("class/hwmon/hwmon9/power1_average", "8888000\n");
+	write_file("class/hwmon/hwmon9/power1_label", "Ignored\n");
+
+	/* Seventh matching meter: candidate-only, not exposed as a field slot. */
+	write_file("class/hwmon/hwmon10/name", "power_meter\n");
+	write_file("class/hwmon/hwmon10/power1_average", "9999000\n");
+	write_file("class/hwmon/hwmon10/power1_label", "PSU E\n");
+
+	write_file("class/hwmon/hwmon11/name", "power_meter\n");
 }
 
 static void cleanup_tree(void)
@@ -232,10 +304,10 @@ static void test_default_sensors_policy_decoupled_from_numa(void)
 		"soc-thermal",
 		"unused",
 		"board",
-		"scmi_sensors/board",
-		"scmi_sensors/temp3",
-		"scmi_sensors/board#2",
-		"soc_thermal/cluster",
+		"board#2",
+		"temp3",
+		"board#3",
+		"cluster",
 	};
 	static const int expected_values[] = {
 		45000, 1000, 38000, 41000, 39000, 40000, -5000
@@ -334,15 +406,109 @@ static void test_sensor_cap_and_invalid_reading(void)
 	assert(fixture_get_temp_sensor_count() == 16);
 	assert(fixture_get_temp_slot_mask() == 0xffffU);
 	assert(strcmp(fixture_get_temp_sensor_label(2), "board") == 0);
-	assert(strcmp(fixture_get_temp_sensor_label(3),
-		      "scmi_sensors/board") == 0);
-	assert(strcmp(fixture_get_temp_sensor_label(4),
-		      "scmi_sensors/temp3") == 0);
-	assert(strcmp(fixture_get_temp_sensor_label(5),
-		      "scmi_sensors/temp100") == 0);
-	assert(strcmp(fixture_get_temp_sensor_label(15),
-		      "scmi_sensors/temp110") == 0);
+	assert(strcmp(fixture_get_temp_sensor_label(3), "board#2") == 0);
+	assert(strcmp(fixture_get_temp_sensor_label(4), "temp3") == 0);
+	assert(strcmp(fixture_get_temp_sensor_label(5), "temp100") == 0);
+	assert(strcmp(fixture_get_temp_sensor_label(15), "temp110") == 0);
 	fixture_close_power_sensor_subsystem();
+}
+
+static void test_thermal_zone_missing_type_falls_back_to_zone_name(void)
+{
+	/* A thermal zone without a readable type uses thermal_zoneN as label. */
+	make_dir("class/thermal/thermal_zone3");
+	write_file("class/thermal/thermal_zone3/temp", "36000\n");
+	assert(fixture_init_power_sensor_subsystem() == 0);
+	assert(strcmp(fixture_get_temp_sensor_label(3), "thermal_zone3") == 0);
+	assert(strcmp(fixture_get_temp_sensor_source(3), "thermal_zone") == 0);
+	assert(strcmp(fixture_get_temp_sensor_path(3),
+		      "/sys/class/thermal/thermal_zone3/temp") == 0);
+	fixture_close_power_sensor_subsystem();
+}
+
+static void test_power_meter_paths_labels_candidates_and_reads(void)
+{
+	static const char *const expected_labels[] = {
+		"PSU B", NULL, "PSU B", "PSU C", "PSU D", NULL,
+	};
+	static const char *const expected_sources[] = {
+		"/sys/class/hwmon/hwmon3/device/power1_average",
+		"/sys/class/hwmon/hwmon4/power1_average",
+		"/sys/class/hwmon/hwmon5/power1_average",
+		"/sys/class/hwmon/hwmon6/device/power1_average",
+		"/sys/class/hwmon/hwmon7/power1_average",
+		"/sys/class/hwmon/hwmon8/device/power1_average",
+	};
+	static const long long expected_mw[] = {
+		12000, 42000, 1, 3000, 4000, 1000,
+	};
+	static const char *const expected_candidates[] = {
+		"/sys/class/hwmon/hwmon3/device/power1_average",
+		"/sys/class/hwmon/hwmon4/power1_average",
+		"/sys/class/hwmon/hwmon5/power1_average",
+		"/sys/class/hwmon/hwmon6/device/power1_average",
+		"/sys/class/hwmon/hwmon7/power1_average",
+		"/sys/class/hwmon/hwmon8/device/power1_average",
+		"/sys/class/hwmon/hwmon10/power1_average",
+	};
+	long long mw;
+
+	assert(fixture_init_power_sensor_subsystem() == 0);
+	assert(fixture_get_power_meter_count() == MAX_POWER_METERS);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		const char *label = fixture_get_power_meter_label(meter);
+
+		assert(fixture_has_power_meter(meter));
+		if (expected_labels[meter]) {
+			assert(label != NULL);
+			assert(strcmp(label, expected_labels[meter]) == 0);
+		} else {
+			/* No usable label: the column/probe layer falls back. */
+			assert(label == NULL);
+		}
+		assert(strcmp(fixture_get_power_meter_source_path(meter),
+			      expected_sources[meter]) == 0);
+		mw = -1;
+		assert(fixture_read_power_meter_mw(meter, &mw) == 0);
+		assert(mw == expected_mw[meter]);
+	}
+
+	assert(!fixture_has_power_meter(-1));
+	assert(!fixture_has_power_meter(MAX_POWER_METERS));
+	assert(fixture_get_power_meter_label(-1) == NULL);
+	assert(fixture_get_power_meter_label(MAX_POWER_METERS) == NULL);
+	assert(fixture_get_power_meter_source_path(-1) == NULL);
+	assert(fixture_get_power_meter_source_path(MAX_POWER_METERS) == NULL);
+	assert(fixture_read_power_meter_mw(-1, &mw) < 0);
+	assert(fixture_read_power_meter_mw(MAX_POWER_METERS, &mw) < 0);
+	assert(fixture_read_power_meter_mw(0, NULL) < 0);
+	/* Duplicate raw labels are preserved for the column layer to disambiguate. */
+	assert(strcmp(fixture_get_power_meter_label(0),
+		      fixture_get_power_meter_label(2)) == 0);
+
+	/* All matches stay candidates; only the first six become meter slots. */
+	assert(fixture_get_power_meter_candidate_count() == 7);
+	for (int index = 0; index < 7; index++) {
+		assert(strcmp(fixture_get_power_meter_candidate_path(index),
+			      expected_candidates[index]) == 0);
+	}
+	assert(fixture_get_power_meter_candidate_path(-1) == NULL);
+	assert(fixture_get_power_meter_candidate_path(7) == NULL);
+
+	/* A malformed value invalidates only that meter and recovers later. */
+	write_file("class/hwmon/hwmon4/power1_average", "bad\n");
+	assert(fixture_read_power_meter_mw(1, &mw) < 0);
+	assert(fixture_read_power_meter_mw(0, &mw) == 0 && mw == 12000);
+	write_file("class/hwmon/hwmon4/power1_average", "42000000\n");
+	assert(fixture_read_power_meter_mw(1, &mw) == 0 && mw == 42000);
+
+	fixture_close_power_sensor_subsystem();
+	assert(fixture_get_power_meter_count() == 0);
+	assert(!fixture_has_power_meter(0));
+	assert(fixture_get_power_meter_label(0) == NULL);
+	assert(fixture_get_power_meter_source_path(0) == NULL);
+	assert(fixture_get_power_meter_candidate_count() == 0);
+	assert(fixture_get_power_meter_candidate_path(0) == NULL);
 }
 
 int main(void)
@@ -350,6 +516,8 @@ int main(void)
 	setup_tree();
 	test_default_sensors_policy_decoupled_from_numa();
 	test_sensor_cap_and_invalid_reading();
+	test_power_meter_paths_labels_candidates_and_reads();
+	test_thermal_zone_missing_type_falls_back_to_zone_name();
 	cleanup_tree();
 	puts("temperature sensor tests passed");
 	return 0;

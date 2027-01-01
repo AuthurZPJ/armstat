@@ -28,6 +28,12 @@ static int max_reads;
 static int governor_reads;
 static int boost_reads;
 static int uncore_reads;
+static unsigned int uncore_read_mask;
+static int power_reads;
+static unsigned int power_fail_mask;
+static int temp_reads;
+static int temp_slot_count;
+static unsigned int temp_fail_mask;
 static int schedstat_reads;
 static int disable_refreshes;
 static int budget_calculations;
@@ -105,10 +111,45 @@ static int fixture_read_boost(int cpu, int *value)
 	return 0;
 }
 
-static int fixture_read_uncore(unsigned long long *value)
+static int fixture_read_uncore(int uid, unsigned long long *value)
 {
 	uncore_reads++;
-	*value = 1000000000;
+	if (uid >= 0 && uid < MAX_UNCORE_FREQS)
+		uncore_read_mask |= 1U << uid;
+	*value = 1000000000ULL + (unsigned long long)uid * 100000000ULL;
+	return 0;
+}
+
+static int fixture_read_power_meter(int index, long long *power_mw)
+{
+	power_reads++;
+	if (index < 0 || index >= MAX_POWER_METERS || !power_mw ||
+	    (power_fail_mask & (1U << index)))
+		return -1;
+	*power_mw = 100000LL + (long long)index * 1000LL;
+	return 0;
+}
+
+static int fixture_get_temp_slot_count(void)
+{
+	return temp_slot_count;
+}
+
+static int fixture_read_all_temps_checked(int *temps, unsigned int *valid_mask,
+					  int max_slots)
+{
+	temp_reads++;
+	if (!temps || !valid_mask || max_slots < 0 || max_slots > 16)
+		return -1;
+	*valid_mask = 0;
+	for (int i = 0; i < max_slots; i++)
+		temps[i] = 0;
+	for (int slot = 0; slot < max_slots && slot < temp_slot_count; slot++) {
+		if (temp_fail_mask & (1U << slot))
+			continue;
+		temps[slot] = 20000 + slot * 1000;
+		*valid_mask |= 1U << slot;
+	}
 	return 0;
 }
 
@@ -194,6 +235,9 @@ void fixture_diagnostic_collection(int enable);
 #define read_cpu_governor fixture_read_governor
 #define read_cpu_boost fixture_read_boost
 #define read_uncore_freq fixture_read_uncore
+#define read_power_meter_mw fixture_read_power_meter
+#define get_temp_slot_count fixture_get_temp_slot_count
+#define read_all_temps_checked fixture_read_all_temps_checked
 #define read_all_schedstat_cpu_runtime_checked fixture_read_schedstat
 #define read_all_proc_stat_cpu_idle_checked fixture_read_procstat
 #define read_all_proc_interrupts_cpu_counts_checked fixture_read_interrupts
@@ -224,6 +268,9 @@ void fixture_diagnostic_collection(int enable);
 #undef read_cpu_governor
 #undef read_cpu_boost
 #undef read_uncore_freq
+#undef read_power_meter_mw
+#undef get_temp_slot_count
+#undef read_all_temps_checked
 #undef read_all_schedstat_cpu_runtime_checked
 #undef read_all_proc_stat_cpu_idle_checked
 #undef read_all_proc_interrupts_cpu_counts_checked
@@ -271,6 +318,12 @@ static void reset_reads(void)
 {
 	current_reads = min_reads = max_reads = governor_reads = boost_reads = 0;
 	uncore_reads = schedstat_reads = disable_refreshes = budget_calculations = 0;
+	uncore_read_mask = 0;
+	power_reads = 0;
+	power_fail_mask = 0;
+	temp_reads = 0;
+	temp_slot_count = 0;
+	temp_fail_mask = 0;
 	slow_read_cost_us = idle_read_cost_us = 0;
 	config_failed = 0;
 }
@@ -345,6 +398,116 @@ static void test_frequency_dependency_and_fractional_slow_refresh(void)
 	fixture_free_sample_cache();
 }
 
+static void test_power_meter_slots_collected_independently(void)
+{
+	struct sys_snapshot snapshot = { .interval_delta_us = 1000 };
+
+	seed_cpus(1);
+	configure_view("power");
+	reset_reads();
+	assert(fixture_init_sample_cache(1) == 0);
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(power_reads == MAX_POWER_METERS);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		assert(snapshot.power_valid[meter]);
+		assert(snapshot.power_mw[meter] ==
+		       100000LL + (long long)meter * 1000LL);
+	}
+
+	/* A per-meter read failure clears only that slot. */
+	reset_reads();
+	power_fail_mask = (1U << 1) | (1U << 5);
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(power_reads == MAX_POWER_METERS);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		if (meter == 1 || meter == 5) {
+			assert(!snapshot.power_valid[meter]);
+			assert(snapshot.power_mw[meter] == 0);
+		} else {
+			assert(snapshot.power_valid[meter]);
+			assert(snapshot.power_mw[meter] ==
+			       100000LL + (long long)meter * 1000LL);
+		}
+	}
+
+	/* Recovery restores the failed slots on the next sample. */
+	power_fail_mask = 0;
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		assert(snapshot.power_valid[meter]);
+		assert(snapshot.power_mw[meter] ==
+		       100000LL + (long long)meter * 1000LL);
+	}
+
+	/* Selecting one meter still samples the platform-level slot set. */
+	configure_view("power00");
+	reset_reads();
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(power_reads == MAX_POWER_METERS);
+	assert(snapshot.power_valid[0] &&
+	       snapshot.power_mw[0] == 100000LL);
+
+	/* Without power fields the snapshot slots are cleared and not read. */
+	configure_view("summary_freq_mhz");
+	reset_reads();
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(power_reads == 0);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		assert(!snapshot.power_valid[meter]);
+		assert(snapshot.power_mw[meter] == 0);
+	}
+	fixture_free_sample_cache();
+}
+
+static void test_temperature_slots_collected_independently(void)
+{
+	struct sys_snapshot snapshot = { .interval_delta_us = 1000 };
+
+	seed_cpus(1);
+	configure_view("temp");
+	reset_reads();
+	temp_slot_count = 16;
+	assert(fixture_init_sample_cache(1) == 0);
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(temp_reads == 1);
+	assert(snapshot.temp_count == 16);
+	assert(snapshot.temp_valid_mask == 0xffffU);
+	for (int slot = 0; slot < 16; slot++)
+		assert(snapshot.temps[slot] == 20000 + slot * 1000);
+
+	/* A failed reading clears only its slot; other slots stay valid. */
+	temp_fail_mask = (1U << 0) | (1U << 15);
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(temp_reads == 2);
+	assert(snapshot.temp_count == 16);
+	assert(snapshot.temp_valid_mask == 0x7ffeU);
+	assert(snapshot.temps[0] == 0 && snapshot.temps[15] == 0);
+	assert(snapshot.temps[1] == 21000 && snapshot.temps[14] == 34000);
+
+	/* Selecting one slot still samples the platform-level slot set. */
+	temp_fail_mask = 0;
+	configure_view("temp0");
+	reset_reads();
+	temp_slot_count = 16;
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(temp_reads == 1);
+	assert(snapshot.temp_count == 16);
+	assert(snapshot.temp_valid_mask == 0xffffU);
+	assert(snapshot.temps[15] == 35000);
+
+	/* Without temperature fields the snapshot slots are cleared and not read. */
+	configure_view("summary_freq_mhz");
+	reset_reads();
+	temp_slot_count = 16;
+	fixture_collect_per_interval_data(&snapshot, 1000);
+	assert(temp_reads == 0);
+	assert(snapshot.temp_count == 0);
+	assert(snapshot.temp_valid_mask == 0);
+	for (int slot = 0; slot < 16; slot++)
+		assert(snapshot.temps[slot] == 0);
+	fixture_free_sample_cache();
+}
+
 static void test_diagnostic_full_state_budget_and_hotplug_reset(void)
 {
 	struct sys_snapshot snapshot = { .interval_delta_us = 1000 };
@@ -356,7 +519,14 @@ static void test_diagnostic_full_state_budget_and_hotplug_reset(void)
 	assert(fixture_init_sample_cache(4) == 0);
 	assert(min_reads == 4 && max_reads == 4 && governor_reads == 4 && boost_reads == 4);
 	fixture_collect_per_interval_data(&snapshot, 1000);
-	assert(current_reads == 4 && uncore_reads == 1 && schedstat_reads == 1);
+	assert(current_reads == 4 && uncore_reads == MAX_UNCORE_FREQS &&
+	       uncore_read_mask == (1U << MAX_UNCORE_FREQS) - 1U);
+	assert(schedstat_reads == 1);
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		assert(snapshot.uncore_freq_valid[uid]);
+		assert(snapshot.uncore_freq_hz[uid] ==
+		       1000000000ULL + (unsigned long long)uid * 100000000ULL);
+	}
 	assert(last_residency_mask == (1U << MAX_IDLE_STATES) - 1U);
 	assert(last_usage_mask == last_residency_mask);
 	assert(freq_fd_cap + idle_fd_cap == mock_budget);
@@ -490,7 +660,9 @@ static int fixture_policy_stat(const char *path, struct stat *st)
 #define read_cpu_boost fixture_backend_read_cpu_boost
 #define read_uncore_freq fixture_backend_read_uncore_freq
 #define has_uncore_freq_support fixture_backend_has_uncore_freq_support
+#define has_uncore_freq_uid fixture_backend_has_uncore_freq_uid
 #define get_uncore_freq_device_name fixture_backend_get_uncore_freq_device_name
+#define get_uncore_freq_device_name_uid fixture_backend_get_uncore_freq_device_name_uid
 #define get_uncore_freq_candidate_count fixture_backend_get_uncore_freq_candidate_count
 #define get_uncore_freq_candidate_device fixture_backend_get_uncore_freq_candidate_device
 #define get_cpufreq_probe_info fixture_backend_get_cpufreq_probe_info
@@ -523,13 +695,19 @@ int read_cpu_governor(int tracked_idx, char *governor, size_t len);
 /* Read CPU boost state (0/1), returns -1 if unavailable (tracked_idx) */
 int read_cpu_boost(int tracked_idx, int *boost);
 
-/* Read uncore frequency from devfreq cur_freq in Hz */
-int read_uncore_freq(unsigned long long *freq_hz);
+/* Read uncore frequency for UID slot from devfreq cur_freq in Hz */
+int read_uncore_freq(int uid, unsigned long long *freq_hz);
 
 /* Whether a readable devfreq cur_freq source was discovered */
 int has_uncore_freq_support(void);
 
-/* Return the discovered devfreq device name, or NULL if unavailable */
+/* Whether UID slot has a readable devfreq cur_freq source */
+int has_uncore_freq_uid(int uid);
+
+/* Return the discovered devfreq device name for UID, or NULL if unavailable */
+const char *get_uncore_freq_device_name_uid(int uid);
+
+/* Return the first available devfreq device name, or NULL if unavailable */
 const char *get_uncore_freq_device_name(void);
 int get_uncore_freq_candidate_count(void);
 const char *get_uncore_freq_candidate_device(int index);
@@ -562,7 +740,9 @@ void close_cpufreq(void);
 #undef read_cpu_boost
 #undef read_uncore_freq
 #undef has_uncore_freq_support
+#undef has_uncore_freq_uid
 #undef get_uncore_freq_device_name
+#undef get_uncore_freq_device_name_uid
 #undef get_uncore_freq_candidate_count
 #undef get_uncore_freq_candidate_device
 #undef get_cpufreq_probe_info
@@ -697,6 +877,85 @@ int fixture_fd_read_int(int fd, int *out);
 #undef open
 #undef clock_gettime
 
+static void test_uncore_uid_parsing_slots_and_reads(void)
+{
+	char path[] = "/tmp/armstat-uncore-test-XXXXXX";
+	unsigned long long value = 0;
+	int uid = -1;
+	int fd = mkstemp(path);
+
+	assert(fd >= 0);
+	assert(write(fd, "1800000000\n", 11) == 11);
+
+	/* ACPI UID parsing accepts two hex digits; out-of-slot UIDs stay candidates. */
+	assert(parse_hisi_uncore_uid("HISI04F1:00", &uid) == 1 && uid == 0);
+	assert(parse_hisi_uncore_uid("hisi04f1:03", &uid) == 1 && uid == 3);
+	assert(parse_hisi_uncore_uid("HISI04F1:0a", &uid) == 1 && uid == 10);
+	assert(parse_hisi_uncore_uid("HISI04F1:ff", &uid) == 1 && uid == 255);
+	assert(parse_hisi_uncore_uid("HISI04F1:100", &uid) == 0);
+	assert(parse_hisi_uncore_uid("HISI04F1:0g", &uid) == 0);
+	assert(parse_hisi_uncore_uid("HISI04F1:", &uid) == 0);
+	assert(parse_hisi_uncore_uid("uncore0", &uid) == 0);
+	assert(parse_hisi_uncore_uid(NULL, &uid) == 0);
+
+	/* Start from an empty UID map regardless of earlier discovery attempts. */
+	memset(uncore_freq_available, 0, sizeof(uncore_freq_available));
+	memset(uncore_freq_device, 0, sizeof(uncore_freq_device));
+	memset(uncore_freq_path, 0, sizeof(uncore_freq_path));
+	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
+		fixture_counter_init(&uncore_freq_cache[i]);
+	uncore_freq_fd_count = 0;
+
+	assert(!fixture_backend_has_uncore_freq_support());
+	assert(fixture_backend_get_uncore_freq_device_name() == NULL);
+	assert(!fixture_backend_has_uncore_freq_uid(0));
+	assert(!fixture_backend_has_uncore_freq_uid(-1));
+	assert(!fixture_backend_has_uncore_freq_uid(MAX_UNCORE_FREQS));
+	assert(fixture_backend_get_uncore_freq_device_name_uid(0) == NULL);
+	assert(fixture_backend_get_uncore_freq_device_name_uid(-1) == NULL);
+	assert(fixture_backend_get_uncore_freq_device_name_uid(
+		       MAX_UNCORE_FREQS) == NULL);
+	assert(fixture_backend_read_uncore_freq(0, &value) < 0);
+
+	/* HISI04F1 devices own their UID slot; invalid slots are ignored. */
+	assign_uncore_slot(0, "HISI04F1:00");
+	assign_uncore_slot(3, "HISI04F1:03");
+	assign_uncore_slot(1, NULL);
+	assign_uncore_slot(-1, "ignored");
+	assign_uncore_slot(MAX_UNCORE_FREQS, "ignored");
+	assert(fixture_backend_has_uncore_freq_support());
+	assert(fixture_backend_has_uncore_freq_uid(0));
+	assert(!fixture_backend_has_uncore_freq_uid(1));
+	assert(fixture_backend_has_uncore_freq_uid(3));
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(0),
+		      "HISI04F1:00") == 0);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name_uid(3),
+		      "HISI04F1:03") == 0);
+	assert(fixture_backend_get_uncore_freq_device_name_uid(1) == NULL);
+	assert(strcmp(fixture_backend_get_uncore_freq_device_name(),
+		      "HISI04F1:00") == 0);
+
+	/* Reads are keyed by UID; slot 1 points at the synthetic cur_freq file. */
+	assign_uncore_slot(1, "synthetic");
+	copy_cstring(uncore_freq_path[1], sizeof(uncore_freq_path[1]), path);
+	copy_cstring(uncore_freq_path[0], sizeof(uncore_freq_path[0]),
+		     "/nonexistent/armstat-uncore-00");
+	assert(fixture_backend_read_uncore_freq(1, &value) == 0);
+	assert(value == 1800000000ULL);
+	assert(fixture_backend_read_uncore_freq(0, &value) < 0);
+	assert(fixture_backend_read_uncore_freq(2, &value) < 0);
+	assert(fixture_backend_read_uncore_freq(1, NULL) < 0);
+
+	for (int i = 0; i < MAX_UNCORE_FREQS; i++)
+		fixture_counter_close(&uncore_freq_cache[i],
+				      &uncore_freq_fd_count);
+	memset(uncore_freq_available, 0, sizeof(uncore_freq_available));
+	memset(uncore_freq_device, 0, sizeof(uncore_freq_device));
+	memset(uncore_freq_path, 0, sizeof(uncore_freq_path));
+	assert(close(fd) == 0);
+	assert(unlink(path) == 0);
+}
+
 static void test_counter_missing_permission_backoff_and_reset(void)
 {
 	struct sysfs_counter_cache cache;
@@ -792,15 +1051,18 @@ int main(void)
 {
 	test_schedstat_failure_once_per_cycle_and_recovery();
 	test_frequency_dependency_and_fractional_slow_refresh();
+	test_power_meter_slots_collected_independently();
+	test_temperature_slots_collected_independently();
 	test_diagnostic_full_state_budget_and_hotplug_reset();
 	test_policy_sharing_failure_age_and_recovery();
 	test_time_budget_retains_credit_and_replaces_cpu_cap();
 	test_real_policy_identity_verification_and_replacement();
 	test_independent_policy_index_at_cpu_limit();
+	test_uncore_uid_parsing_slots_and_reads();
 	test_counter_missing_permission_backoff_and_reset();
 	test_counter_cached_ephemeral_recovery_and_cloexec();
 	test_fd_budget_reserves_runtime_space();
 	cleanup_cpu_inventory();
-	puts("sample collection tests: 10 cases passed");
+	puts("sample collection tests: 12 cases passed");
 	return 0;
 }

@@ -116,7 +116,6 @@ static const struct cli_long_option cli_long_options[] = {
 	{"pmu-events", CLI_ARG_REQUIRED, 'p'},
 	{"list", CLI_ARG_NONE, 'l'},
 	{"summary", CLI_ARG_NONE, 'S'},
-	{"joules", CLI_ARG_NONE, 'J'},
 	{"ipc", CLI_ARG_NONE, 'I'},
 	{"all", CLI_ARG_NONE, 'a'},
 	{"with-cpu", CLI_ARG_NONE, OPT_WITH_CPU},
@@ -186,6 +185,16 @@ static void set_numa_columns(int enable)
 		enable_cpu(1);
 }
 
+/*
+ * Uncore UID fields are selected through field overrides (the group has its
+ * own FIELD_GROUP_UNCORE mask), so the coarse frequency flag must not be
+ * toggled here: -H uncore must leave CPU/summary frequency columns alone.
+ */
+static void enable_uncore_group(int enable)
+{
+	(void)enable;
+}
+
 static void apply_all_columns(int enable);
 
 static const struct column_group_desc column_groups[] = {
@@ -204,8 +213,12 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_NUMA, set_numa_columns, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
 	{"freq", {"freq"},
-	 "Current frequency fields, including uncore frequency; implies CPU rows.",
+	 "Current frequency fields, including uncore UID fields; implies CPU rows.",
 	 FIELD_GROUP_FREQ, enable_freq, COLUMN_GROUP_ROW_NONE, 1,
+	 COLUMN_ALL_APPLY},
+	{"uncore", {"uncore", "uncore_freq"},
+	 "Summary uncore frequency fields by ACPI UID (HISI04F1:00..03); selects all UID fields.",
+	 FIELD_GROUP_UNCORE, enable_uncore_group, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{"freq-config", {"freq-config"},
 	 "Per-CPU minimum/maximum frequency, governor, and boost state; implies CPU rows.",
@@ -220,11 +233,11 @@ static const struct column_group_desc column_groups[] = {
 	 FIELD_GROUP_IDLE_USAGE, set_idle_usage_columns, COLUMN_GROUP_ROW_NONE,
 	 1, COLUMN_ALL_APPLY},
 	{"power", {"power"},
-	 "Summary power from the unique power meter source.",
+	 "Summary ACPI power meter fields (up to six meters; labels follow hwmon labels or power1..power6).",
 	 FIELD_GROUP_POWER, enable_power, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{"temp", {"temp"},
-	 "Summary temperature slots mapped from labeled sensors.",
+	 "Summary temperature sensor fields (up to 16 discovered sensors; labels follow sensor labels or temp1..temp16).",
 	 FIELD_GROUP_TEMP, enable_temp, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_APPLY},
 	{NULL, {"pmu"},
@@ -235,20 +248,12 @@ static const struct column_group_desc column_groups[] = {
 	 "Context-switch, interrupt, and per-CPU IRQ counts; implies CPU rows; -s irq is this group alias, use cpu_irq for the CPU field alone.",
 	 FIELD_GROUP_SYSSTAT, enable_sysstat, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
-	{"membw", {"membw", "mem"},
-	 "Memory bandwidth from the unique mem_bytes_read source; included by --all/-s all, omitted from common views.",
-	 FIELD_GROUP_MEMBW, enable_membw, COLUMN_GROUP_ROW_NONE, 0,
-	 COLUMN_ALL_APPLY},
 	{"ipc", {"ipc"},
 	 "Instructions per cycle from PMU cycles and instructions; implies CPU rows.",
 	 FIELD_GROUP_IPC, enable_ipc, COLUMN_GROUP_ROW_NONE, 1,
 	 COLUMN_ALL_APPLY},
-	{"energy", {"energy", "joules"},
-	 "Estimated interval energy from sampled power.",
-	 FIELD_GROUP_ENERGY, enable_energy, COLUMN_GROUP_ROW_NONE, 0,
-	 COLUMN_ALL_APPLY},
 	{NULL, {"all"},
-	 "Full view: all built-in fields and package rows (MemBW included); raw PMU events remain explicit.",
+	 "Full view: all built-in fields and package rows; raw PMU events remain explicit.",
 	 FIELD_GROUP_NONE, apply_all_columns, COLUMN_GROUP_ROW_NONE, 0,
 	 COLUMN_ALL_SKIP},
 };
@@ -300,19 +305,19 @@ static void print_help(FILE *out)
 	fprintf(out, "  armstat --with-cpu               common summary + common per-CPU rows\n");
 	fprintf(out, "  armstat -s idle                  utilization, LPI residency, busy bounds\n");
 	fprintf(out, "  armstat -s sysstat               sysstat counters + per-CPU IRQ\n");
-	fprintf(out, "  armstat -S -s freq               narrow summary only\n");
-	fprintf(out, "  armstat --all                    all registered fields + package rows (MemBW included)\n");
+	fprintf(out, "  armstat -S -s freq               frequency summary (plus exposed uncore UIDs)\n");
+	fprintf(out, "  armstat --all                    all registered fields + package rows\n");
 	fprintf(out, "  armstat -i 1 -n 5 -- ./bench     measure a command\n");
 	fprintf(out, "  armstat --list                   field/group metadata\n");
 	fprintf(out, "  armstat --probe                  platform capabilities\n");
 	fprintf(out, "\nSelection is declarative and order-independent:\n");
-	fprintf(out, "  - No -s: common summary (17 SUM fields); --with-cpu adds the 18 common CPU fields/rows.\n");
+	fprintf(out, "  - No -s: common summary (37 common SUM fields; absent sensors are hidden); --with-cpu adds the 18 common CPU fields/rows.\n");
 	fprintf(out, "  - Any -s/--show tokens form one union; -a/--all and -s all select every registered\n");
-	fprintf(out, "    field and package rows, including MemBW. Raw PMU stays explicit via -p/-I (or -s pmu).\n");
-	fprintf(out, "  - -J adds Energy; -I adds IPC + raw cycles/instructions; -p adds raw PMU events.\n");
+	fprintf(out, "    field and package rows. Raw PMU stays explicit via -p/-I (or -s pmu).\n");
+	fprintf(out, "  - -I adds IPC + raw cycles/instructions; -p adds raw PMU events.\n");
 	fprintf(out, "  - -S keeps summary-only fields and suppresses CPU/package rows.\n");
 	fprintf(out, "  - -H/--hide always subtracts, regardless of order; -H all leaves no output and fails\n");
-	fprintf(out, "    startup. Select a single metric with -s (e.g. -S -s energy) instead of -H all tricks.\n");
+	fprintf(out, "    startup. Select a single metric with -s (e.g. -S -s power00) instead of -H all tricks.\n");
 	fprintf(out, "  - Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage,\n");
 	fprintf(out, "    pmu, sysstat, ipc) add CPU rows. cpu alone is the CPU-only common shortcut.\n");
 	fprintf(out, "  - -c filters sampling resources and CPU-derived SUM, not just displayed rows.\n");
@@ -326,15 +331,14 @@ static void print_help(FILE *out)
 	fprintf(out, "                                Repeat headers every N samples (0 = startup/layout changes)\n");
 	fprintf(out, "  -c, --cpu <list>              Real CPU IDs/ranges (0,1,4-7 or 0..3), or core/package\n");
 	fprintf(out, "                                for one CPU per core/package; filters sampling and SUM\n");
-	fprintf(out, "  -B, --busy-source <src>       Busy/Idle source hint: auto, procstat, schedstat, task-clock\n");
+	fprintf(out, "  -B, --busy-source <src>       Busy/Idle source: auto (= procstat), procstat, schedstat (diagnostic), task-clock (alias)\n");
 	fprintf(out, "\nViews:\n");
 	fprintf(out, "  -S, --summary                 Summary-only (suppress CPU/package rows)\n");
-	fprintf(out, "  -a, --all                     Full view: all registered fields + package rows (MemBW included)\n");
+	fprintf(out, "  -a, --all                     Full view: all registered fields + package rows\n");
 	fprintf(out, "      --with-cpu                Add common CPU fields/rows to the selected view\n");
 	fprintf(out, "  -s, --show <items>            Select groups or exact field names (repeatable; union)\n");
 	fprintf(out, "  -H, --hide <items>            Hide groups or exact field names (always wins; -H all clears all)\n");
 	fprintf(out, "\nMetrics:\n");
-	fprintf(out, "  -J, --joules                  Add interval Energy (joules)\n");
 	fprintf(out, "  -I, --ipc                     Add IPC + raw cycles/instructions PMU columns\n");
 	fprintf(out, "  -p, --pmu-events <evts>       Show raw PMU counters (cycles+instructions also enable IPC)\n");
 	fprintf(out, "  -P, --no-perf                 Disable perf-backed PMU collection (conflicts with explicit PMU/IPC)\n");
@@ -359,14 +363,18 @@ static void print_help(FILE *out)
 	fprintf(out, "  - -s all includes CPU common and uncommon fields; --with-cpu adds only common CPU fields.\n");
 	fprintf(out, "  - -p cycles,instructions enables IPC while the requested raw PMU columns stay shown;\n");
 	fprintf(out, "    single-event or nonliteral lists do not compute IPC. -I supplies any missing pair event.\n");
-	fprintf(out, "  - -a/--all includes MemBW and package rows; default, -S, and --with-cpu omit MemBW.\n");
-	fprintf(out, "  - Narrow terminal: -S -s freq (typically under 80 columns), or -S -s freq,idle with\n");
-	fprintf(out, "    few LPI states; use -s/-H to choose fewer columns. Headers repeat to fit terminal height.\n");
+	fprintf(out, "  - -a/--all includes package rows; default, -S, and --with-cpu omit package rows.\n");
+	fprintf(out, "  - -s uncore or -s uncore_freq selects all uncore UID fields; -s uncore00 selects one UID.\n");
+	fprintf(out, "  - -s power selects all ACPI power meters; -s power00 selects one meter.\n");
+	fprintf(out, "  - -s temp selects all discovered temperature sensors (up to 16); -s temp0 selects one.\n");
+	fprintf(out, "  - Narrow terminal: -S -s summary_freq_mhz,busy_percent is reliable; -S -s freq stays\n");
+	fprintf(out, "    narrow only when few/no uncore UID columns are exposed. Use -s/-H to choose fewer columns.\n");
+	fprintf(out, "    Headers repeat to fit terminal height.\n");
 	fprintf(out, "  - Command mode measures one interval across command execution; stats go to stderr unless\n");
 	fprintf(out, "    -o is used, and the child keeps stdout. Use an explicit -- separator; cannot combine\n");
 	fprintf(out, "    with -i, -n, -D, --probe, or -l. With -f json/ndjson/csv, use -o FILE.\n");
 	fprintf(out, "  - -D cannot be combined with -i, -n, --probe, -l, non-text formats, or explicit IPC/PMU.\n");
-	fprintf(out, "  - --probe cannot be combined with -i, -n, -N, -J, -l, or non-text/json formats;\n");
+	fprintf(out, "  - --probe cannot be combined with -i, -n, -N, -l, or non-text/json formats;\n");
 	fprintf(out, "    -s/-H do not restrict discovery.\n");
 	fprintf(out, "  - --list is static metadata: accepts text/json and -o; ignores measurement/view options.\n");
 	fprintf(out, "  - --bundle writes interval evidence only (default NDJSON); conflicts with -o, --probe,\n");
@@ -374,7 +382,7 @@ static void print_help(FILE *out)
 	fprintf(out, "  - --require-complete requires interval mode (or --bundle) with bounded -n N (N > 0).\n");
 	fprintf(out, "  - --diagnostics=json writes JSON Lines to stderr and ends with a result event.\n");
 	fprintf(out, "  - Migration: --all is now the full view (-a) and --with-cpu is the common CPU view;\n");
-	fprintf(out, "    -H all no longer re-enables fields. MemBW is included by --all/-s all.\n");
+	fprintf(out, "    -H all no longer re-enables fields.\n");
 	fprintf(out, "  - Groups are case-insensitive and take precedence over stable IDs and aliases.\n");
 	fprintf(out, "  - Automation: -n defaults to unlimited; prefer -n N, -o FILE, and JSON/NDJSON captures.\n");
 	fprintf(out, "\nColumn groups (aliases):\n");
@@ -454,7 +462,7 @@ void list_counters(void)
 	printf("Group names are case-insensitive. cpu alone selects its usual live metrics.\n");
 	printf("--cpu accepts real CPU IDs/ranges (e.g. 0,1,4-7 or 0..3) or core/package for one CPU per core/package.\n");
 	printf("Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc) add CPU rows; -S suppresses CPU/package rows and keeps summary-only fields.\n");
-	printf("-a/--all and -s all select all registered fields and package rows, including MemBW; raw PMU stays explicit (-p/-I or -s pmu).\n");
+	printf("-a/--all and -s all select all registered fields and package rows; raw PMU stays explicit (-p/-I or -s pmu).\n");
 	printf("\nExact fields (* = default common; stable ID; scope; type; unit; text label; JSON key; groups):\n");
 	for (int i = 0; i < field_count; i++) {
 		format_list_groups(fields[i].group_mask, groups, sizeof(groups));
@@ -576,13 +584,13 @@ static void print_list_json_path(FILE *out, const struct field_desc *field)
 
 static const char *const list_json_notes[] = {
 	"Groups are case-insensitive and take precedence over stable field IDs and aliases.",
-	"Selections are declarative and order-independent: repeated -s tokens form one union, -a/--all and -s all select all registered fields and package rows (MemBW included), --with-cpu adds common CPU fields/rows, -S suppresses CPU/package rows and keeps summary-only fields, and -H/--hide always subtracts (including -H all, which leaves no output); raw PMU remains explicit via -p/-I or -s pmu. Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc) add CPU rows.",
+	"Selections are declarative and order-independent: repeated -s tokens form one union, -a/--all and -s all select all registered fields and package rows, --with-cpu adds common CPU fields/rows, -S suppresses CPU/package rows and keeps summary-only fields, and -H/--hide always subtracts (including -H all, which leaves no output); raw PMU remains explicit via -p/-I or -s pmu. Groups that select CPU rows (cpu, core, numa, freq, freq-config, idle, idle-usage, pmu, sysstat, ipc) add CPU rows.",
 	"Field availability lists special platform prerequisites; null means no special source requirement, but transient read failures can still yield null values.",
 	"Selected fields can still be unavailable for an interval; unavailable values are null in JSON and empty cells in CSV.",
 	"Raw PMU counters are selected with -p/--pmu-events, -I/--ipc, or explicit -s pmu. Counts are scaled interval deltas; summary counts require all selected CPUs; optional events depend on CPU PMU support.",
 	"JSON paths are relative to one interval object. CSV PMU columns are pmu.<event> for summary-only output and summary.pmu.<event> or cpu.pmu.<event> for mixed output.",
-	"included_in_all marks groups selected by -a/--all and -s all; opt_in marks groups that remain explicit even in the full view. membw is included in all; pmu stays opt-in and raw events need -p/-I (or -s pmu).",
-	"common marks fields in the default common view: default/-S show common SUM fields, --with-cpu adds common CPU fields, and -a/--all and -s all include every registered field (including MemBW) and package rows while raw PMU remains explicit via -p/-I.",
+	"included_in_all marks groups selected by -a/--all and -s all; opt_in marks groups that remain explicit even in the full view. pmu stays opt-in and raw events need -p/-I (or -s pmu).",
+	"common marks fields in the default common view: default/-S show common SUM fields, --with-cpu adds common CPU fields, and -a/--all and -s all include every registered field and package rows while raw PMU remains explicit via -p/-I.",
 	"Schema versions: interval exports 9, probe 2, list 2, diagnostics 1, evidence manifest 1.",
 };
 
@@ -747,8 +755,6 @@ static void select_view_fields(void)
 		if (field_is_hidden_by_override(i))
 			continue;
 		if ((fields[i].group_mask & FIELD_GROUP_IPC) && !is_ipc_enabled())
-			continue;
-		if ((fields[i].group_mask & FIELD_GROUP_MEMBW) && !is_membw_enabled())
 			continue;
 		set_field_override_by_index(i, 1, 1);
 	}
@@ -1092,7 +1098,7 @@ static int apply_field_token(const char *token, int enable)
 		 * - Show/whitelist mode still needs the coarse group flag so the
 		 *   data source gets sampled.
 		 * - Hide/blacklist mode must not clear the group flag, otherwise
-		 *   hiding a single field such as "uncore_freq" would also hide
+		 *   hiding a single field such as "uncore00" would also hide
 		 *   its sibling current-frequency fields.
 		 */
 		if (enable)
@@ -1219,12 +1225,11 @@ struct cli_parse_state {
 	int iterations_option_seen;
 	int header_option_seen;
 	int explicit_perf_requested;
-	int energy_requested;
 	int show_option_seen;
 	int summary_mode;
 	int with_cpu;
-	uint64_t show_fields;
-	uint64_t hide_fields;
+	field_mask_t show_fields;
+	field_mask_t hide_fields;
 	int show_all;
 	int cpu_shortcut;
 	int cpu_row_requested;
@@ -1251,50 +1256,51 @@ static void reset_cli_selection_state(const struct armstat_options *opts)
 	clear_row_hide_overrides();
 }
 
-static uint64_t all_field_mask(void)
+static field_mask_t all_field_mask(void)
 {
 	int count = get_field_count();
 
-	return count >= 64 ? UINT64_MAX : ((1ULL << count) - 1);
+	return count >= MAX_FIELDS ? FIELD_MASK_ALL :
+	       (FIELD_MASK_BIT(count) - 1);
 }
 
-static uint64_t scope_field_mask(enum field_scope scope)
+static field_mask_t scope_field_mask(enum field_scope scope)
 {
 	struct field_desc *fields = get_all_fields();
 	int count = get_field_count();
-	uint64_t mask = 0;
+	field_mask_t mask = 0;
 
 	for (int i = 0; i < count; i++) {
 		if (fields[i].scope == scope)
-			mask |= 1ULL << i;
+			mask |= FIELD_MASK_BIT(i);
 	}
 	return mask;
 }
 
-static uint64_t common_field_mask(enum field_scope scope)
+static field_mask_t common_field_mask(enum field_scope scope)
 {
 	struct field_desc *fields = get_all_fields();
 	int count = get_field_count();
-	uint64_t mask = 0;
+	field_mask_t mask = 0;
 
 	for (int i = 0; i < count; i++) {
 		if (fields[i].common && fields[i].scope == scope)
-			mask |= 1ULL << i;
+			mask |= FIELD_MASK_BIT(i);
 	}
 	return mask;
 }
 
-static uint64_t group_field_bits(unsigned int group_mask)
+static field_mask_t group_field_bits(unsigned int group_mask)
 {
 	struct field_desc *fields = get_all_fields();
 	int count = get_field_count();
-	uint64_t mask = 0;
+	field_mask_t mask = 0;
 
 	if (group_mask == FIELD_GROUP_NONE)
 		return 0;
 	for (int i = 0; i < count; i++) {
 		if (fields[i].group_mask & group_mask)
-			mask |= 1ULL << i;
+			mask |= FIELD_MASK_BIT(i);
 	}
 	return mask;
 }
@@ -1343,7 +1349,7 @@ static int record_show_token(const char *token, struct cli_parse_state *state)
 		if (exact_id ? strcmp(fields[i].id, token) != 0 :
 		    !field_matches_token(&fields[i], token))
 			continue;
-		state->show_fields |= 1ULL << i;
+		state->show_fields |= FIELD_MASK_BIT(i);
 		if (fields[i].group_mask & FIELD_GROUP_IPC) {
 			state->ipc_selection_explicit = 1;
 			state->explicit_perf_requested = 1;
@@ -1411,7 +1417,7 @@ static int record_hide_token(const char *token, struct cli_parse_state *state)
 		if (exact_id ? strcmp(fields[i].id, token) != 0 :
 		    !field_matches_token(&fields[i], token))
 			continue;
-		state->hide_fields |= 1ULL << i;
+		state->hide_fields |= FIELD_MASK_BIT(i);
 		matched = 1;
 	}
 	if (!matched) {
@@ -1524,12 +1530,6 @@ static int handle_show_option(struct armstat_options *opts,
 	return record_column_list(arg, 1, state);
 }
 
-static void handle_joules_option(struct cli_parse_state *state)
-{
-	state->energy_requested = 1;
-	reset_energy();
-}
-
 static void handle_ipc_option(struct armstat_options *opts,
 			      struct cli_parse_state *state)
 {
@@ -1583,7 +1583,6 @@ static int short_option_is_valid(int code)
 	case 'a':
 	case 'd':
 	case 'l':
-	case 'J':
 	case 'I':
 	case 'P':
 	case 'v':
@@ -1663,7 +1662,7 @@ static const char *suggest_long_option(const char *normalized,
 
 static int suggest_short_option(int code)
 {
-	static const char valid[] = "inNcBoqDSadlJIPvHhfsp";
+	static const char valid[] = "inNcBoqDSadlIPvHhfsp";
 
 	if (!isalpha((unsigned char)code))
 		return 0;
@@ -1759,9 +1758,6 @@ static int dispatch_cli_option(int code, const char *value,
 		return 0;
 	case 'l':
 		opts->list_counters = 1;
-		return 0;
-	case 'J':
-		handle_joules_option(state);
 		return 0;
 	case 'I':
 		handle_ipc_option(opts, state);
@@ -2014,11 +2010,10 @@ static int validate_mode_conflicts(const struct armstat_options *opts,
 		return -1;
 	}
 	if (opts->probe_only && (state->interval_option_seen ||
-	    state->iterations_option_seen || state->header_option_seen ||
-	    state->energy_requested)) {
+	    state->iterations_option_seen || state->header_option_seen)) {
 		diag_error("cli.probe_conflict",
-			   "run --probe without -i, -n, -N, or -J",
-			   "--probe cannot be combined with -i, -n, -N, or -J");
+			   "run --probe without -i, -n, or -N",
+			   "--probe cannot be combined with -i, -n, or -N");
 		return -1;
 	}
 	if (opts->probe_only && opts->format != FORMAT_TEXT &&
@@ -2082,7 +2077,7 @@ static int validate_mode_conflicts(const struct armstat_options *opts,
  *
  * -s tokens are a union; -a/--all and -s all select every registered field
  * plus package rows; --with-cpu adds common CPU fields/rows; -S keeps only
- * summary-scope fields; -J/-I/-p add metrics; and -H always subtracts last.
+ * summary-scope fields; -I/-p add metrics; and -H always subtracts last.
  * Raw PMU columns remain controlled by -p/-I (or explicit -s pmu).
  */
 static int resolve_column_selection(struct armstat_options *opts,
@@ -2090,9 +2085,9 @@ static int resolve_column_selection(struct armstat_options *opts,
 {
 	struct field_desc *fields = get_all_fields();
 	int field_count = get_field_count();
-	uint64_t all_fields = all_field_mask();
-	uint64_t hidden = state->hide_fields;
-	uint64_t selected = 0;
+	field_mask_t all_fields = all_field_mask();
+	field_mask_t hidden = state->hide_fields;
+	field_mask_t selected = 0;
 	int raw_pmu_requested;
 	int raw_pmu_visible;
 	int explicit_selection;
@@ -2106,9 +2101,7 @@ static int resolve_column_selection(struct armstat_options *opts,
 	int want_power = 0;
 	int want_temp = 0;
 	int want_sysstat = 0;
-	int want_membw = 0;
 	int want_ipc = 0;
-	int want_energy = 0;
 	int want_core = 0;
 	int want_numa = 0;
 	int want_package = 0;
@@ -2134,8 +2127,6 @@ static int resolve_column_selection(struct armstat_options *opts,
 		selected |= common_field_mask(FIELD_SCOPE_CPU);
 	if (state->with_cpu && !opts->summary_mode)
 		selected |= common_field_mask(FIELD_SCOPE_CPU);
-	if (state->energy_requested)
-		selected |= group_field_bits(FIELD_GROUP_ENERGY);
 	if (opts->ipc_requested || state->ipc_requested)
 		selected |= group_field_bits(FIELD_GROUP_IPC);
 
@@ -2163,7 +2154,7 @@ static int resolve_column_selection(struct armstat_options *opts,
 		package_rows = 1;
 
 	for (int i = 0; i < field_count; i++) {
-		uint64_t bit = 1ULL << i;
+		field_mask_t bit = FIELD_MASK_BIT(i);
 		unsigned int group_mask;
 
 		if (!(selected & bit))
@@ -2185,12 +2176,8 @@ static int resolve_column_selection(struct armstat_options *opts,
 			want_temp = 1;
 		if (group_mask & FIELD_GROUP_SYSSTAT)
 			want_sysstat = 1;
-		if (group_mask & FIELD_GROUP_MEMBW)
-			want_membw = 1;
 		if (group_mask & FIELD_GROUP_IPC)
 			want_ipc = 1;
-		if (group_mask & FIELD_GROUP_ENERGY)
-			want_energy = 1;
 		if (group_mask & FIELD_GROUP_CORE)
 			want_core = 1;
 		if (group_mask & FIELD_GROUP_NUMA)
@@ -2215,17 +2202,15 @@ static int resolve_column_selection(struct armstat_options *opts,
 	enable_temp(want_temp);
 	enable_pmu(raw_pmu_visible);
 	enable_sysstat(want_sysstat);
-	enable_membw(want_membw);
 	enable_package(want_package);
 	enable_core(want_core);
 	enable_numa(want_numa);
 	enable_ipc(want_ipc);
-	enable_energy(want_energy);
 	set_section_package_output(package_rows);
 
 	for (int i = 0; i < field_count; i++) {
 		const struct field_desc *field = &fields[i];
-		uint64_t bit = 1ULL << i;
+		field_mask_t bit = FIELD_MASK_BIT(i);
 
 		if (!(selected & bit) ||
 		    !field_series_is_idle_state(field->series) ||
@@ -2238,7 +2223,8 @@ static int resolve_column_selection(struct armstat_options *opts,
 			show_idle_state[field->series_index] = 1;
 	}
 	for (int i = 0; i < field_count; i++)
-		set_field_override_by_index(i, (selected & (1ULL << i)) != 0, 1);
+		set_field_override_by_index(i,
+			(selected & FIELD_MASK_BIT(i)) != 0, 1);
 
 	if (want_idle || want_idle_usage)
 		enable_cpuidle(1);

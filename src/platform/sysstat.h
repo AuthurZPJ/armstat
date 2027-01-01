@@ -59,8 +59,8 @@ int sysstat_parse_interrupts_header(const char *line, int *cpu_ids,
  * Parse one /proc/interrupts line.
  * Returns 0 when a complete per-CPU count row was parsed into counts (one
  * entry per header CPU column), 1 when the line is not a complete per-CPU row
- * and should be ignored (including ERR/MIS global rows), or -1 on counter
- * overflow/invalid arguments.
+ * and should be ignored (including ARM64 Err and x86 ERR/MIS global rows), or
+ * -1 on counter overflow/invalid arguments.
  */
 int sysstat_parse_interrupts_line(const char *line, int cpu_count,
 				  unsigned long long *counts);

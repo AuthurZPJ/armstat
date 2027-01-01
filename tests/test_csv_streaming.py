@@ -28,10 +28,22 @@ def secure_temp_path(suffix: str) -> Path:
 def generate_summary_csv(num_samples: int) -> Path:
     """Generate a test summary CSV file."""
     path = secure_temp_path(".csv")
+    temp_columns = ",".join(f"temp{index}" for index in range(16))
+    temp_values = ",".join(f"{45.0 + index:.2f}" for index in range(16))
     with path.open("w") as f:
-        f.write("schema_version,interval,timestamp,timestamp_iso,Scope,freq,uncore_freq,busy_percent,idle_percent,temp0,temp1\n")
+        f.write(
+            "schema_version,interval,timestamp,timestamp_iso,Scope,freq,"
+            "uncore00,power00,power01,power02,power03,power04,power05,"
+            f"busy_percent,idle_percent,{temp_columns}\n"
+        )
         for i in range(1, num_samples + 1):
-            f.write(f"9,{i},1774665600,2026-03-28T10:40:00+0800,SUM,2200.00,1600.00,50.00,50.00,45.00,46.00\n")
+            powers = ",".join(
+                f"{100000.0 + i + index:.2f}" for index in range(6)
+            )
+            f.write(
+                f"9,{i},1774665600,2026-03-28T10:40:00+0800,SUM,2200.00,"
+                f"1600.00,{powers},50.00,50.00,{temp_values}\n"
+            )
     return path
 
 
@@ -76,6 +88,22 @@ def test_summary_csv_streaming():
         # Verify correctness
         assert len(series1.rows) == 10000, f"Expected 10000 rows, got {len(series1.rows)}"
         assert len(series2.rows) == 101, f"Expected 101 rows (100-200 inclusive), got {len(series2.rows)}"
+        assert [
+            field for field in series1.numeric_fields
+            if field.startswith("power")
+        ] == [f"power{index:02d}" for index in range(6)]
+        assert [
+            field for field in series1.numeric_fields
+            if field.startswith("temp")
+        ] == [f"temp{index}" for index in range(16)]
+        assert float(series2.rows[0]["power00"]) == 100100.0
+        assert float(series2.rows[0]["power05"]) == 100105.0
+        assert float(series2.rows[0]["temp0"]) == 45.0
+        assert float(series2.rows[0]["temp4"]) == 49.0
+        assert float(series2.rows[0]["temp15"]) == 60.0
+        assert plot_sum.resolve_preset(series1, "temp")[0] == [
+            f"temp{index}" for index in range(16)
+        ]
         
         # Verify memory reduction
         reduction = (mem1 - mem2) / mem1 * 100
@@ -86,6 +114,79 @@ def test_summary_csv_streaming():
             
     finally:
         csv_path.unlink()
+
+
+def test_summary_csv_legacy_power_alias():
+    """A legacy power column canonicalizes to power00."""
+    path = secure_temp_path(".csv")
+    try:
+        path.write_text(
+            "schema_version,interval,timestamp,timestamp_iso,Scope,"
+            "freq,power\n"
+            "9,1,1774665600,2026-03-28T10:40:00+0800,SUM,2200.00,100000.00\n",
+            encoding="utf-8",
+        )
+        series = plot_sum.load_summary_series(path, fields=["power_mw"])
+        assert series.numeric_fields == ["power00"]
+        assert series.rows[0]["power00"] == "100000.00"
+        assert plot_sum.resolve_preset(series, "power")[0] == ["power00"]
+    finally:
+        path.unlink()
+
+
+def test_summary_csv_legacy_temp_aliases():
+    """Legacy vdie/temp_vdie headers canonicalize to temp0..temp3."""
+    path = secure_temp_path(".csv")
+    try:
+        path.write_text(
+            "schema_version,interval,timestamp,timestamp_iso,Scope,"
+            "freq,vdie0,temp_vdie1,temp_vdie3,temp4,temp15\n"
+            "9,1,1774665600,2026-03-28T10:40:00+0800,SUM,"
+            "2200.00,40.00,41.00,43.00,44.00,55.00\n",
+            encoding="utf-8",
+        )
+        series = plot_sum.load_summary_series(path)
+        assert series.numeric_fields == [
+            "freq", "temp0", "temp1", "temp3", "temp4", "temp15"
+        ]
+        assert series.rows[0]["temp0"] == "40.00"
+        assert series.rows[0]["temp1"] == "41.00"
+        assert series.rows[0]["temp3"] == "43.00"
+        assert series.rows[0]["temp15"] == "55.00"
+        assert plot_sum.resolve_preset(series, "temp")[0] == [
+            "temp0", "temp1", "temp3", "temp4", "temp15"
+        ]
+        projected = plot_sum.load_summary_series(
+            path, fields=["vdie0", "temp_vdie3"]
+        )
+        assert projected.numeric_fields == ["temp0", "temp3"]
+        assert projected.rows[0]["temp0"] == "40.00"
+        assert projected.rows[0]["temp3"] == "43.00"
+    finally:
+        path.unlink()
+
+
+def test_summary_csv_legacy_mem_bw_header():
+    """A legacy mem_bw column stays a raw field, not a canonical metric."""
+    path = secure_temp_path(".csv")
+    try:
+        path.write_text(
+            "schema_version,interval,timestamp,timestamp_iso,Scope,"
+            "freq,mem_bw\n"
+            "9,1,1774665600,2026-03-28T10:40:00+0800,SUM,"
+            "2200.00,1234.50\n",
+            encoding="utf-8",
+        )
+        series = plot_sum.load_summary_series(path)
+        assert series.numeric_fields == ["freq", "mem_bw"]
+        assert series.rows[0]["mem_bw"] == "1234.50"
+        assert plot_sum.field_list_label("mem_bw") == "mem_bw"
+        panels, skipped = plot_sum.build_summary_overview(series)
+        assert panels == [["freq"]]
+        assert skipped == ["Power", "Temp", "IPC", "Busy%"]
+        assert plot_sum.resolve_preset(series, "freq")[0] == ["freq"]
+    finally:
+        path.unlink()
 
 
 def test_cpu_csv_streaming():
@@ -207,6 +308,9 @@ if __name__ == "__main__":
     
     try:
         test_summary_csv_streaming()
+        test_summary_csv_legacy_power_alias()
+        test_summary_csv_legacy_temp_aliases()
+        test_summary_csv_legacy_mem_bw_header()
         test_cpu_csv_streaming()
         test_json_range_streaming()
         test_json_cpu_projection_memory()

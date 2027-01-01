@@ -2,10 +2,11 @@
 /*
  * power_sensor.c - Platform power and temperature sensor access
  *
- * Power expects one hwmon "power_meter"/power1_average source.
+ * Power discovers up to six hwmon "power_meter"/power1_average sources.
  *
  * Temperature discovery always uses labeled thermal_zoneN/temp and hwmon
- * tempN_input sensors, independent of NUMA topology.
+ * tempN_input sensors, independent of NUMA topology, and exposes up to 16
+ * summary slots labeled from the discovered sensor labels.
  *
  * Temperatures are reported only as platform sensor slots, never per CPU.
  * The current platform does not expose reliable per-core power telemetry
@@ -28,14 +29,17 @@
 #include "sysfs_util.h"
 
 #define POWER_METER_NAME "power_meter"
-#define PACKAGE_POWER_FILE "power1_average"
-#define MAX_TEMP_SENSORS 16
+#define POWER_METER_FILE "power1_average"
+#define POWER_METER_LABEL_FILE "power1_label"
 #define TEMP_LABEL_LEN 160
 #define TEMP_SOURCE_LEN 16
+#define POWER_LABEL_LEN 160
 
 struct power_info {
 	char sensor_path[POWER_SYSFS_PATH_LEN];
-	int is_microwatts;
+	char label[POWER_LABEL_LEN];
+	int hwmon_index;
+	int fd;
 };
 
 struct temp_info {
@@ -46,11 +50,10 @@ struct temp_info {
 	int fd;
 };
 
-static struct power_info package_power_sensor;
-static int package_power_available;
-static int package_power_candidate_count;
-static char package_power_candidate_paths[POWER_MAX_CANDIDATES][POWER_SYSFS_PATH_LEN];
-static int package_power_fd = -1;
+static struct power_info power_meters[MAX_POWER_METERS];
+static int power_meter_count;
+static int power_meter_candidate_count;
+static char power_meter_candidate_paths[POWER_MAX_CANDIDATES][POWER_SYSFS_PATH_LEN];
 
 static struct temp_info temp_sensors[MAX_TEMP_SENSORS];
 static int temp_slot_count;
@@ -78,12 +81,12 @@ static void trim_label(char *text)
 
 static void reset_sensor_state(void)
 {
-	if (package_power_fd >= 0) {
-		close(package_power_fd);
-		package_power_fd = -1;
+	for (int i = 0; i < MAX_POWER_METERS; i++) {
+		if (power_meters[i].fd >= 0)
+			close(power_meters[i].fd);
+		memset(&power_meters[i], 0, sizeof(power_meters[i]));
+		power_meters[i].fd = -1;
 	}
-
-	memset(&package_power_sensor, 0, sizeof(package_power_sensor));
 
 	for (int i = 0; i < MAX_TEMP_SENSORS; i++) {
 		if (temp_sensors[i].fd >= 0)
@@ -92,9 +95,10 @@ static void reset_sensor_state(void)
 		temp_sensors[i].fd = -1;
 	}
 
-	package_power_available = 0;
-	package_power_candidate_count = 0;
-	memset(package_power_candidate_paths, 0, sizeof(package_power_candidate_paths));
+	power_meter_count = 0;
+	power_meter_candidate_count = 0;
+	memset(power_meter_candidate_paths, 0,
+	       sizeof(power_meter_candidate_paths));
 	temp_slot_count = 0;
 	temp_sensor_count = 0;
 	temp_slot_mask = 0;
@@ -139,35 +143,132 @@ static int read_cached_sensor_int(int *fd, const char *path, int *value)
 	return 0;
 }
 
-static int read_package_power_value(long long *power_mw)
+static int read_power_meter_value(int index, long long *power_mw)
 {
 	unsigned long long raw = 0;
 	long long value;
 
-	if (!power_mw || !package_power_available)
+	if (!power_mw || index < 0 || index >= power_meter_count ||
+	    !power_meters[index].sensor_path[0])
 		return -1;
 
-	if (read_cached_sensor_ull(&package_power_fd,
-				   package_power_sensor.sensor_path, &raw) < 0)
+	if (read_cached_sensor_ull(&power_meters[index].fd,
+				   power_meters[index].sensor_path, &raw) < 0)
 		return -1;
 	if (raw > LLONG_MAX)
 		return -1;
 
-	value = (long long)raw;
-	if (package_power_sensor.is_microwatts)
-		value /= 1000;
+	/* hwmon powerN_average is in microwatts; report milliwatts. */
+	value = (long long)(raw / 1000);
 
 	*power_mw = value;
 	return 0;
 }
 
-static int discover_package_power_sensor(void)
+static int parse_hwmon_index(const char *name)
 {
+	char *end;
+	long value;
+
+	if (!name || strncmp(name, "hwmon", 5) != 0 ||
+	    !isdigit((unsigned char)name[5]))
+		return -1;
+	errno = 0;
+	value = strtol(name + 5, &end, 10);
+	if (errno == ERANGE || end == name + 5 || *end != '\0' ||
+	    value < 0 || value > INT_MAX)
+		return -1;
+	return (int)value;
+}
+
+struct power_candidate {
+	char path[POWER_SYSFS_PATH_LEN];
+	char label[POWER_LABEL_LEN];
+	int hwmon_index;
+};
+
+static int compare_power_candidates(const void *left, const void *right)
+{
+	const struct power_candidate *a = left;
+	const struct power_candidate *b = right;
+
+	if (a->hwmon_index != b->hwmon_index)
+		return a->hwmon_index < b->hwmon_index ? -1 : 1;
+	return strcmp(a->path, b->path);
+}
+
+/*
+ * Keep the lowest-index candidates in sorted order while scanning the
+ * directory. readdir() order is arbitrary, and hwmon numbering is numeric
+ * (hwmon2 sorts before hwmon10), so the first POWER_MAX_CANDIDATES entries
+ * seen cannot simply be sorted afterwards.
+ */
+static void insert_power_candidate(struct power_candidate *candidates,
+				   int *stored,
+				   const struct power_candidate *candidate)
+{
+	int pos;
+
+	if (*stored < POWER_MAX_CANDIDATES) {
+		pos = (*stored)++;
+	} else {
+		if (compare_power_candidates(candidate,
+					     &candidates[*stored - 1]) >= 0)
+			return;
+		pos = *stored - 1;
+	}
+	while (pos > 0 &&
+	       compare_power_candidates(candidate, &candidates[pos - 1]) < 0) {
+		candidates[pos] = candidates[pos - 1];
+		pos--;
+	}
+	candidates[pos] = *candidate;
+}
+
+static int read_power_label_path(const char *path, char *label,
+				 size_t label_len)
+{
+	char *text;
+
+	if (!sysfs_path_exists(path))
+		return 0;
+	text = sysfs_read_str(path, label, label_len);
+	if (!text || !*text)
+		return 0;
+	trim_label(label);
+	return label[0] != '\0';
+}
+
+static int read_power_meter_label(const char *hwmon_name, char *label,
+				  size_t label_len)
+{
+	char path[POWER_SYSFS_PATH_LEN];
+
+	if (!label || label_len == 0)
+		return 0;
+	label[0] = '\0';
+
+	snprintf(path, sizeof(path), "/sys/class/hwmon/%s/%s",
+		 hwmon_name, POWER_METER_LABEL_FILE);
+	if (read_power_label_path(path, label, label_len))
+		return 1;
+	snprintf(path, sizeof(path), "/sys/class/hwmon/%s/device/%s",
+		 hwmon_name, POWER_METER_LABEL_FILE);
+	if (read_power_label_path(path, label, label_len))
+		return 1;
+	label[0] = '\0';
+	return 0;
+}
+
+static int discover_power_meters(void)
+{
+	struct power_candidate candidates[POWER_MAX_CANDIDATES];
+	int stored = 0;
+	int total = 0;
 	DIR *hwmon_dir;
 	struct dirent *entry;
 	char name_path[POWER_SYSFS_PATH_LEN];
 	char power_path[POWER_SYSFS_PATH_LEN];
-	char matched_path[POWER_SYSFS_PATH_LEN] = "";
 	char name_buf[256];
 	char *name;
 
@@ -176,7 +277,11 @@ static int discover_package_power_sensor(void)
 		return -1;
 
 	while ((entry = readdir(hwmon_dir)) != NULL) {
-		if (strncmp(entry->d_name, "hwmon", 5) != 0)
+		int hwmon_index = parse_hwmon_index(entry->d_name);
+		int direct_exists;
+		struct power_candidate candidate;
+
+		if (hwmon_index < 0)
 			continue;
 
 		snprintf(name_path, sizeof(name_path),
@@ -189,28 +294,48 @@ static int discover_package_power_sensor(void)
 			continue;
 
 		snprintf(power_path, sizeof(power_path),
-			 "/sys/class/hwmon/%s/%s", entry->d_name, PACKAGE_POWER_FILE);
-		if (!sysfs_path_exists(power_path))
+			 "/sys/class/hwmon/%s/%s", entry->d_name,
+			 POWER_METER_FILE);
+		direct_exists = sysfs_path_exists(power_path);
+		if (!direct_exists) {
+			snprintf(power_path, sizeof(power_path),
+				 "/sys/class/hwmon/%s/device/%s",
+				 entry->d_name, POWER_METER_FILE);
+		}
+		if (!direct_exists && !sysfs_path_exists(power_path))
 			continue;
 
-		if (package_power_candidate_count < POWER_MAX_CANDIDATES)
-			copy_cstring(package_power_candidate_paths[
-				     package_power_candidate_count],
-				     POWER_SYSFS_PATH_LEN, power_path);
-		package_power_candidate_count++;
-		if (package_power_candidate_count == 1)
-			copy_cstring(matched_path, sizeof(matched_path), power_path);
+		copy_cstring(candidate.path, sizeof(candidate.path), power_path);
+		candidate.label[0] = '\0';
+		read_power_meter_label(entry->d_name, candidate.label,
+				       sizeof(candidate.label));
+		candidate.hwmon_index = hwmon_index;
+		insert_power_candidate(candidates, &stored, &candidate);
+		total++;
 	}
 
 	closedir(hwmon_dir);
-	if (package_power_candidate_count != 1)
+	if (stored <= 0)
 		return -1;
 
-	copy_cstring(package_power_sensor.sensor_path,
-		     sizeof(package_power_sensor.sensor_path), matched_path);
-	package_power_sensor.is_microwatts = 1;
-	package_power_fd = open(matched_path, O_RDONLY | O_CLOEXEC);
-	package_power_available = 1;
+	power_meter_candidate_count = total;
+	for (int i = 0; i < stored; i++) {
+		copy_cstring(power_meter_candidate_paths[i],
+			     sizeof(power_meter_candidate_paths[i]),
+			     candidates[i].path);
+	}
+
+	power_meter_count = stored < MAX_POWER_METERS ? stored : MAX_POWER_METERS;
+	for (int i = 0; i < power_meter_count; i++) {
+		struct power_info *meter = &power_meters[i];
+
+		copy_cstring(meter->sensor_path, sizeof(meter->sensor_path),
+			     candidates[i].path);
+		copy_cstring(meter->label, sizeof(meter->label),
+			     candidates[i].label);
+		meter->hwmon_index = candidates[i].hwmon_index;
+		meter->fd = open(meter->sensor_path, O_RDONLY | O_CLOEXEC);
+	}
 	return 0;
 }
 
@@ -365,17 +490,11 @@ static void discover_generic_temp_sensors(void)
 	count = collect_integer_entries("/sys/class/hwmon", "hwmon", "", &ids);
 	for (int i = 0; i < count && slot < MAX_TEMP_SENSORS; i++) {
 		char chip_dir[POWER_SYSFS_PATH_LEN];
-		char chip_name_path[POWER_SYSFS_PATH_LEN];
-		char chip_name[64];
 		int *channels = NULL;
 		int channel_count;
 
 		snprintf(chip_dir, sizeof(chip_dir),
 			 "/sys/class/hwmon/hwmon%d", ids[i]);
-		snprintf(chip_name_path, sizeof(chip_name_path),
-			 "/sys/class/hwmon/hwmon%d/name", ids[i]);
-		if (!read_temp_text(chip_name_path, chip_name, sizeof(chip_name)))
-			snprintf(chip_name, sizeof(chip_name), "hwmon%d", ids[i]);
 
 		channel_count = collect_integer_entries(chip_dir, "temp",
 							"_input", &channels);
@@ -384,7 +503,6 @@ static void discover_generic_temp_sensors(void)
 			char temp_path[POWER_SYSFS_PATH_LEN];
 			char label_path[POWER_SYSFS_PATH_LEN];
 			char sensor_label[64];
-			char label[TEMP_LABEL_LEN];
 
 			snprintf(temp_path, sizeof(temp_path),
 				 "/sys/class/hwmon/hwmon%d/temp%d_input",
@@ -398,9 +516,8 @@ static void discover_generic_temp_sensors(void)
 					    sizeof(sensor_label)))
 				snprintf(sensor_label, sizeof(sensor_label),
 					 "temp%d", channels[channel]);
-			snprintf(label, sizeof(label), "%s/%s", chip_name,
-				 sensor_label);
-			store_temp_sensor(slot++, temp_path, label, "hwmon");
+			store_temp_sensor(slot++, temp_path, sensor_label,
+					  "hwmon");
 		}
 		free(channels);
 	}
@@ -416,10 +533,10 @@ static int scan_power_sensors(void)
 	reset_sensor_state();
 
 	/*
-	 * Package power comes from the single hwmon power_meter device.
+	 * Power comes from ACPI power_meter hwmon devices (up to six meters).
 	 * Per-core power is not implemented on this platform.
 	 */
-	discover_package_power_sensor();
+	discover_power_meters();
 
 	discover_generic_temp_sensors();
 
@@ -479,22 +596,41 @@ const char *get_temp_sensor_source(int slot)
 	return sensor ? sensor->source : NULL;
 }
 
-const char *get_package_power_source_path(void)
+int get_power_meter_count(void)
 {
-	return package_power_available ? package_power_sensor.sensor_path : NULL;
+	return power_meter_count;
 }
 
-int get_package_power_candidate_count(void)
+int has_power_meter(int index)
 {
-	return package_power_candidate_count;
+	return index >= 0 && index < power_meter_count;
 }
 
-const char *get_package_power_candidate_path(int index)
+const char *get_power_meter_label(int index)
 {
-	if (index < 0 || index >= package_power_candidate_count ||
+	if (!has_power_meter(index) || !power_meters[index].label[0])
+		return NULL;
+	return power_meters[index].label;
+}
+
+const char *get_power_meter_source_path(int index)
+{
+	if (!has_power_meter(index))
+		return NULL;
+	return power_meters[index].sensor_path;
+}
+
+int get_power_meter_candidate_count(void)
+{
+	return power_meter_candidate_count;
+}
+
+const char *get_power_meter_candidate_path(int index)
+{
+	if (index < 0 || index >= power_meter_candidate_count ||
 	    index >= POWER_MAX_CANDIDATES)
 		return NULL;
-	return package_power_candidate_paths[index];
+	return power_meter_candidate_paths[index];
 }
 
 int read_all_temps_checked(int *temps, unsigned int *valid_mask,
@@ -528,9 +664,9 @@ int get_per_core_power_support(void)
 	return 0;
 }
 
-int read_total_power_mw(long long *power_mw)
+int read_power_meter_mw(int index, long long *power_mw)
 {
-	return read_package_power_value(power_mw);
+	return read_power_meter_value(index, power_mw);
 }
 
 /*

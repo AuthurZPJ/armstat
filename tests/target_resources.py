@@ -13,6 +13,13 @@ import time
 
 MAX_CPUS = 1024
 VISIBLE_IDLE_STATES = 8
+UNCORE_UID_SLOTS = 4
+UNCORE_CANDIDATE_LIMIT = 16
+UNCORE_KEYWORDS = ("uncore", "interconnect", "fabric", "noc", "cci", "ccn", "cmn")
+POWER_METER_LIMIT = 6
+POWER_METER_NAME = "power_meter"
+POWER_METER_FILE = "power1_average"
+TEMPERATURE_LIMIT = 16
 RUNTIME_FD_RESERVE = 64
 MINIMUM_FD_LIMIT = 256
 POLL_SECONDS = 0.1
@@ -41,15 +48,150 @@ def existing_target(path):
     """Resolve optional sources accessible to the acceptance process."""
     try:
         return str(Path(path).resolve(strict=True))
-    except (FileNotFoundError, PermissionError):
+    except (FileNotFoundError, PermissionError, NotADirectoryError):
         return None
 
 
 def directory_entries(path):
     try:
         return list(Path(path).iterdir())
-    except (FileNotFoundError, PermissionError):
+    except (FileNotFoundError, PermissionError, NotADirectoryError):
         return []
+
+
+def hisi_uncore_uid(name):
+    """Return the ACPI UID of a HISI04F1:<xx> devfreq name, or None."""
+    prefix = "HISI04F1:"
+    if (len(name) != len(prefix) + 2 or
+            name[:len(prefix)].lower() != prefix.lower()):
+        return None
+    suffix = name[len(prefix):]
+    if any(character not in "0123456789abcdefABCDEF" for character in suffix):
+        return None
+    return int(suffix, 16)
+
+
+def discover_uncore(root):
+    """Mirror cpufreq.c uncore devfreq discovery and UID slot assignment."""
+    candidates = []
+    candidate_count = 0
+    for device in directory_entries(root / "class/devfreq"):
+        name = device.name
+        if name.startswith("."):
+            continue
+        uid = hisi_uncore_uid(name)
+        if uid is None and not any(word in name.lower()
+                                   for word in UNCORE_KEYWORDS):
+            continue
+        target = device / "cur_freq"
+        if existing_target(target) is None:
+            continue
+        candidate_count += 1
+        if len(candidates) < UNCORE_CANDIDATE_LIMIT:
+            candidates.append((name, uid, target))
+    candidates.sort(key=lambda candidate: candidate[0])
+    slots = [None] * UNCORE_UID_SLOTS
+    for _, uid, target in candidates:
+        if (uid is not None and 0 <= uid < UNCORE_UID_SLOTS and
+                slots[uid] is None):
+            slots[uid] = target
+    for _, uid, target in candidates:
+        if uid is not None:
+            continue
+        for index in range(UNCORE_UID_SLOTS):
+            if slots[index] is None:
+                slots[index] = target
+                break
+    return [target for target in slots if target is not None], candidate_count
+
+
+def parse_hwmon_index(name):
+    """Return the numeric index of a hwmonN directory name, or None."""
+    prefix = "hwmon"
+    if not name.startswith(prefix):
+        return None
+    suffix = name[len(prefix):]
+    if not suffix or not suffix.isascii() or not suffix.isdigit():
+        return None
+    return int(suffix)
+
+
+def parse_prefixed_index(name, prefix, suffix=""):
+    """Parse an ASCII decimal sysfs id with an exact prefix and suffix."""
+    if not name.startswith(prefix) or not name.endswith(suffix):
+        return None
+    digits = name[len(prefix):len(name) - len(suffix)]
+    if not digits or not digits.isascii() or not digits.isdigit():
+        return None
+    return int(digits)
+
+
+def discover_power(root):
+    """Mirror power_sensor.c power_meter discovery and six-slot assignment."""
+    candidates = []
+    for entry in directory_entries(root / "class/hwmon"):
+        index = parse_hwmon_index(entry.name)
+        if index is None:
+            continue
+        try:
+            name = (entry / "name").read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            continue
+        if name != POWER_METER_NAME:
+            continue
+        target = None
+        for candidate in (entry / POWER_METER_FILE,
+                          entry / "device" / POWER_METER_FILE):
+            if existing_target(candidate) is not None:
+                target = candidate
+                break
+        if target is None:
+            continue
+        candidates.append((index, str(target), target))
+    candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+    return ([target for _, _, target in candidates[:POWER_METER_LIMIT]],
+            len(candidates))
+
+
+def discover_temperature(root):
+    """Mirror power_sensor.c temperature discovery and 16-slot assignment.
+
+    Thermal zones are numbered first, then hwmon tempN_input channels, both in
+    numeric order. Paths are rebuilt from the parsed ids like the C collector,
+    and labels/types do not affect which descriptors are cached or budgeted.
+    """
+    thermal_root = root / "class/thermal"
+    candidates = [
+        thermal_root / f"thermal_zone{index}" / "temp"
+        for index in sorted(
+            index for entry in directory_entries(thermal_root)
+            for index in (parse_prefixed_index(entry.name, "thermal_zone"),)
+            if index is not None
+        )
+    ]
+    hwmon_root = root / "class/hwmon"
+    for index in sorted(
+        index for entry in directory_entries(hwmon_root)
+        for index in (parse_prefixed_index(entry.name, "hwmon"),)
+        if index is not None
+    ):
+        chip = hwmon_root / f"hwmon{index}"
+        candidates.extend(
+            chip / f"temp{channel}_input"
+            for channel in sorted(
+                channel for entry in directory_entries(chip)
+                for channel in (parse_prefixed_index(entry.name, "temp",
+                                                     "_input"),)
+                if channel is not None
+            )
+        )
+    selected = []
+    for candidate in candidates:
+        if len(selected) >= TEMPERATURE_LIMIT:
+            break
+        if existing_target(candidate) is not None:
+            selected.append(candidate)
+    return selected
 
 
 def discover_inventory(sys_root="/sys", proc_root="/proc"):
@@ -70,8 +212,9 @@ def discover_inventory(sys_root="/sys", proc_root="/proc"):
     for cpu in ids:
         base = cpu_root / ("cpu" + str(cpu))
         add(base / "cpufreq/cpuinfo_cur_freq", "frequency")
-        # The soak is -S -a: full summary residency (including sysstat and
-        # memory bandwidth), without CPU usage columns.
+        # The soak is -S -a: full summary residency (including sysstat,
+        # uncore UIDs, power meters, and temperature), without CPU usage
+        # columns.
         for state in range(VISIBLE_IDLE_STATES):
             add(base / ("cpuidle/state" + str(state)) / "time", "idle_time")
     add(Path(proc_root) / "stat", "proc")
@@ -80,63 +223,24 @@ def discover_inventory(sys_root="/sys", proc_root="/proc"):
     # for per-CPU IRQ deltas even though -S suppresses CPU rows.
     add(Path(proc_root) / "interrupts", "proc")
     # Labeled sensor discovery: numbered thermal zones, then numbered hwmon
-    # tempN_input channels, both in ascending order, capped at 16.
-    thermal = sorted(
-        (int(entry.name[len("thermal_zone"):]), entry / "temp")
-        for entry in directory_entries(root / "class/thermal")
-        if (entry.name.startswith("thermal_zone") and
-            entry.name[len("thermal_zone"):].isdecimal())
-    )
-    candidates = [path for _, path in thermal]
-    hwmons = []
-    for entry in directory_entries(root / "class/hwmon"):
-        name = entry.name
-        if name.startswith("hwmon") and name[len("hwmon"):].isdecimal():
-            hwmons.append((int(name[len("hwmon"):]), entry))
-    for _, hwmon in sorted(hwmons):
-        channels = []
-        for entry in directory_entries(hwmon):
-            name = entry.name
-            if (name.startswith("temp") and name.endswith("_input") and
-                    name[len("temp"):-len("_input")].isdecimal()):
-                channels.append(
-                    (int(name[len("temp"):-len("_input")]), entry))
-        candidates.extend(path for _, path in sorted(channels))
-    for candidate in candidates:
-        if counts["temp"] >= 16:
-            break
-        add(candidate, "temp")
+    # tempN_input channels, both in numeric order, capped at 16 summary
+    # fields. Labels/types do not change which descriptors are budgeted.
+    for path in discover_temperature(root):
+        add(path, "temp")
 
-    power = []
-    for hwmon in directory_entries(root / "class/hwmon"):
-        if not hwmon.name.startswith("hwmon"):
-            continue
-        try:
-            name = (hwmon / "name").read_text(encoding="ascii").strip()
-        except (FileNotFoundError, PermissionError):
-            continue
-        if name == "power_meter" and existing_target(hwmon / "power1_average"):
-            power.append(hwmon / "power1_average")
-    if len(power) == 1:
-        add(power[0], "power")
+    # Labeled power meter discovery: power_meter hwmon devices, numeric
+    # hwmon order, direct or device/power1_average, capped at six fields.
+    power, power_candidates = discover_power(root)
+    for path in power:
+        add(path, "power")
 
-    uncore = []
-    keywords = ("uncore", "interconnect", "fabric", "noc", "cci", "ccn", "cmn")
-    for device in directory_entries(root / "class/devfreq"):
-        if any(word in device.name.lower() for word in keywords):
-            if existing_target(device / "cur_freq"):
-                uncore.append(device / "cur_freq")
-    if len(uncore) == 1:
-        add(uncore[0], "uncore")
+    uncore, uncore_candidates = discover_uncore(root)
+    for path in uncore:
+        add(path, "uncore")
 
-    membw = []
-    for device in directory_entries(root / "class/memory"):
-        if device.name.startswith("mem") and existing_target(device / "mem_bytes_read"):
-            membw.append(device / "mem_bytes_read")
-    if len(membw) == 1:
-        add(membw[0], "membw")
     return {"cpu_ids": ids, "targets": dict(targets), "counts": dict(counts),
-            "pmu_fds": 2 * len(ids)}
+            "pmu_fds": 2 * len(ids), "uncore_candidates": uncore_candidates,
+            "power_candidates": power_candidates}
 
 
 def automatic_fd_limit(inventory, inherited_fds):
@@ -145,7 +249,8 @@ def automatic_fd_limit(inventory, inherited_fds):
     counts = inventory["counts"]
     return max(MINIMUM_FD_LIMIT, len(inherited_fds) + RUNTIME_FD_RESERVE +
                inventory["pmu_fds"] + counts.get("frequency", 0) +
-               counts.get("idle_time", 0))
+               counts.get("idle_time", 0) + counts.get("uncore", 0) +
+               counts.get("power", 0))
 
 
 def fd_limit(inventory, inherited_fds, explicit=None):
@@ -384,7 +489,9 @@ def print_monitor_result(result):
     else:
         detail = (f"auto: CPUs={len(inventory['cpu_ids'])}, "
                   f"current={counts.get('frequency', 0)}, LPI={counts.get('idle_time', 0)}, "
-                  f"perf={inventory['pmu_fds']}, inherited={result['inherited_fds']}, "
+                  f"perf={inventory['pmu_fds']}, uncore={counts.get('uncore', 0)}, "
+                  f"power={counts.get('power', 0)}, "
+                  f"inherited={result['inherited_fds']}, "
                   f"reserve={RUNTIME_FD_RESERVE}")
     print(f"target-test: soak peak RSS {result['peak_rss_kib']} KiB, "
           f"peak fds {result['peak_open_fds']} / ceiling {result['max_open_fds']} ({detail})")

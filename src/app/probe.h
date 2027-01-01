@@ -24,6 +24,21 @@ struct probe_temp_sensor {
 	int value_mc;
 };
 
+struct probe_uncore_device {
+	char uid[4];
+	char device[256];
+	int has_mhz;
+	double mhz;
+};
+
+struct probe_power_meter {
+	int index;
+	char label[160];
+	char source[PROBE_PATH_LEN];
+	int has_mw;
+	long long mw;
+};
+
 struct probe_report {
 	char armstat_version[32];
 	int has_hostname;
@@ -68,6 +83,8 @@ struct probe_report {
 	double uncore_freq_mhz;
 	int uncore_freq_candidate_count;
 	char uncore_freq_candidates[PROBE_MAX_CANDIDATES][256];
+	int uncore_device_count;
+	struct probe_uncore_device uncore_devices[MAX_UNCORE_FREQS];
 
 	int has_package_power_mw;
 	long long package_power_mw;
@@ -75,17 +92,13 @@ struct probe_report {
 	char package_power_source[PROBE_PATH_LEN];
 	int package_power_candidate_count;
 	char package_power_candidates[PROBE_MAX_CANDIDATES][PROBE_PATH_LEN];
+	int power_meter_count;
+	struct probe_power_meter power_meters[MAX_POWER_METERS];
 
 	char temperature_policy[32];
 	int temp_sensor_count;
 	struct probe_temp_sensor temp_sensors[PROBE_MAX_CANDIDATES];
 	int per_core_power;
-
-	int mem_bw_supported;
-	int has_mem_bw_source;
-	char mem_bw_source[PROBE_PATH_LEN];
-	int mem_bw_candidate_count;
-	char mem_bw_candidates[PROBE_MAX_CANDIDATES][PROBE_PATH_LEN];
 
 	int cpufreq_available;
 	int cpufreq_cpu;

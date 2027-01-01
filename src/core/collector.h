@@ -14,7 +14,7 @@
  *   - Tracking the unified wall-clock interval length shared by all metrics
  *
  * NOT RESPONSIBLE FOR:
- *   - Power/memory bandwidth interval calculations (done in aggregator)
+ *   - Power interval calculations (done in aggregator)
  *   - Output formatting
  */
 
@@ -28,6 +28,7 @@
 #include <string.h>
 #include "cpufreq.h"
 #include "cpuidle.h"
+#include "power.h"
 
 #define MAX_PMU_EVENTS    16
 #define MAX_CPUS         1024
@@ -88,10 +89,6 @@ struct raw_counters {
 	unsigned long long per_cpu_irq[MAX_CPUS];
 	unsigned char per_cpu_irq_valid[MAX_CPUS];
 
-	/* Memory bandwidth (bytes) */
-	unsigned long long mem_bw_counter;
-	int mem_bw_valid;
-
 	/* PMU counters */
 	uint64_t pmu[MAX_PMU_EVENTS];
 	uint64_t (*pmu_per_cpu)[MAX_PMU_EVENTS];
@@ -114,11 +111,11 @@ struct sys_snapshot {
 	struct cpu_freq_info *freqs;           /* cur/min/max freq, governor */
 	struct idle_state **idle;              /* per-CPU idle states */
 
-	/* ===== PACKAGE-LEVEL POWER (when a supported sensor is available) ===== */
-	long long package_power_mw;            /* Package-level power in mW */
-	int package_power_valid;                /* Current interval read succeeded */
-	unsigned long long uncore_freq_hz;     /* Uncore/devfreq current frequency in Hz */
-	int uncore_freq_valid;
+	/* ===== ACPI POWER METER SLOTS (up to six meters) ===== */
+	long long power_mw[MAX_POWER_METERS];  /* Per-meter power in mW */
+	int power_valid[MAX_POWER_METERS];     /* Current interval read succeeded */
+	unsigned long long uncore_freq_hz[MAX_UNCORE_FREQS]; /* per-UID uncore Hz */
+	int uncore_freq_valid[MAX_UNCORE_FREQS];
 
 	/* ===== LABELED TEMPERATURE SENSOR SLOTS (milli-C) ===== */
 	int temps[16];                        /* Temperature per sensor slot */
@@ -143,7 +140,7 @@ struct sys_snapshot {
 	unsigned char *authoritative_runtime_valid;
 
 	/* ===== RAW COUNTERS FOR AGGREGATOR TO CALCULATE INTERVAL STATS ===== */
-	/* Note: Power and memory bandwidth interval stats are calculated in aggregator */
+	/* Note: Power interval stats are calculated in aggregator */
 
 	/* Unified time delta (used by all metrics for consistency) */
 	unsigned long long interval_delta_us;  /* Time elapsed since last collection (us) */
@@ -172,7 +169,7 @@ int rebuild_hotplug_dependent_state(void);
  *   - Capturing raw cumulative counters used by aggregator.c
  *   - Recording the unified wall-clock delta for this interval
  *
- * All interval calculations (Busy/Idle, power, memory bandwidth, PMU deltas,
+ * All interval calculations (Busy/Idle, power, PMU deltas,
  * etc.) are done in aggregator.
  *
  * @snapshot: Output structure to fill with raw data

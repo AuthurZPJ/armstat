@@ -64,7 +64,7 @@ struct cpu_row {
 struct summary_data {
 	/* Frequency */
 	double avg_mhz;
-	double uncore_freq_mhz;
+	double uncore_freq_mhz[MAX_UNCORE_FREQS];
 	double busy_percent;
 	double idle_percent;
 	double iowait_percent;
@@ -72,12 +72,8 @@ struct summary_data {
 	double any_busy_min_percent;
 	double any_busy_max_percent;
 
-	/* Power/Energy */
-	double power_mw;
-	double energy_joules;
-
-	/* Memory bandwidth */
-	double mem_bw;
+	/* Per-meter ACPI power */
+	double power_mw[MAX_POWER_METERS];
 
 	/* Sysstat */
 	double ctx_switches;

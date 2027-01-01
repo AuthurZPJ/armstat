@@ -15,9 +15,13 @@
 #include "formatter.h"
 #include "formatter_section.h"
 
+static int cli_argc(char **argv);
+static struct armstat_options parse_cli_args(int argc, char **argv);
+static void assert_cli_parse_error(int argc, char **argv);
+
 static int scope_has_field(enum field_scope scope, const char *json_label)
 {
-	struct field_desc *fields[64];
+	struct field_desc *fields[MAX_FIELDS];
 	int count = 0;
 
 	get_enabled_fields(scope, fields, &count);
@@ -32,7 +36,7 @@ static int scope_has_field(enum field_scope scope, const char *json_label)
 
 static int scope_has_id(enum field_scope scope, const char *field_id)
 {
-	struct field_desc *fields[64];
+	struct field_desc *fields[MAX_FIELDS];
 	int count = 0;
 
 	get_enabled_fields(scope, fields, &count);
@@ -52,6 +56,20 @@ static struct field_desc *require_field(const char *field_id)
 	return field;
 }
 
+/* Fields structurally selected by the CLI, before discovery availability. */
+static int selected_field_count(enum field_scope scope)
+{
+	struct field_desc *fields = get_all_fields();
+	int count = 0;
+
+	for (int i = 0; i < get_field_count(); i++) {
+		if (fields[i].scope == scope &&
+		    !field_is_hidden_by_override(i))
+			count++;
+	}
+	return count;
+}
+
 static void assert_requested_mask(enum field_scope scope,
 				  enum field_series series,
 				  unsigned int expected)
@@ -59,7 +77,7 @@ static void assert_requested_mask(enum field_scope scope,
 	assert(get_requested_series_mask(scope, series) == expected);
 }
 
-static void assert_view_flags(int expected, int membw, int pmu)
+static void assert_view_flags(int expected, int pmu)
 {
 	assert(show_cpu == expected);
 	assert(show_freq == expected);
@@ -69,11 +87,9 @@ static void assert_view_flags(int expected, int membw, int pmu)
 	assert(show_power == expected);
 	assert(show_temp == expected);
 	assert(show_sysstat == expected);
-	assert(show_membw == membw);
 	assert(show_package == expected);
 	assert(show_core == expected);
 	assert(show_numa == expected);
-	assert(show_energy == expected);
 	assert(show_pmu == pmu);
 	assert(show_ipc == expected);
 }
@@ -86,12 +102,11 @@ static void select_token(const char *token)
 
 static void test_default_columns_are_common_sum(void)
 {
-	struct field_desc *power = require_field("power_mw");
+	struct field_desc *power = require_field("power00");
 
 	reset_columns();
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "power"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ipc"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "lpi0"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "lpi7"));
@@ -100,14 +115,23 @@ static void test_default_columns_are_common_sum(void)
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "energy"));
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "idle_percent"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "lpi0_usage"));
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "irq"));
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore00"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore01"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore02"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore03"));
+	/* Power fields are common summary fields, gated on meter discovery. */
+	assert(show_power == 1);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "power%02d", meter);
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, id));
+	}
 	assert(section_emit_package() == 0);
 	assert(power->scope == FIELD_SCOPE_SYSTEM);
 	assert(power->common == 1);
@@ -128,16 +152,87 @@ static void test_field_registry_keys_are_unique(void)
 					      fields[j].json_label) != 0);
 		}
 	}
+	/* The scalar uncore field was replaced by per-UID fields. */
+	assert(get_field_desc("uncore_freq") == NULL);
+	assert(get_field_desc("power_mw") == NULL);
+	assert(get_field_desc("energy_joules") == NULL);
+	assert(get_field_desc("mem_bw") == NULL);
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		assert(get_field_desc(id) != NULL);
+	}
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "power%02d", meter);
+		assert(get_field_desc(id) != NULL);
+	}
+	/* The old temp_vdie fields were replaced by 16 stable temp slots. */
+	assert(get_field_desc("temp_vdie0") == NULL);
+	assert(get_field_desc("temp_vdie3") == NULL);
+	for (int slot = 0; slot < MAX_TEMP_SENSORS; slot++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "temp%d", slot);
+		assert(get_field_desc(id) != NULL);
+	}
 }
 
 static void test_hide_exact_field_keeps_group_alive(void)
 {
+	struct field_desc *fields = get_all_fields();
+	int uid_index[MAX_UNCORE_FREQS];
+	int summary_freq_index =
+		(int)(require_field("summary_freq_mhz") - fields);
+
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		uid_index[uid] = (int)(require_field(id) - fields);
+	}
+
+	/* -H uncore_freq is the group alias and hides every UID field. */
 	reset_columns();
-	parse_column_option("uncore_freq", 0);
+	assert(parse_column_option("uncore_freq", 0) == 0);
 
 	assert(show_freq == 1);
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		assert(field_is_hidden_by_override(uid_index[uid]));
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, id));
+	}
+
+	reset_columns();
+	assert(parse_column_option("uncore", 0) == 0);
+	assert(show_freq == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(!field_is_hidden_by_override(summary_freq_index));
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++)
+		assert(field_is_hidden_by_override(uid_index[uid]));
+
+	/* -H uncore00 hides exactly one UID field, not the whole group. */
+	reset_columns();
+	assert(parse_column_option("uncore00", 0) == 0);
+	assert(show_freq == 1);
+	assert(field_is_hidden_by_override(uid_index[0]));
+	for (int uid = 1; uid < MAX_UNCORE_FREQS; uid++)
+		assert(!field_is_hidden_by_override(uid_index[uid]));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+
+	/* -H freq hides summary/CPU/package frequency and every UID field. */
+	reset_columns();
+	assert(parse_column_option("freq", 0) == 0);
+	assert(field_is_hidden_by_override(summary_freq_index));
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++)
+		assert(field_is_hidden_by_override(uid_index[uid]));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
 
 	reset_columns();
 	set_all_columns_enabled(1);
@@ -153,15 +248,35 @@ static void test_hide_exact_field_keeps_group_alive(void)
 
 static void test_show_exact_field_whitelists_only_that_field(void)
 {
+	const char *aliases[] = {"uncore", "uncore_freq"};
+	struct field_desc *fields = get_all_fields();
+
 	clear_columns();
-	parse_column_option("uncore_freq", 1);
+	assert(parse_column_option("uncore00", 1) == 0);
 
 	assert(show_freq == 1);
+	assert(show_cpu == 0);
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
-	if (has_uncore_freq_support())
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
-	else
-		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "uncore_freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	/* Runtime discovery gates UID columns; without a source none are enabled. */
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, id));
+	}
+	assert(!field_is_hidden_by_override(
+		(int)(require_field("uncore01") - fields)));
+
+	/* The group and its alias whitelist all UID fields without touching freq. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(aliases); i++) {
+		clear_columns();
+		assert(parse_column_option(aliases[i], 1) == 0);
+		assert(show_freq == 0);
+		assert(show_cpu == 0);
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+		assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	}
 }
 
 static void test_show_exact_package_field_enables_package_section(void)
@@ -227,14 +342,18 @@ static void test_temp_group_whitelist_obeys_runtime_temp_availability(void)
 	update_temp_field_visibility();
 
 	assert(show_temp == 1);
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "temp0"));
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "temp1"));
+	for (int slot = 0; slot < MAX_TEMP_SENSORS; slot++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "temp%d", slot);
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, id));
+	}
 	assert(!scope_has_field(FIELD_SCOPE_CPU, "temp"));
 }
 
 static void test_temp_and_idle_field_metadata(void)
 {
-	struct field_desc *summary_temp = require_field("temp_vdie0");
+	struct field_desc *summary_temp = require_field("temp0");
 	struct field_desc *cpu_lpi0 = require_field("idle_state0");
 	struct field_desc *cpu_lpi0_usage = require_field("idle_state_usage0");
 
@@ -245,13 +364,237 @@ static void test_temp_and_idle_field_metadata(void)
 	assert(summary_temp->series == FIELD_SERIES_SUMMARY_TEMP);
 	assert(summary_temp->series_index == 0);
 	assert(summary_temp->enabled_ptr == &show_temp);
+	assert(strcmp(summary_temp->unit, "degC") == 0);
 	assert(get_field_desc("cpu_temp_c") == NULL);
+	for (int slot = 0; slot < MAX_TEMP_SENSORS; slot++) {
+		char id[16], label[16], json[16];
+		struct field_desc *field;
+
+		snprintf(id, sizeof(id), "temp%d", slot);
+		snprintf(label, sizeof(label), "temp%d", slot + 1);
+		snprintf(json, sizeof(json), "temp%d", slot);
+		field = require_field(id);
+		assert(field->scope == FIELD_SCOPE_SYSTEM);
+		assert(field->type == FIELD_TYPE_DOUBLE);
+		assert(field->decimals == 2);
+		assert(field->common == 1);
+		assert(strcmp(field->unit, "degC") == 0);
+		assert(strcmp(field->label, label) == 0);
+		assert(strcmp(field->json_label, json) == 0);
+		assert(field->group_mask == FIELD_GROUP_TEMP);
+		assert(field->series == FIELD_SERIES_SUMMARY_TEMP);
+		assert(field->series_index == slot);
+		assert(field->enabled_ptr == &show_temp);
+	}
 	assert(cpu_lpi0->series == FIELD_SERIES_IDLE_STATE_RESIDENCY);
 	assert(cpu_lpi0->series_index == 0);
 	assert(cpu_lpi0_usage->series == FIELD_SERIES_IDLE_STATE_USAGE);
 	assert(cpu_lpi0_usage->series_index == 0);
 	assert(strcmp(cpu_lpi0_usage->json_label, "lpi0_usage") == 0);
 	assert(strcmp(cpu_lpi0->label, cpu_lpi0_usage->label) != 0);
+}
+
+static int temp_field_index(int slot)
+{
+	char id[16];
+
+	snprintf(id, sizeof(id), "temp%d", slot);
+	return (int)(require_field(id) - get_all_fields());
+}
+
+static void test_temp_group_selection_and_hide(void)
+{
+	char *temp_group[] = {"armstat", "-s", "temp", NULL};
+	char *temp_one[] = {"armstat", "-s", "temp0", NULL};
+	char *temp_hide_one[] = {
+		"armstat", "-s", "temp", "-H", "temp0", NULL,
+	};
+	char *temp_hide_all[] = {
+		"armstat", "-s", "temp",
+		"-H",
+		"temp0,temp1,temp2,temp3,temp4,temp5,temp6,temp7,"
+		"temp8,temp9,temp10,temp11,temp12,temp13,temp14,temp15",
+		NULL,
+	};
+	char *temp_group_hidden[] = {
+		"armstat", "-s", "temp", "-H", "temp", NULL,
+	};
+	char *temp_one_hide_self[] = {
+		"armstat", "-s", "temp0", "-H", "temp0", NULL,
+	};
+	char *temp_one_hide_sibling[] = {
+		"armstat", "-s", "temp0", "-H", "temp1", NULL,
+	};
+	char *hide_temp_default[] = {"armstat", "-H", "temp", NULL};
+	char *hide_temp_one[] = {"armstat", "-H", "temp0", NULL};
+	char *old_temp_show[] = {"armstat", "-s", "temp_vdie0", NULL};
+	char *old_temp_hide[] = {"armstat", "-H", "temp_vdie0", NULL};
+	int freq_index = (int)(require_field("summary_freq_mhz") -
+			       get_all_fields());
+
+	/* -s temp selects all 16 summary slots without CPU rows. */
+	parse_cli_args(cli_argc(temp_group), temp_group);
+	assert(show_temp == 1 && show_cpu == 0);
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	for (int slot = 0; slot < MAX_TEMP_SENSORS; slot++)
+		assert(!field_is_hidden_by_override(temp_field_index(slot)));
+	assert(field_is_hidden_by_override(freq_index));
+
+	/* -s temp0 is an exact whitelist for one slot. */
+	parse_cli_args(cli_argc(temp_one), temp_one);
+	assert(show_temp == 1 && show_cpu == 0);
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	assert(!field_is_hidden_by_override(temp_field_index(0)));
+	for (int slot = 1; slot < MAX_TEMP_SENSORS; slot++)
+		assert(field_is_hidden_by_override(temp_field_index(slot)));
+	assert(field_is_hidden_by_override(freq_index));
+
+	/* -H temp0 subtracts only one slot from the selected group. */
+	parse_cli_args(cli_argc(temp_hide_one), temp_hide_one);
+	assert(show_temp == 1 && show_cpu == 0);
+	assert(field_is_hidden_by_override(temp_field_index(0)));
+	for (int slot = 1; slot < MAX_TEMP_SENSORS; slot++)
+		assert(!field_is_hidden_by_override(temp_field_index(slot)));
+
+	assert_cli_parse_error(cli_argc(temp_hide_all), temp_hide_all);
+	assert_cli_parse_error(cli_argc(temp_group_hidden),
+			       temp_group_hidden);
+	assert_cli_parse_error(cli_argc(temp_one_hide_self),
+			       temp_one_hide_self);
+	parse_cli_args(cli_argc(temp_one_hide_sibling),
+		       temp_one_hide_sibling);
+	assert(show_temp == 1);
+	assert(!field_is_hidden_by_override(temp_field_index(0)));
+	assert(field_is_hidden_by_override(temp_field_index(1)));
+
+	/* -H temp hides all 16 from the default view; -H temp0 hides one. */
+	parse_cli_args(cli_argc(hide_temp_default), hide_temp_default);
+	assert(show_temp == 0 && show_cpu == 0);
+	for (int slot = 0; slot < MAX_TEMP_SENSORS; slot++)
+		assert(field_is_hidden_by_override(temp_field_index(slot)));
+	assert(!field_is_hidden_by_override(freq_index));
+	parse_cli_args(cli_argc(hide_temp_one), hide_temp_one);
+	assert(show_temp == 1 && show_cpu == 0);
+	assert(field_is_hidden_by_override(temp_field_index(0)));
+	for (int slot = 1; slot < MAX_TEMP_SENSORS; slot++)
+		assert(!field_is_hidden_by_override(temp_field_index(slot)));
+	assert(!field_is_hidden_by_override(freq_index));
+
+	/* Old temp_vdie IDs are unknown items, not aliases. */
+	assert_cli_parse_error(cli_argc(old_temp_show), old_temp_show);
+	assert_cli_parse_error(cli_argc(old_temp_hide), old_temp_hide);
+}
+
+static void test_uncore_uid_field_metadata_and_order(void)
+{
+	struct field_desc *fields = get_all_fields();
+	int field_count = get_field_count();
+	int summary_freq_idx = -1;
+	int busy_idx = -1;
+
+	assert(get_field_desc("uncore_freq") == NULL);
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16], label[16], json[16];
+		struct field_desc *field;
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		snprintf(label, sizeof(label), "Uncore%02d", uid);
+		snprintf(json, sizeof(json), "uncore%02d", uid);
+		field = require_field(id);
+		assert(field->scope == FIELD_SCOPE_SYSTEM);
+		assert(field->type == FIELD_TYPE_DOUBLE);
+		assert(field->decimals == 2);
+		assert(field->common == 1);
+		assert(strcmp(field->unit, "MHz") == 0);
+		assert(strcmp(field->label, label) == 0);
+		assert(strcmp(field->json_label, json) == 0);
+		assert(field->group_mask ==
+		       (FIELD_GROUP_FREQ | FIELD_GROUP_UNCORE));
+		assert(field->series == FIELD_SERIES_UNCORE_FREQ);
+		assert(field->series_index == uid);
+		assert(field->enabled_ptr == &show_freq);
+		assert(field->description != NULL &&
+		       strstr(field->description, "devfreq") != NULL);
+		assert(field->availability != NULL &&
+		       strstr(field->availability, "HISI04F1:0") != NULL);
+	}
+
+	for (int i = 0; i < field_count; i++) {
+		if (strcmp(fields[i].id, "summary_freq_mhz") == 0)
+			summary_freq_idx = i;
+		else if (strcmp(fields[i].id, "busy_percent") == 0)
+			busy_idx = i;
+	}
+	assert(summary_freq_idx >= 0);
+	assert(busy_idx == summary_freq_idx + MAX_UNCORE_FREQS + 1);
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		assert(strcmp(fields[summary_freq_idx + 1 + uid].id, id) == 0);
+	}
+}
+
+static void test_power_meter_field_metadata_and_order(void)
+{
+	struct field_desc *fields = get_all_fields();
+	int field_count = get_field_count();
+	int summary_freq_idx = -1;
+	int busy_idx = -1;
+	int ipc_idx = -1;
+	int temp0_idx = -1;
+	int temp15_idx = -1;
+
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char id[16], label[16], json[16];
+		struct field_desc *field;
+
+		snprintf(id, sizeof(id), "power%02d", meter);
+		snprintf(label, sizeof(label), "power%d", meter + 1);
+		snprintf(json, sizeof(json), "power%02d", meter);
+		field = require_field(id);
+		assert(field->scope == FIELD_SCOPE_SYSTEM);
+		assert(field->type == FIELD_TYPE_DOUBLE);
+		assert(field->decimals == 2);
+		assert(field->common == 1);
+		assert(strcmp(field->unit, "mW") == 0);
+		assert(strcmp(field->label, label) == 0);
+		assert(strcmp(field->json_label, json) == 0);
+		assert(field->group_mask == FIELD_GROUP_POWER);
+		assert(field->series == FIELD_SERIES_POWER_METER);
+		assert(field->series_index == meter);
+		assert(field->enabled_ptr == &show_power);
+		assert(field->description != NULL &&
+		       strstr(field->description, "ACPI power meter") != NULL);
+		assert(field->availability != NULL &&
+		       strstr(field->availability, "power_meter") != NULL);
+	}
+
+	for (int i = 0; i < field_count; i++) {
+		if (strcmp(fields[i].id, "summary_freq_mhz") == 0)
+			summary_freq_idx = i;
+		else if (strcmp(fields[i].id, "busy_percent") == 0)
+			busy_idx = i;
+		else if (strcmp(fields[i].id, "ipc") == 0)
+			ipc_idx = i;
+		else if (strcmp(fields[i].id, "temp0") == 0)
+			temp0_idx = i;
+		else if (strcmp(fields[i].id, "temp15") == 0)
+			temp15_idx = i;
+	}
+	assert(summary_freq_idx >= 0 && busy_idx >= 0 && ipc_idx >= 0 &&
+	       temp0_idx >= 0 && temp15_idx >= 0);
+	/* Common summary order: Freq, Uncore00..03, Busy%, IPC, power00..05, temp0..15. */
+	assert(busy_idx == summary_freq_idx + MAX_UNCORE_FREQS + 1);
+	assert(ipc_idx == busy_idx + 1);
+	for (int meter = 0; meter < MAX_POWER_METERS; meter++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "power%02d", meter);
+		assert(strcmp(fields[ipc_idx + 1 + meter].id, id) == 0);
+	}
+	assert(temp0_idx == ipc_idx + 1 + MAX_POWER_METERS);
+	assert(temp15_idx == temp0_idx + MAX_TEMP_SENSORS - 1);
 }
 
 static void test_p1_field_metadata_and_order(void)
@@ -263,6 +606,7 @@ static void test_p1_field_metadata_and_order(void)
 	struct field_desc *fields = get_all_fields();
 	int field_count = get_field_count();
 	int summary_count = 0;
+	int summary_common_count = 0;
 	int cpu_count = 0;
 	int package_count = 0;
 	int common_count = 0;
@@ -270,11 +614,13 @@ static void test_p1_field_metadata_and_order(void)
 	int any_min_idx = -1;
 	int any_max_idx = -1;
 	int iowait_idx = -1;
-	int energy_idx = -1;
+	int ctx_idx = -1;
+	int intr_idx = -1;
+	int soft_idx = -1;
 	int cpu_iowait_idx = -1;
 	int cpu_irq_idx = -1;
 
-	assert(field_count == 62);
+	assert(field_count == 80);
 	assert(total->scope == FIELD_SCOPE_SYSTEM);
 	assert(total->type == FIELD_TYPE_DOUBLE);
 	assert(total->decimals == 2);
@@ -306,9 +652,11 @@ static void test_p1_field_metadata_and_order(void)
 
 		if (fields[i].common)
 			common_count++;
-		if (fields[i].scope == FIELD_SCOPE_SYSTEM)
+		if (fields[i].scope == FIELD_SCOPE_SYSTEM) {
 			summary_count++;
-		else if (fields[i].scope == FIELD_SCOPE_CPU)
+			if (fields[i].common)
+				summary_common_count++;
+		} else if (fields[i].scope == FIELD_SCOPE_CPU)
 			cpu_count++;
 		else if (fields[i].scope == FIELD_SCOPE_PACKAGE)
 			package_count++;
@@ -320,23 +668,134 @@ static void test_p1_field_metadata_and_order(void)
 			any_max_idx = i;
 		else if (strcmp(id, "iowait_percent") == 0)
 			iowait_idx = i;
-		else if (strcmp(id, "energy_joules") == 0)
-			energy_idx = i;
+		else if (strcmp(id, "ctx_switches") == 0)
+			ctx_idx = i;
+		else if (strcmp(id, "interrupts") == 0)
+			intr_idx = i;
+		else if (strcmp(id, "soft_interrupts") == 0)
+			soft_idx = i;
 		else if (strcmp(id, "cpu_iowait_percent") == 0)
 			cpu_iowait_idx = i;
 		else if (strcmp(id, "cpu_irq") == 0)
 			cpu_irq_idx = i;
 	}
-	assert(common_count == 35);
-	assert(summary_count == 27);
+	assert(common_count == 55);
+	assert(summary_count == 45);
+	assert(summary_common_count == 37);
 	assert(cpu_count == 29);
 	assert(package_count == 6);
+	assert(get_field_desc("temp0") != NULL);
+	assert(get_field_desc("temp15") != NULL);
 	assert(iowait_idx >= 0 && total_idx == iowait_idx + 1);
 	assert(any_min_idx == total_idx + 1);
 	assert(any_max_idx == any_min_idx + 1);
-	assert(energy_idx == any_max_idx + 1);
+	assert(ctx_idx == any_max_idx + 1);
+	assert(intr_idx == ctx_idx + 1);
+	assert(soft_idx == intr_idx + 1);
 	assert(cpu_iowait_idx >= 0 && cpu_irq_idx == cpu_iowait_idx + 1);
 	assert(cpu_irq_idx == field_count - 1);
+}
+
+static void test_power_group_selection_and_hide(void)
+{
+	/* Default common SUM structurally includes all six power fields. */
+	char *default_only_power[] = {
+		"armstat",
+		"-H",
+		"summary_freq_mhz,uncore00,uncore01,uncore02,uncore03,"
+		"busy_percent,ipc,"
+		"temp0,temp1,temp2,temp3,temp4,temp5,temp6,temp7,"
+		"temp8,temp9,temp10,temp11,temp12,temp13,temp14,temp15,"
+		"sum_idle_state0,sum_idle_state1,sum_idle_state2,sum_idle_state3,"
+		"sum_idle_state4,sum_idle_state5,sum_idle_state6,sum_idle_state7",
+		NULL,
+	};
+	char *default_power_hidden[] = {
+		"armstat",
+		"-H",
+		"summary_freq_mhz,uncore00,uncore01,uncore02,uncore03,"
+		"busy_percent,ipc,"
+		"temp0,temp1,temp2,temp3,temp4,temp5,temp6,temp7,"
+		"temp8,temp9,temp10,temp11,temp12,temp13,temp14,temp15,"
+		"sum_idle_state0,sum_idle_state1,sum_idle_state2,sum_idle_state3,"
+		"sum_idle_state4,sum_idle_state5,sum_idle_state6,sum_idle_state7,"
+		"power",
+		NULL,
+	};
+	char *power_group[] = {"armstat", "-s", "power", NULL};
+	char *power_one[] = {"armstat", "-s", "power00", NULL};
+	char *power_hide_one[] = {
+		"armstat", "-s", "power", "-H", "power00", NULL,
+	};
+	char *power_hide_all[] = {
+		"armstat", "-s", "power",
+		"-H", "power00,power01,power02,power03,power04,power05", NULL,
+	};
+	char *power_group_hidden[] = {
+		"armstat", "-s", "power", "-H", "power", NULL,
+	};
+	char *power_one_hide_self[] = {
+		"armstat", "-s", "power00", "-H", "power00", NULL,
+	};
+	char *power_one_hide_sibling[] = {
+		"armstat", "-s", "power00", "-H", "power01", NULL,
+	};
+	char *hide_power_default[] = {"armstat", "-H", "power", NULL};
+	char *hide_power_one[] = {
+		"armstat", "-H", "power00", NULL,
+	};
+	char *removed_j[] = {"armstat", "-J", NULL};
+	char *removed_joules[] = {"armstat", "--joules", NULL};
+	char *removed_energy_show[] = {"armstat", "-s", "energy", NULL};
+	char *removed_energy_hide[] = {"armstat", "-H", "energy", NULL};
+	char *removed_joules_hide[] = {"armstat", "-H", "joules", NULL};
+	char *probe_j[] = {"armstat", "--probe", "-J", NULL};
+	struct armstat_options opts;
+
+	parse_cli_args(cli_argc(default_only_power), default_only_power);
+	assert(show_power == 1 && show_cpu == 0);
+	assert(section_default_summary_output() == 1);
+	assert_cli_parse_error(cli_argc(default_power_hidden),
+			       default_power_hidden);
+
+	opts = parse_cli_args(cli_argc(power_group), power_group);
+	assert(show_power == 1 && show_cpu == 0);
+	assert(section_emit_cpu() == 0 && section_emit_package() == 0);
+	assert(section_default_summary_output() == 1);
+	assert(opts.summary_mode == 0);
+	parse_cli_args(cli_argc(power_one), power_one);
+	assert(show_power == 1 && show_cpu == 0);
+	assert(section_emit_cpu() == 0);
+	parse_cli_args(cli_argc(power_hide_one), power_hide_one);
+	assert(show_power == 1);
+	assert_cli_parse_error(cli_argc(power_hide_all), power_hide_all);
+	assert_cli_parse_error(cli_argc(power_group_hidden),
+			       power_group_hidden);
+	assert_cli_parse_error(cli_argc(power_one_hide_self),
+			       power_one_hide_self);
+	parse_cli_args(cli_argc(power_one_hide_sibling),
+		       power_one_hide_sibling);
+	assert(show_power == 1);
+
+	/* -H power hides all six meters and leaves the rest of the default view. */
+	parse_cli_args(cli_argc(hide_power_default), hide_power_default);
+	assert(show_power == 0 && show_cpu == 0);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "busy_percent"));
+	parse_cli_args(cli_argc(hide_power_one), hide_power_one);
+	assert(show_power == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+
+	/* Removed Energy/Joules options and group names are unknown now. */
+	assert_cli_parse_error(cli_argc(removed_j), removed_j);
+	assert_cli_parse_error(cli_argc(removed_joules), removed_joules);
+	assert_cli_parse_error(cli_argc(removed_energy_show),
+			       removed_energy_show);
+	assert_cli_parse_error(cli_argc(removed_energy_hide),
+			       removed_energy_hide);
+	assert_cli_parse_error(cli_argc(removed_joules_hide),
+			       removed_joules_hide);
+	assert_cli_parse_error(cli_argc(probe_j), probe_j);
 }
 
 static void test_idle_residency_and_usage_are_independently_selectable(void)
@@ -360,16 +819,17 @@ static void test_idle_residency_and_usage_are_independently_selectable(void)
 		FIELD_SCOPE_CPU, FIELD_SERIES_IDLE_STATE_USAGE) == 0U);
 }
 
-static void test_all_columns_include_ipc_and_membw_without_raw_pmu(void)
+static void test_all_columns_include_ipc_without_raw_pmu(void)
 {
 	clear_columns();
 	set_all_columns_enabled(1);
 
-	assert_view_flags(1, 1, 0);
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert_view_flags(1, 0);
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ipc"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "ipc"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
+	assert(show_power == 1);
 }
 
 static void test_show_all_remains_union_with_later_tokens(void)
@@ -377,18 +837,18 @@ static void test_show_all_remains_union_with_later_tokens(void)
 	select_token("all,summary_freq_mhz");
 
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "power"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(show_power == 1);
 
 	select_token("all,freq");
 
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "power"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(show_power == 1);
 }
 
 static void test_hide_all_turns_off_explicit_pmu_and_ipc(void)
@@ -396,48 +856,39 @@ static void test_hide_all_turns_off_explicit_pmu_and_ipc(void)
 	clear_columns();
 	enable_pmu(1);
 	enable_ipc(1);
-	assert(parse_column_option("membw", 1) == 0);
+	assert(parse_column_option("power", 1) == 0);
+	assert(show_power == 1);
 
 	parse_column_option("all", 0);
 
-	assert_view_flags(0, 0, 0);
+	assert_view_flags(0, 0);
+	assert(show_power == 0);
 }
 
-static void test_membw_selection_and_hide_overrides(void)
+static void test_removed_membw_items_are_unknown(void)
 {
-	const char *selections[] = {"membw", "mem", "mem_bw"};
-	const char *unions[] = {"all,membw", "membw,all", "mem_bw,all"};
-	struct field_desc *field = require_field("mem_bw");
+	char *group[] = {"armstat", "-s", "membw", NULL};
+	char *alias[] = {"armstat", "-s", "mem", NULL};
+	char *field[] = {"armstat", "-s", "mem_bw", NULL};
+	char *hide[] = {"armstat", "-H", "membw", NULL};
+	char *hide_field[] = {"armstat", "-H", "mem_bw", NULL};
+	char *union_all[] = {"armstat", "-s", "all,membw", NULL};
+	char *all_then_group[] = {"armstat", "-s", "all", "-s", "membw", NULL};
+	char *hide_then_all[] = {"armstat", "-H", "membw", "-s", "all", NULL};
+	char *all_view[] = {"armstat", "-s", "all", NULL};
 
-	assert(field->scope == FIELD_SCOPE_SYSTEM);
-	assert(field->group_mask == FIELD_GROUP_MEMBW);
-	assert(strcmp(field->unit, "MiB/s") == 0);
-	for (unsigned int i = 0; i < sizeof(selections) / sizeof(selections[0]); i++) {
-		select_token(selections[i]);
-		assert(show_membw == 1);
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-		assert(!any_fields_enabled(FIELD_SCOPE_CPU));
-		assert(show_ipc == 0 && show_pmu == 0);
-	}
+	assert(get_field_desc("mem_bw") == NULL);
+	assert_cli_parse_error(cli_argc(group), group);
+	assert_cli_parse_error(cli_argc(alias), alias);
+	assert_cli_parse_error(cli_argc(field), field);
+	assert_cli_parse_error(cli_argc(hide), hide);
+	assert_cli_parse_error(cli_argc(hide_field), hide_field);
+	assert_cli_parse_error(cli_argc(union_all), union_all);
+	assert_cli_parse_error(cli_argc(all_then_group), all_then_group);
+	assert_cli_parse_error(cli_argc(hide_then_all), hide_then_all);
 
-	for (unsigned int i = 0; i < sizeof(unions) / sizeof(unions[0]); i++) {
-		select_token(unions[i]);
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-		assert(scope_has_field(FIELD_SCOPE_CPU, "governor"));
-		assert(parse_column_option("membw", 0) == 0);
-		assert(parse_column_option("all", 1) == 0);
-		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-	}
-
-	/* all itself now includes MemBW; a later -H still wins. */
-	select_token("all");
-	assert(show_membw == 1);
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-	assert(parse_column_option("mem_bw", 0) == 0);
-	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
-	assert(parse_column_option("all", 1) == 0);
+	/* The full view still selects every remaining field, without MemBW. */
+	parse_cli_args(cli_argc(all_view), all_view);
 	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 }
@@ -531,8 +982,7 @@ static void test_cpu_scope_groups_add_cpu_rows(void)
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_min_percent"));
 	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "any_busy_max_percent"));
 	assert(scope_has_field(FIELD_SCOPE_CPU, "irq"));
-	assert(show_membw == 1);
-	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	assert(!show_pmu);
 
 	/* sysstat/irq select summary sysstat plus CPU IRQ rows. */
@@ -571,6 +1021,13 @@ static void test_cpu_scope_groups_add_cpu_rows(void)
 		assert(section_emit_mixed_csv() == 0);
 		assert(any_fields_enabled(FIELD_SCOPE_SYSTEM));
 	}
+	/* The summary-only power group has no CPU rows either. */
+	clear_columns();
+	set_section_summary_mode(1);
+	assert(parse_column_option("power", 1) == 0);
+	assert(section_is_summary_mode() == 1);
+	assert(section_emit_mixed_csv() == 0);
+	assert(show_power == 1);
 	set_section_summary_mode(0);
 }
 
@@ -729,8 +1186,9 @@ static void test_no_perf_hides_ipc_without_narrowing_selected_metrics(void)
 		assert(section_emit_cpu() == (i != 0));
 		assert(section_emit_default_summary() == (i != 3));
 		assert(section_emit_package() == (i == 2));
-		assert(show_membw == (i == 2));
-		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw") == (i == 2));
+		assert(show_sysstat == (i == 2));
+		assert(scope_has_field(FIELD_SCOPE_SYSTEM, "ctx_switches") == (i == 2));
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	}
 }
 
@@ -762,14 +1220,125 @@ static void assert_cli_parse_error(int argc, char **argv)
 	assert(parse_args(argc, argv, &opts) < 0);
 }
 
+/*
+ * Structural parse results prove how many UID fields each token selects even
+ * without a devfreq source: hiding N selected fields leaves the rest, and
+ * hiding every selected field fails the structural emptiness check.
+ */
+static void test_uncore_uid_group_alias_and_freq_selection(void)
+{
+	char *uncore_group[] = {"armstat", "-s", "uncore", NULL};
+	char *uncore_alias[] = {"armstat", "-s", "uncore_freq", NULL};
+	char *uncore_uid[] = {"armstat", "-s", "uncore00", NULL};
+	char *summary_uncore[] = {"armstat", "-S", "-s", "uncore00", NULL};
+	char *uncore_hide_one[] = {
+		"armstat", "-s", "uncore", "-H", "uncore00", NULL,
+	};
+	char *uncore_hide_three[] = {
+		"armstat", "-s", "uncore",
+		"-H", "uncore00,uncore01,uncore02", NULL,
+	};
+	char *uncore_hide_all[] = {
+		"armstat", "-s", "uncore",
+		"-H", "uncore00,uncore01,uncore02,uncore03", NULL,
+	};
+	char *alias_hide_three[] = {
+		"armstat", "-s", "uncore_freq",
+		"-H", "uncore00,uncore01,uncore02", NULL,
+	};
+	char *alias_hide_all[] = {
+		"armstat", "-s", "uncore_freq",
+		"-H", "uncore00,uncore01,uncore02,uncore03", NULL,
+	};
+	char *uid_hide_sibling[] = {
+		"armstat", "-s", "uncore00", "-H", "uncore01", NULL,
+	};
+	char *uid_hide_self[] = {
+		"armstat", "-s", "uncore00", "-H", "uncore00", NULL,
+	};
+	char *freq_hide_uncore[] = {
+		"armstat", "-s", "freq",
+		"-H", "freq_mhz,summary_freq_mhz,uncore", NULL,
+	};
+	char *freq_hide_three[] = {
+		"armstat", "-s", "freq",
+		"-H", "freq_mhz,summary_freq_mhz,uncore00,uncore01,uncore02",
+		NULL,
+	};
+	char *freq_hide_all[] = {
+		"armstat", "-s", "freq",
+		"-H",
+		"freq_mhz,summary_freq_mhz,uncore00,uncore01,uncore02,uncore03",
+		NULL,
+	};
+	char *freq_hide_group[] = {
+		"armstat", "-s", "freq", "-H", "uncore", NULL,
+	};
+	char *hide_uncore_default[] = {"armstat", "-H", "uncore", NULL};
+	char *hide_alias_default[] = {"armstat", "-H", "uncore_freq", NULL};
+
+	/* -s uncore and -s uncore_freq select all four UID fields, no CPU rows. */
+	parse_cli_args(cli_argc(uncore_group), uncore_group);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(!scope_has_field(FIELD_SCOPE_CPU, "freq"));
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	parse_cli_args(cli_argc(uncore_alias), uncore_alias);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(!scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	parse_cli_args(cli_argc(uncore_uid), uncore_uid);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(!any_fields_enabled(FIELD_SCOPE_SYSTEM));
+	parse_cli_args(cli_argc(summary_uncore), summary_uncore);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(section_is_summary_mode() == 1);
+
+	/* Hiding one or three UIDs leaves the rest of the group selected. */
+	parse_cli_args(cli_argc(uncore_hide_one), uncore_hide_one);
+	assert(show_freq == 1 && show_cpu == 0);
+	parse_cli_args(cli_argc(uncore_hide_three), uncore_hide_three);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert_cli_parse_error(cli_argc(uncore_hide_all), uncore_hide_all);
+	parse_cli_args(cli_argc(alias_hide_three), alias_hide_three);
+	assert_cli_parse_error(cli_argc(alias_hide_all), alias_hide_all);
+
+	/* An exact UID token selects only that field. */
+	parse_cli_args(cli_argc(uid_hide_sibling), uid_hide_sibling);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert_cli_parse_error(cli_argc(uid_hide_self), uid_hide_self);
+
+	/* -s freq includes all four UID fields in addition to the freq fields. */
+	parse_cli_args(cli_argc(freq_hide_three), freq_hide_three);
+	assert(show_freq == 1 && show_cpu == 1);
+	assert_cli_parse_error(cli_argc(freq_hide_all), freq_hide_all);
+	assert_cli_parse_error(cli_argc(freq_hide_uncore), freq_hide_uncore);
+	parse_cli_args(cli_argc(freq_hide_group), freq_hide_group);
+	assert(show_freq == 1 && show_cpu == 1);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	assert(scope_has_field(FIELD_SCOPE_CPU, "freq"));
+
+	/* -H uncore leaves the summary/CPU frequency view and rows untouched. */
+	parse_cli_args(cli_argc(hide_uncore_default), hide_uncore_default);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		char id[16];
+
+		snprintf(id, sizeof(id), "uncore%02d", uid);
+		assert(!scope_has_field(FIELD_SCOPE_SYSTEM, id));
+	}
+	parse_cli_args(cli_argc(hide_alias_default), hide_alias_default);
+	assert(show_freq == 1 && show_cpu == 0);
+	assert(scope_has_field(FIELD_SCOPE_SYSTEM, "freq"));
+}
+
 static void test_declarative_cli_selection_semantics(void)
 {
 	char *all[] = {"armstat", "-s", "all", NULL};
 	char *short_all[] = {"armstat", "-a", NULL};
 	char *long_all[] = {"armstat", "--all", NULL};
 	char *with_cpu[] = {"armstat", "--with-cpu", NULL};
-	char *all_hide_membw[] = {"armstat", "-s", "all", "-H", "mem_bw", NULL};
-	char *hide_membw_all[] = {"armstat", "-H", "mem_bw", "-s", "all", NULL};
 	char *all_hide_ipc[] = {"armstat", "-s", "all", "-H", "ipc", NULL};
 	char *hide_ipc_all[] = {"armstat", "-H", "ipc", "-s", "all", NULL};
 	char *all_hide_cpu[] = {"armstat", "-s", "all", "-H", "cpu", NULL};
@@ -785,8 +1354,6 @@ static void test_declarative_cli_selection_semantics(void)
 		"armstat", "-p", "cycles,instructions", "-H", "pmu", NULL,
 	};
 	char *hide_all[] = {"armstat", "-H", "all", NULL};
-	char *hide_all_j[] = {"armstat", "-H", "all", "-J", NULL};
-	char *j_hide_all[] = {"armstat", "-J", "-H", "all", NULL};
 	char *hide_all_a[] = {"armstat", "-H", "all", "-a", NULL};
 	char *a_hide_all[] = {"armstat", "-a", "-H", "all", NULL};
 	char *all_hide_all[] = {"armstat", "-s", "all", "-H", "all", NULL};
@@ -801,13 +1368,17 @@ static void test_declarative_cli_selection_semantics(void)
 	char *ipc_hide_ipc[] = {"armstat", "-s", "ipc", "-H", "ipc", NULL};
 	struct armstat_options opts;
 
-	/* -a, --all, and -s all are the full view including MemBW/package rows. */
+	/* -a, --all, and -s all are the full view including package rows. */
 	char **full_views[] = {all, short_all, long_all};
 	for (unsigned int i = 0; i < ARRAY_SIZE(full_views); i++) {
 		opts = parse_cli_args(cli_argc(full_views[i]), full_views[i]);
-		assert(show_membw == 1 && show_package == 1);
+		assert(selected_field_count(FIELD_SCOPE_SYSTEM) == 45);
+		assert(selected_field_count(FIELD_SCOPE_CPU) == 29);
+		assert(selected_field_count(FIELD_SCOPE_PACKAGE) == 6);
+		assert(show_package == 1);
 		assert(show_cpu == 1 && show_pmu == 0);
-		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
+		assert(show_power == 1);
+		assert(!scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
 		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
 		assert(scope_has_id(FIELD_SCOPE_CPU, "cpu_idle_percent"));
@@ -819,7 +1390,7 @@ static void test_declarative_cli_selection_semantics(void)
 	}
 
 	opts = parse_cli_args(cli_argc(with_cpu), with_cpu);
-	assert(show_cpu == 1 && show_membw == 0);
+	assert(show_cpu == 1);
 	assert(show_pmu == 0 && show_sysstat == 0 && show_idle_usage == 0);
 	assert(scope_has_id(FIELD_SCOPE_SYSTEM, "summary_freq_mhz"));
 	assert(scope_has_id(FIELD_SCOPE_CPU, "governor"));
@@ -828,15 +1399,6 @@ static void test_declarative_cli_selection_semantics(void)
 	assert(section_emit_package() == 0);
 
 	/* -H always subtracts, regardless of order. */
-	char **hide_membw_orders[] = {all_hide_membw, hide_membw_all};
-	for (unsigned int i = 0; i < ARRAY_SIZE(hide_membw_orders); i++) {
-		parse_cli_args(cli_argc(hide_membw_orders[i]),
-			       hide_membw_orders[i]);
-		assert(!scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
-		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-		assert(scope_has_id(FIELD_SCOPE_CPU, "cpu_irq"));
-		assert(section_emit_package() == 1);
-	}
 	char **hide_ipc_orders[] = {all_hide_ipc, hide_ipc_all};
 	for (unsigned int i = 0; i < ARRAY_SIZE(hide_ipc_orders); i++) {
 		parse_cli_args(cli_argc(hide_ipc_orders[i]),
@@ -844,13 +1406,12 @@ static void test_declarative_cli_selection_semantics(void)
 		assert(!scope_has_id(FIELD_SCOPE_SYSTEM, "ipc"));
 		assert(!scope_has_id(FIELD_SCOPE_CPU, "cpu_ipc"));
 		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
-		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
 	}
 
 	parse_cli_args(cli_argc(all_hide_cpu), all_hide_cpu);
 	assert(show_cpu == 0 && section_emit_cpu() == 0);
 	assert(!any_fields_enabled(FIELD_SCOPE_CPU));
-	assert(scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 	assert(section_emit_package() == 1);
 
 	parse_cli_args(cli_argc(all_hide_pkg), all_hide_pkg);
@@ -859,7 +1420,7 @@ static void test_declarative_cli_selection_semantics(void)
 	assert(!scope_has_id(FIELD_SCOPE_CPU, "package"));
 	assert(scope_has_id(FIELD_SCOPE_CPU, "core"));
 	assert(section_emit_cpu() == 1);
-	assert(scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
+	assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 
 	/* -S keeps all selected summary fields only. */
 	char **summary_full[] = {summary_all, summary_short_all};
@@ -871,10 +1432,13 @@ static void test_declarative_cli_selection_semantics(void)
 		assert(section_emit_cpu() == 0 && section_emit_package() == 0);
 		assert(!any_fields_enabled(FIELD_SCOPE_CPU));
 		assert(!any_fields_enabled(FIELD_SCOPE_PACKAGE));
-		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
+		assert(selected_field_count(FIELD_SCOPE_SYSTEM) == 45);
+		assert(selected_field_count(FIELD_SCOPE_CPU) == 0);
+		assert(selected_field_count(FIELD_SCOPE_PACKAGE) == 0);
+		assert(!scope_has_id(FIELD_SCOPE_SYSTEM, "mem_bw"));
 		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "ctx_switches"));
 		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "total_busy_percent"));
-		assert(scope_has_id(FIELD_SCOPE_SYSTEM, "energy_joules"));
+		assert(show_power == 1);
 	}
 
 	/* --with-cpu on explicit CPU selection stays CPU-common only. */
@@ -916,9 +1480,9 @@ static void test_declarative_cli_selection_semantics(void)
 
 	/* Structurally empty selections fail during parse_args. */
 	char **empty_views[] = {
-		hide_all, hide_all_j, j_hide_all, hide_all_a, a_hide_all,
-		all_hide_all, hide_all_i, hide_all_p, summary_cpu,
-		summary_cpu_irq, summary_pkg, pmu_hide_pmu, ipc_hide_ipc,
+		hide_all, hide_all_a, a_hide_all, all_hide_all, hide_all_i,
+		hide_all_p, summary_cpu, summary_cpu_irq, summary_pkg,
+		pmu_hide_pmu, ipc_hide_ipc,
 	};
 	for (unsigned int i = 0; i < ARRAY_SIZE(empty_views); i++)
 		assert_cli_parse_error(cli_argc(empty_views[i]),
@@ -936,12 +1500,16 @@ int main(void)
 	test_idle_selection_obeys_runtime_lpi_availability();
 	test_temp_group_whitelist_obeys_runtime_temp_availability();
 	test_temp_and_idle_field_metadata();
+	test_temp_group_selection_and_hide();
+	test_uncore_uid_field_metadata_and_order();
+	test_power_meter_field_metadata_and_order();
 	test_p1_field_metadata_and_order();
+	test_power_group_selection_and_hide();
 	test_idle_residency_and_usage_are_independently_selectable();
-	test_all_columns_include_ipc_and_membw_without_raw_pmu();
+	test_all_columns_include_ipc_without_raw_pmu();
 	test_show_all_remains_union_with_later_tokens();
 	test_hide_all_turns_off_explicit_pmu_and_ipc();
-	test_membw_selection_and_hide_overrides();
+	test_removed_membw_items_are_unknown();
 	test_groups_ignore_case_and_separate_frequency_configuration();
 	test_cpu_scope_groups_add_cpu_rows();
 	test_group_rows_respect_hide_and_repeated_show();
@@ -949,6 +1517,7 @@ int main(void)
 	test_residency_and_usage_hiding_preserves_the_other_family();
 	test_requested_idle_states_exist_before_runtime_discovery();
 	test_no_perf_hides_ipc_without_narrowing_selected_metrics();
+	test_uncore_uid_group_alias_and_freq_selection();
 	test_declarative_cli_selection_semantics();
 	return 0;
 }

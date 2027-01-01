@@ -30,7 +30,6 @@ require_pmu=${ARMSTAT_REQUIRE_PMU:-0}
 require_cpuidle=${ARMSTAT_REQUIRE_CPUIDLE:-0}
 require_power=${ARMSTAT_REQUIRE_POWER:-0}
 require_temp=${ARMSTAT_REQUIRE_TEMP:-0}
-require_membw=${ARMSTAT_REQUIRE_MEMBW:-0}
 require_uncore=${ARMSTAT_REQUIRE_UNCORE:-0}
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/armstat-target.XXXXXX")
 child_pid=
@@ -128,7 +127,6 @@ require_boolean ARMSTAT_REQUIRE_PMU "$require_pmu"
 require_boolean ARMSTAT_REQUIRE_CPUIDLE "$require_cpuidle"
 require_boolean ARMSTAT_REQUIRE_POWER "$require_power"
 require_boolean ARMSTAT_REQUIRE_TEMP "$require_temp"
-require_boolean ARMSTAT_REQUIRE_MEMBW "$require_membw"
 require_boolean ARMSTAT_REQUIRE_UNCORE "$require_uncore"
 
 wait_for_sampling_ready()
@@ -238,14 +236,28 @@ grep -F -- "-H/--hide always subtracts, regardless of order; -H all leaves no ou
 grep -F -- "-s sysstat/irq adds summary sysstat + CPU IRQ rows; -s cpu_irq selects CPU IRQ alone." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-p cycles,instructions enables IPC while the requested raw PMU columns stay shown;" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "-c filters sampling resources and CPU-derived SUM, not just displayed rows." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "-a/--all includes MemBW and package rows; default, -S, and --with-cpu omit MemBW." "$tmp_dir/help.txt" >/dev/null
-grep -F -- "Narrow terminal: -S -s freq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-a/--all includes package rows; default, -S, and --with-cpu omit package rows." "$tmp_dir/help.txt" >/dev/null
+grep -F -- "Narrow terminal: -S -s summary_freq_mhz,busy_percent is reliable; -S -s freq stays" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "narrow only when few/no uncore UID columns are exposed." "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Short options are case-sensitive" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "'-' and '_' are interchangeable" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Migration: --all is now the full view (-a) and --with-cpu is the common CPU view;" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "Column groups (aliases):" "$tmp_dir/help.txt" >/dev/null
 grep -F -- "sysstat, irq" "$tmp_dir/help.txt" >/dev/null
-"$armstat_bin" --all --with_cpu --Summary --Joules --no_headers \
+grep -F -- "uncore, uncore_freq" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s uncore or -s uncore_freq selects all uncore UID fields; -s uncore00 selects one UID." \
+	"$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s power selects all ACPI power meters; -s power00 selects one meter." \
+	"$tmp_dir/help.txt" >/dev/null
+grep -Fx -- "  power" "$tmp_dir/help.txt" >/dev/null
+grep -F -- "-s temp selects all discovered temperature sensors (up to 16); -s temp0 selects one." \
+	"$tmp_dir/help.txt" >/dev/null
+grep -Fx -- "  temp" "$tmp_dir/help.txt" >/dev/null
+if grep -E -i -- 'membw|mem_bw|memory bandwidth|memory_read' "$tmp_dir/help.txt" >/dev/null; then
+	echo "target-test help still mentions removed MemBW support" >&2
+	exit 1
+fi
+"$armstat_bin" --all --with_cpu --Summary --no_headers \
 	--list -f json >"$tmp_dir/with-cpu-list.json" \
 	2>"$tmp_dir/with-cpu-list.stderr"
 test ! -s "$tmp_dir/with-cpu-list.stderr"
@@ -279,6 +291,44 @@ if grep -F -- "Usage: armstat" "$tmp_dir/unknown-help.stderr" >/dev/null; then
 	echo "target-test unknown option printed full help" >&2
 	exit 1
 fi
+for removed_option in -J --joules; do
+	if "$armstat_bin" "$removed_option" --list \
+		>"$tmp_dir/removed-option.stdout" \
+		2>"$tmp_dir/removed-option.stderr"; then
+		echo "target-test removed option $removed_option unexpectedly succeeded" >&2
+		exit 1
+	fi
+	test ! -s "$tmp_dir/removed-option.stdout"
+	test "$(wc -l <"$tmp_dir/removed-option.stderr")" -eq 2
+	grep -F -- "Error: unrecognized option '$removed_option'" \
+		"$tmp_dir/removed-option.stderr" >/dev/null
+	grep -F -- "Next: run 'armstat --help' for all options." \
+		"$tmp_dir/removed-option.stderr" >/dev/null
+done
+for removed_energy in -s -H; do
+	if "$armstat_bin" "$removed_energy" energy --list \
+		>"$tmp_dir/removed-energy.stdout" \
+		2>"$tmp_dir/removed-energy.stderr"; then
+		echo "target-test removed energy selector $removed_energy unexpectedly succeeded" >&2
+		exit 1
+	fi
+	test ! -s "$tmp_dir/removed-energy.stdout"
+	grep -F -- "unknown column group/field 'energy'" \
+		"$tmp_dir/removed-energy.stderr" >/dev/null
+done
+for removed_temp in temp_vdie0 temp_vdie1 temp_vdie2 temp_vdie3 temp_vdie; do
+	for removed_selector in -s -H; do
+		if "$armstat_bin" "$removed_selector" "$removed_temp" --list \
+			>"$tmp_dir/removed-temp.stdout" \
+			2>"$tmp_dir/removed-temp.stderr"; then
+			echo "target-test removed temperature selector $removed_selector $removed_temp unexpectedly succeeded" >&2
+			exit 1
+		fi
+		test ! -s "$tmp_dir/removed-temp.stdout"
+		grep -F -- "unknown column group/field '$removed_temp'" \
+			"$tmp_dir/removed-temp.stderr" >/dev/null
+	done
+done
 for cpu_list in 0..3 0-3 core CORE package " package "; do
 	"$armstat_bin" -c "$cpu_list" --list -f json \
 		>"$tmp_dir/cpu-filter-ok.json" 2>"$tmp_dir/cpu-filter-ok.stderr"
@@ -352,6 +402,10 @@ esac
 test "$online_cpus" -gt 0
 test "$tracked_cpus" -gt 0
 test "$tracked_cpus" -le "$online_cpus"
+if grep -E -i -- 'mem_bw|membw|memory_bandwidth|memory_read' "$tmp_dir/probe.txt" >/dev/null; then
+	echo "target-test probe text still mentions removed MemBW support" >&2
+	exit 1
+fi
 
 # New command and raw modes must work without perf access.
 python3 - "$armstat_bin" "$tmp_dir" "$sample_interval" <<'PY'
@@ -500,9 +554,19 @@ raw = run(["-P", "-D", "-q", "-N", "1", "-s", "freq", "-c", str(cpu)])
 assert raw.returncode == 0, raw.stderr
 assert raw.stdout.startswith("armstat raw snapshot\n"), raw.stdout
 for label in ("/proc/stat", "/proc/schedstat", "Idle+IOWait[jiffies]",
-              "Runtime[ns]", "memory_read[bytes]", "package_power[mW]",
-              "temperature_policy:"):
+              "Runtime[ns]", "temperature_policy:"):
     assert label in raw.stdout, (label, raw.stdout)
+for removed in ("memory_read[bytes]", "Memory read counter",
+                "memory_bandwidth", "mem_bw", "membw"):
+    assert removed not in raw.stdout, (removed, raw.stdout)
+for meter in range(6):
+    for label in (f"power_meter_{meter:02d}_label:",
+                  f"power_meter_{meter:02d}_source:",
+                  f"power_meter_{meter:02d}[mW]:"):
+        assert label in raw.stdout, (label, raw.stdout)
+assert "package_power[mW]" not in raw.stdout
+assert "power_meter_06" not in raw.stdout
+assert "Power is normalized from the hwmon source unit to mW." in raw.stdout
 assert "temp_cpu_mapping:" not in raw.stdout
 (root / "raw-dump.txt").write_text(raw.stdout, encoding="utf-8")
 assert "tracked_cpus: 1" in raw.stdout
@@ -527,8 +591,6 @@ temperature_policy=$(probe_value temperature_policy)
 package_power_mw=$(probe_value package_power_mw)
 package_power_candidates=$(probe_value package_power_candidates)
 pmu_cycles=$(probe_value pmu_cycles)
-mem_bw_supported=$(probe_value mem_bw_supported)
-mem_bw_candidates=$(probe_value mem_bw_candidates)
 uncore_freq_supported=$(probe_value uncore_freq_supported)
 cpufreq_cpu=$(probe_value cpufreq_cpu)
 cpufreq_driver=$(probe_value cpufreq_driver)
@@ -540,6 +602,10 @@ case $idle_states:$temp_sensors in
 	exit 1
 	;;
 esac
+if [ "$temp_sensors" -gt 16 ]; then
+	echo "target-test probe reported more than 16 temperature sensors: $temp_sensors" >&2
+	exit 1
+fi
 test "$temperature_policy" = sensors
 grep -F 'temperature_policy:' "$tmp_dir/raw-dump.txt" >/dev/null
 if grep -F 'temp_cpu_mapping:' "$tmp_dir/raw-dump.txt" >/dev/null; then
@@ -570,7 +636,9 @@ with open(sys.argv[1], encoding="utf-8") as stream:
     samples = json.load(stream)
 assert len(samples) == 1
 summary = samples[0].get("summary", {})
-assert any(re.fullmatch(r"temp[0-3]", key) for key in summary), summary
+assert summary and all(
+    re.fullmatch(r"temp(?:[0-9]|1[0-5])", key) for key in summary
+), summary
 assert "cpus" not in samples[0] and "packages" not in samples[0]
 PY
 	done
@@ -583,37 +651,26 @@ unavailable)
 	exit 1
 	;;
 	esac
-case $package_power_candidates:$mem_bw_candidates in
-*[!0-9:]*|:*|*:)
-	echo "target-test could not parse sensor candidate counts" >&2
+case $package_power_candidates in
+''|*[!0-9]*)
+	echo "target-test could not parse package power candidate count" >&2
 	exit 1
 	;;
 esac
-case $pmu_cycles:$mem_bw_supported:$uncore_freq_supported in
-yes:yes:yes|yes:yes:no|yes:no:yes|yes:no:no|no:yes:yes|no:yes:no|no:no:yes|no:no:no)
+case $pmu_cycles:$uncore_freq_supported in
+yes:yes|yes:no|no:yes|no:no)
 	;;
 *)
 	echo "target-test could not parse probe capability flags" >&2
 	exit 1
 	;;
 	esac
-if [ "$package_power_candidates" -ne 1 ]; then
+if [ "$package_power_candidates" -eq 0 ]; then
 	test "$package_power_mw" = unavailable
-	test -z "$(probe_value package_power_source)"
 fi
-if [ "$package_power_candidates" -gt 1 ]; then
-	grep -F 'package_power_note: ambiguous; expected exactly one' \
-		"$tmp_dir/probe.txt" >/dev/null
-fi
-if [ "$mem_bw_candidates" -eq 1 ]; then
-	test "$mem_bw_supported" = yes
-else
-	test "$mem_bw_supported" = no
-	test -z "$(probe_value mem_bw_source)"
-fi
-if [ "$mem_bw_candidates" -gt 1 ]; then
-	grep -F 'mem_bw_note: ambiguous; expected exactly one' \
-		"$tmp_dir/probe.txt" >/dev/null
+if grep -F 'package_power_note:' "$tmp_dir/probe.txt" >/dev/null; then
+	echo "target-test probe still emitted the removed package_power_note" >&2
+	exit 1
 fi
 if [ "$pmu_cycles" = no ]; then
 	grep -F 'pmu_note: unavailable; check perf permissions, kernel PMU support' \
@@ -623,19 +680,26 @@ fi
 "$armstat_bin" --probe -f json -o "$tmp_dir/probe.json"
 python3 - "$tmp_dir/probe.json" "$online_cpus" "$tracked_cpus" \
 	"$idle_states" "$temp_sensors" \
-	"$package_power_candidates" "$mem_bw_candidates" \
+	"$package_power_candidates" \
 	"$uncore_freq_supported" "$pmu_cycles" "$cpufreq_cpu" \
 	"$cpufreq_driver" "$freq_source" <<'PY'
 import json
+import math
+from pathlib import Path
+import re
 import sys
 
 path, online, tracked, idle_states, temp_sensors = sys.argv[1:6]
-power_candidates, mem_bw_candidates, uncore_supported, pmu_cycles = sys.argv[6:10]
-text_cpufreq_cpu, text_cpufreq_driver, text_freq_source = sys.argv[10:13]
+power_candidates, uncore_supported, pmu_cycles = sys.argv[6:9]
+text_cpufreq_cpu, text_cpufreq_driver, text_freq_source = sys.argv[9:12]
 with open(path, encoding="utf-8") as stream:
     probe = json.load(stream)
 
 assert probe["probe_schema_version"] == 2
+assert "memory_bandwidth" not in probe
+serialized_probe = json.dumps(probe)
+for removed in ("memory_bandwidth", "mem_bw", "membw"):
+    assert removed not in serialized_probe, removed
 assert isinstance(probe["armstat_version"], str) and probe["armstat_version"]
 for key in ("hostname", "arch", "kernel_release", "cpu_model",
             "cpu_implementer", "cpu_part", "midr"):
@@ -657,18 +721,77 @@ temperature = probe["temperature"]
 assert temperature["policy"] == "sensors"
 assert "cpu_temp_mapping" not in temperature
 assert temperature["sensor_count"] == int(temp_sensors)
+assert 0 <= temperature["sensor_count"] <= 16
 temperature_sensors = temperature["sensors"]
 assert len(temperature_sensors) == int(temp_sensors)
-assert len({sensor["slot"] for sensor in temperature_sensors}) == len(temperature_sensors)
+assert len(temperature_sensors) <= 16
+assert [sensor["slot"] for sensor in temperature_sensors] == list(
+    range(len(temperature_sensors)))
+assert len({sensor["label"] for sensor in temperature_sensors}) == len(temperature_sensors)
 for sensor in temperature_sensors:
-    assert isinstance(sensor["slot"], int) and sensor["slot"] >= 0
+    assert isinstance(sensor["slot"], int) and 0 <= sensor["slot"] < 16
     assert isinstance(sensor["label"], str) and sensor["label"]
     assert isinstance(sensor["path"], str) and sensor["path"]
     assert sensor["source"] in ("thermal_zone", "hwmon")
     assert sensor["value_mc"] is None or isinstance(sensor["value_mc"], int)
     assert "numa_node" not in sensor
+
+def read_temp_text(path, size):
+    """Mirror power_sensor.c read_temp_text/sysfs_read_str byte handling."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return b""
+    chunk = data[:size - 1]
+    if b"\n" in chunk:
+        line = chunk.split(b"\n", 1)[0]
+    elif len(data) <= size - 1:
+        line = chunk
+    else:
+        return b""
+    return line.strip(b" \t\n\r\v\f")
+
+def temp_expected_labels(sensors):
+    """Mirror power_sensor.c discovery labels, including #N deduplication."""
+    used = []
+    expected = []
+    for sensor in sensors:
+        source = sensor["source"]
+        path = sensor["path"]
+        if source == "thermal_zone":
+            match = re.fullmatch(
+                r"/sys/class/thermal/thermal_zone(\d+)/temp", path)
+            assert match, path
+            zone = match.group(1)
+            label = read_temp_text(
+                f"/sys/class/thermal/thermal_zone{zone}/type", 160)
+            if not label:
+                label = f"thermal_zone{zone}".encode("ascii")
+        elif source == "hwmon":
+            match = re.fullmatch(
+                r"/sys/class/hwmon/hwmon(\d+)/temp(\d+)_input", path)
+            assert match, path
+            chip, channel = match.groups()
+            label = read_temp_text(
+                f"/sys/class/hwmon/hwmon{chip}/temp{channel}_label", 64)
+            if not label:
+                label = f"temp{channel}".encode("ascii")
+        else:
+            raise AssertionError((source, path))
+        unique = label[:159]
+        suffix = 1
+        while unique in used:
+            suffix += 1
+            unique = (label[:146] + b"#" + str(suffix).encode("ascii"))[:159]
+        used.append(unique)
+        expected.append(unique)
+    return expected
+
+expected_temp_labels = temp_expected_labels(temperature_sensors)
+for sensor, expected in zip(temperature_sensors, expected_temp_labels):
+    assert sensor["label"].encode("utf-8") == expected, \
+        (sensor, expected, expected_temp_labels)
 assert probe["package_power"]["candidate_count"] == int(power_candidates)
-assert probe["memory_bandwidth"]["candidate_count"] == int(mem_bw_candidates)
 assert probe["uncore_frequency"]["supported"] == (uncore_supported == "yes")
 assert probe["pmu"]["cycles"] == (pmu_cycles == "yes")
 assert probe["pmu"]["no_perf"] is False
@@ -693,7 +816,7 @@ else:
     assert text_cpufreq_cpu == "unavailable"
     assert text_cpufreq_driver == "unavailable"
     assert text_freq_source == "none"
-for key in ("uncore_frequency", "package_power", "memory_bandwidth"):
+for key in ("uncore_frequency", "package_power"):
     count = probe[key]["candidate_count"]
     candidates = probe[key]["candidates"]
     assert isinstance(count, int)
@@ -701,12 +824,197 @@ for key in ("uncore_frequency", "package_power", "memory_bandwidth"):
     assert all(isinstance(path, str) and path for path in candidates)
     if 0 < count <= 16:
         assert len(candidates) == count
-if probe["uncore_frequency"]["supported"] and probe["uncore_frequency"]["candidate_count"] == 1:
-    assert probe["uncore_frequency"]["device"] == probe["uncore_frequency"]["candidates"][0]
-if probe["package_power"]["available"] and probe["package_power"]["candidate_count"] == 1:
-    assert probe["package_power"]["source"] == probe["package_power"]["candidates"][0]
-if probe["memory_bandwidth"]["supported"] and probe["memory_bandwidth"]["candidate_count"] == 1:
-    assert probe["memory_bandwidth"]["source"] == probe["memory_bandwidth"]["candidates"][0]
+    if count > 16:
+        assert len(candidates) == 16
+uncore = probe["uncore_frequency"]
+assert {"supported", "device", "mhz", "candidate_count", "candidates",
+        "devices"}.issubset(uncore)
+assert isinstance(uncore["supported"], bool)
+assert isinstance(uncore["devices"], list) and len(uncore["devices"]) <= 4
+assert uncore["supported"] == bool(uncore["devices"])
+device_uids = []
+for device in uncore["devices"]:
+    assert set(device) == {"uid", "device", "mhz"}, device
+    assert isinstance(device["uid"], str) and re.fullmatch(r"0[0-3]", device["uid"]), device
+    assert isinstance(device["device"], str) and device["device"], device
+    assert device["device"] in uncore["candidates"], device
+    assert device["mhz"] is None or (
+        isinstance(device["mhz"], (int, float)) and
+        not isinstance(device["mhz"], bool) and
+        math.isfinite(device["mhz"]) and device["mhz"] > 0
+    ), device
+    device_uids.append(device["uid"])
+assert device_uids == sorted(set(device_uids)), device_uids
+if uncore["devices"]:
+    assert uncore["device"] == uncore["devices"][0]["device"]
+    assert uncore["mhz"] == uncore["devices"][0]["mhz"]
+else:
+    assert uncore["device"] is None and uncore["mhz"] is None
+if uncore["supported"] and uncore["candidate_count"] == 1:
+    assert uncore["device"] == uncore["candidates"][0]
+power = probe["package_power"]
+assert {"available", "mw", "source", "candidate_count", "candidates",
+        "meters"}.issubset(power)
+assert "note" not in power
+assert isinstance(power["available"], bool)
+assert isinstance(power["meters"], list) and len(power["meters"]) <= 6
+assert len(power["meters"]) == min(power["candidate_count"], 6), \
+    (len(power["meters"]), power["candidate_count"])
+readable_meters = [meter for meter in power["meters"]
+                   if meter["mw"] is not None]
+assert power["available"] == bool(readable_meters)
+if readable_meters:
+    first_readable = readable_meters[0]
+    assert power["mw"] == first_readable["mw"]
+    assert power["source"] == first_readable["source"]
+else:
+    assert power["mw"] is None and power["source"] is None
+for index, meter in enumerate(power["meters"]):
+    assert set(meter) == {"index", "label", "source", "mw"}, meter
+    assert meter["index"] == index, meter
+    assert isinstance(meter["label"], str) and meter["label"], meter
+    assert isinstance(meter["source"], str) and meter["source"].startswith("/"), meter
+    assert meter["source"] in power["candidates"], (meter, power["candidates"])
+    assert meter["mw"] is None or (
+        isinstance(meter["mw"], int) and not isinstance(meter["mw"], bool) and
+        meter["mw"] >= 0
+    ), meter
+PY
+
+python3 - "$tmp_dir/probe.txt" "$tmp_dir/probe.json" \
+	"$tmp_dir/raw-dump.txt" <<'PY'
+import json
+import re
+import sys
+
+fields = {}
+with open(sys.argv[1], encoding="utf-8") as stream:
+    for line in stream:
+        if ":" in line:
+            key, value = line.strip().split(":", 1)
+            fields[key] = value.strip()
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+temperature = probe["temperature"]
+sensors = temperature["sensors"]
+assert int(fields["temp_sensors"]) == len(sensors)
+for index, sensor in enumerate(sensors):
+    assert int(fields[f"temp_sensor_{index}_slot"]) == sensor["slot"], \
+        (index, sensor)
+    assert fields[f"temp_sensor_{index}_label"] == sensor["label"], \
+        (index, sensor)
+    assert fields[f"temp_sensor_{index}_source"] == sensor["source"], \
+        (index, sensor)
+    assert fields[f"temp_sensor_{index}_path"] == sensor["path"], \
+        (index, sensor)
+    value = fields.get(f"temp_sensor_{index}_value_mc")
+    assert value == "unavailable" or (
+        value is not None and re.fullmatch(r"-?\d+", value)), (index, value)
+for index in range(len(sensors), 16):
+    assert f"temp_sensor_{index}_slot" not in fields
+uncore = probe["uncore_frequency"]
+devices = uncore["devices"]
+assert fields["uncore_freq_supported"] == ("yes" if uncore["supported"] else "no")
+assert int(fields["uncore_freq_candidates"]) == uncore["candidate_count"]
+for index, candidate in enumerate(uncore["candidates"]):
+    assert fields[f"uncore_freq_candidate_{index}"] == candidate, index
+for index, device in enumerate(devices):
+    assert fields[f"uncore_device_{index}_uid"] == device["uid"], (index, device)
+    assert fields[f"uncore_device_{index}_device"] == device["device"], (index, device)
+    mhz = fields.get(f"uncore_device_{index}_mhz")
+    if device["mhz"] is None:
+        assert mhz == "unavailable", (index, mhz)
+    else:
+        assert mhz is not None and abs(float(mhz) - device["mhz"]) <= 0.01, \
+            (index, mhz, device["mhz"])
+if devices:
+    assert fields["uncore_freq_device"] == devices[0]["device"]
+    if devices[0]["mhz"] is None:
+        assert "uncore_freq_mhz" not in fields
+    else:
+        assert abs(float(fields["uncore_freq_mhz"]) - devices[0]["mhz"]) <= 0.01
+else:
+    assert "uncore_freq_device" not in fields
+    assert "uncore_freq_mhz" not in fields
+for index in range(len(devices), 4):
+    assert f"uncore_device_{index}_uid" not in fields
+power = probe["package_power"]
+meters = power["meters"]
+assert int(fields["package_power_candidates"]) == power["candidate_count"]
+assert fields["package_power_mw"] == (
+    "unavailable" if power["mw"] is None else str(power["mw"]))
+if power["source"] is None:
+    assert "package_power_source" not in fields
+else:
+    assert fields["package_power_source"] == power["source"]
+for index, meter in enumerate(meters):
+    assert int(fields[f"power_meter_{index}_index"]) == meter["index"] == index
+    assert fields[f"power_meter_{index}_label"] == meter["label"], (index, meter)
+    assert fields[f"power_meter_{index}_source"] == meter["source"], (index, meter)
+    mw = fields.get(f"power_meter_{index}_mw")
+    if meter["mw"] is None:
+        assert mw == "unavailable", (index, mw)
+    else:
+        assert mw is not None and int(mw) == meter["mw"], \
+            (index, mw, meter["mw"])
+for index in range(len(meters), 6):
+    assert f"power_meter_{index}_index" not in fields
+assert "package_power_note" not in fields
+
+raw = {}
+with open(sys.argv[3], encoding="utf-8") as stream:
+    for line in stream:
+        if ":" in line:
+            key, value = line.strip().split(":", 1)
+            raw[key] = value.strip()
+for index in range(6):
+    assert f"power_meter_{index:02d}_label" in raw
+    assert f"power_meter_{index:02d}_source" in raw
+    assert f"power_meter_{index:02d}[mW]" in raw
+    if index < len(meters):
+        meter = meters[index]
+        assert raw[f"power_meter_{index:02d}_source"] == meter["source"], \
+            (index, meter)
+        label = raw[f"power_meter_{index:02d}_label"]
+        if label == "-":
+            assert meter["label"] in ("-", f"power{index + 1}"), (index, meter)
+        else:
+            assert label == meter["label"], (index, label, meter)
+    else:
+        assert raw[f"power_meter_{index:02d}_label"] == "-"
+        assert raw[f"power_meter_{index:02d}_source"] == "-"
+assert "package_power[mW]" not in raw
+
+with open(sys.argv[3], encoding="utf-8") as stream:
+    raw_lines = stream.read().splitlines()
+if sensors:
+    header_index = next(
+        index for index, line in enumerate(raw_lines)
+        if line.strip().startswith("Slot") and
+        "Temperature[mC]" in line and "Source" in line)
+    table = []
+    for line in raw_lines[header_index + 1:]:
+        if not line.strip():
+            break
+        match = re.match(r"^[ \t]*(\d+)[ \t]+", line)
+        assert match, line
+        table.append((int(match.group(1)), line))
+    assert [slot for slot, _ in table] == [sensor["slot"] for sensor in sensors], \
+        table
+    for sensor, (slot, line) in zip(sensors, table):
+        assert line.endswith(" " + sensor["path"]), (line, sensor)
+        middle = line[:-(len(sensor["path"]) + 1)]
+        match = re.match(r"^[ \t]*\d+[ \t]+(.*?)[ \t]+(-?\d+|-)[ \t]*$",
+                         middle)
+        assert match, (line, middle)
+        assert match.group(1).strip(" \t") == sensor["label"], \
+            (match.group(1), sensor, line)
+        assert match.group(2) == "-" or re.fullmatch(r"-?\d+", match.group(2))
+else:
+    assert any("temperature[mC]: -" in line for line in raw_lines), raw_lines
+    assert not any(
+        "Temperature[mC]" in line and line.strip().startswith("Slot")
+        for line in raw_lines)
 PY
 
 python3 - "$armstat_bin" "$tmp_dir/probe.json" "$sample_interval" <<'PY'
@@ -716,23 +1024,59 @@ import sys
 
 binary, probe_path, interval = sys.argv[1:]
 with open(probe_path, encoding="utf-8") as stream:
-    sensors = json.load(stream)["temperature"]["sensors"]
+    probe = json.load(stream)
+
+def header_labels(labels, prefix, unit):
+    """Mirror columns.c label sanitization, 31-byte truncation, and #N dedup."""
+    expected = []
+    for index, label in enumerate(labels):
+        candidate = bytearray()
+        for byte in label.encode("utf-8"):
+            if byte < 0x20 or byte == 0x7f or byte in (0x20, 0x09):
+                byte = 0x5f
+            if len(candidate) + 1 >= 32:
+                break
+            candidate.append(byte)
+        candidate = bytes(candidate) or f"{prefix}{index + 1}".encode("ascii")
+        unique = candidate
+        suffix = 1
+        while unique in expected:
+            suffix += 1
+            unique = candidate[:18] + b"#" + str(suffix).encode("ascii")
+        expected.append(unique)
+    unit_suffix = b"[" + unit.encode("ascii") + b"]"
+    return [label + unit_suffix for label in expected]
+
+def text_header(args):
+    result = subprocess.run(
+        [binary, *args, "-i", interval, "-n", "1"],
+        capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, (args, result.stderr)
+    return next(line for line in result.stdout.splitlines()
+                if line.startswith(b"Timestamp"))
+
+sensors = probe["temperature"]["sensors"]
 if sensors:
-    raw = sensors[0]["label"].encode("utf-8")
-    if all(0x20 <= byte < 0x7f for byte in raw):
-        expected = "".join(
-            "_" if byte in (0x09, 0x20) or byte < 0x20 or byte == 0x7f
-            else chr(byte)
-            for byte in raw
-        )[:31]
-        result = subprocess.run(
-            [binary, "-S", "-s", "temp", "-i", interval, "-n", "1"],
-            capture_output=True, text=True,
-        )
-        assert result.returncode == 0, result.stderr
-        header = next(line for line in result.stdout.splitlines()
-                      if line.startswith("Timestamp"))
-        assert expected in header, (expected, header)
+    expected = header_labels([sensor["label"] for sensor in sensors],
+                             "temp", "degC")
+    for args in (["-S", "-s", "temp"], ["-s", "temp"]):
+        header = text_header(args)
+        tokens = header.split()
+        assert tokens[:2] == [b"Timestamp", b"SUM"], (args, header)
+        assert tokens[2:] == expected, (args, tokens[2:], expected, header)
+    header = text_header(["-S", "-s", "temp0"])
+    tokens = header.split()
+    assert tokens[:2] == [b"Timestamp", b"SUM"], header
+    assert tokens[2:] == expected[:1], (tokens[2:], expected[:1], header)
+power_meters = probe["package_power"]["meters"]
+if power_meters:
+    expected = header_labels([meter["label"] for meter in power_meters],
+                             "power", "mW")
+    header = text_header(["-S", "-s", "power"])
+    tokens = header.split()
+    assert tokens[:2] == [b"Timestamp", b"SUM"], header
+    assert tokens[2:] == expected, (tokens[2:], expected, header)
 PY
 
 "$armstat_bin" -P --probe -f json -o "$tmp_dir/probe-noperf.json"
@@ -795,36 +1139,105 @@ with open(sys.argv[1], encoding="utf-8") as stream:
     data = json.load(stream)
 assert data["list_schema_version"] == 2
 groups = {group["name"]: group for group in data["groups"]}
+assert len(data["groups"]) == 15
 assert "cpu" in groups and "all" in groups
+assert "membw" not in groups
 assert groups["package"]["aliases"] == ["pkg", "package"]
 assert groups["pmu"]["opt_in"] is True
 assert groups["pmu"]["included_in_all"] is False
-assert groups["membw"]["included_in_all"] is True
-assert groups["membw"]["opt_in"] is False
 assert groups["all"]["included_in_all"] is False
 assert groups["all"]["enables_cpu_rows"] is False
 for name in ("cpu", "core", "numa", "freq", "freq-config", "idle",
              "idle-usage", "pmu", "sysstat", "ipc"):
     assert groups[name]["enables_cpu_rows"] is True, name
-for name in ("package", "power", "temp", "membw", "energy", "all"):
+for name in ("package", "power", "temp", "uncore", "all"):
     assert groups[name]["enables_cpu_rows"] is False, name
+assert "energy" not in groups
+assert groups["power"]["aliases"] == ["power"]
+assert groups["power"]["field_group"] == "power"
+assert groups["power"]["row_group"] == "none"
+assert groups["power"]["included_in_all"] is True
+assert groups["power"]["opt_in"] is False
+assert "ACPI power meter" in groups["power"]["description"]
+assert "power1..power6" in groups["power"]["description"]
+assert groups["temp"]["aliases"] == ["temp"]
+assert groups["temp"]["field_group"] == "temp"
+assert groups["temp"]["row_group"] == "none"
+assert groups["temp"]["included_in_all"] is True
+assert groups["temp"]["opt_in"] is False
+assert "up to 16 discovered sensors" in groups["temp"]["description"]
+assert "temp1..temp16" in groups["temp"]["description"]
+assert groups["uncore"]["aliases"] == ["uncore", "uncore_freq"]
+assert groups["uncore"]["field_group"] == "uncore"
+assert groups["uncore"]["row_group"] == "none"
+assert groups["uncore"]["included_in_all"] is True
+assert groups["uncore"]["opt_in"] is False
+assert "HISI04F1:00..03" in groups["uncore"]["description"]
 assert groups["sysstat"]["aliases"] == ["sysstat", "irq"]
 assert "CPU IRQ" in groups["sysstat"]["description"]
 assert "cpu_irq" in groups["sysstat"]["description"]
 fields = {field["id"]: field for field in data["fields"]}
-assert len(data["fields"]) == 62
-assert sum(1 for field in data["fields"] if field["common"]) == 35
-assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 27
+assert len(data["fields"]) == 80
+assert sum(1 for field in data["fields"] if field["common"]) == 55
+assert sum(1 for field in data["fields"] if field["scope"] == "summary") == 45
+assert sum(1 for field in data["fields"]
+           if field["scope"] == "summary" and field["common"]) == 37
+assert sum(1 for field in data["fields"]
+           if field["scope"] == "summary" and not field["common"]) == 8
 assert sum(1 for field in data["fields"] if field["scope"] == "cpu") == 29
+assert sum(1 for field in data["fields"]
+           if field["scope"] == "cpu" and field["common"]) == 18
+assert sum(1 for field in data["fields"]
+           if field["scope"] == "cpu" and not field["common"]) == 11
 assert sum(1 for field in data["fields"] if field["scope"] == "package") == 6
 assert fields["summary_freq_mhz"]["scope"] == "summary"
 assert fields["summary_freq_mhz"]["json_path"] == "summary.freq"
 assert fields["summary_freq_mhz"]["description"]
-assert fields["temp_vdie0"]["groups"] == ["temp"]
-assert fields["temp_vdie0"]["json_path"] == "summary.temp0"
+assert "uncore_freq" not in fields
+assert "power_mw" not in fields
+assert "energy_joules" not in fields
+assert "mem_bw" not in fields
+assert "membw" not in fields
+assert not any(field_id.startswith("mem_bw") for field_id in fields)
+assert "temp_vdie0" not in fields
+assert not any(field_id.startswith("temp_vdie") for field_id in fields)
+for idx in range(6):
+    field = fields[f"power0{idx}"]
+    assert field["scope"] == "summary"
+    assert field["unit"] == "mW"
+    assert field["label"] == f"power{idx + 1}"
+    assert field["json_path"] == f"summary.power0{idx}"
+    assert field["groups"] == ["power"]
+    assert field["common"] is True
+    assert "ACPI power meter" in field["description"]
+    assert "power1_average" in field["availability"]
+for uid in range(4):
+    field = fields[f"uncore0{uid}"]
+    assert field["scope"] == "summary"
+    assert field["unit"] == "MHz"
+    assert field["label"] == f"Uncore0{uid}"
+    assert field["json_path"] == f"summary.uncore0{uid}"
+    assert field["groups"] == ["freq", "uncore"]
+    assert field["common"] is True
+    assert f"UID 0{uid}" in field["description"]
+    assert f"HISI04F1:0{uid}" in field["availability"]
+    assert "legacy keyword" in field["availability"]
+for slot in range(16):
+    field = fields[f"temp{slot}"]
+    assert field["scope"] == "summary"
+    assert field["type"] == "number"
+    assert field["unit"] == "degC"
+    assert field["label"] == f"temp{slot + 1}"
+    assert field["json_key"] == f"temp{slot}"
+    assert field["json_path"] == f"summary.temp{slot}"
+    assert field["groups"] == ["temp"]
+    assert field["common"] is True
+    assert "discovered sensor slot" in field["description"]
+    assert f"slot {slot}" in field["availability"]
+    assert "up to 16" in field["availability"]
 assert "cpu_temp_c" not in fields
 assert fields["summary_freq_mhz"]["common"] is True
-assert fields["temp_vdie0"]["common"] is True
+assert fields["temp0"]["common"] is True
 assert fields["idle_percent"]["common"] is False
 assert fields["cpu_busy_percent"]["common"] is True
 assert fields["idle_state_usage0"]["common"] is False
@@ -853,21 +1266,30 @@ assert fields["cpu_irq"]["unit"] == "count/interval"
 assert fields["cpu_irq"]["groups"] == ["sysstat"]
 assert fields["cpu_irq"]["common"] is False
 assert "/proc/interrupts" in fields["cpu_irq"]["description"]
-assert fields["mem_bw"]["scope"] == "summary"
-assert fields["mem_bw"]["groups"] == ["membw"]
-assert fields["mem_bw"]["common"] is False
+assert "Err" in fields["cpu_irq"]["description"]
 field_ids = [field["id"] for field in data["fields"]]
 assert field_ids.index("pkg_busy_percent") < field_ids.index("pkg_idle_percent")
-assert (field_ids.index("summary_freq_mhz") < field_ids.index("busy_percent") <
-        field_ids.index("ipc") < field_ids.index("power_mw"))
-assert field_ids.index("temp_vdie3") < field_ids.index("sum_idle_state0")
+assert (field_ids.index("summary_freq_mhz") < field_ids.index("uncore00") <
+        field_ids.index("uncore01") < field_ids.index("uncore02") <
+        field_ids.index("uncore03") < field_ids.index("busy_percent") <
+        field_ids.index("ipc") < field_ids.index("power00") <
+        field_ids.index("power01") < field_ids.index("power02") <
+        field_ids.index("power03") < field_ids.index("power04") <
+        field_ids.index("power05") < field_ids.index("temp0"))
+assert (field_ids[field_ids.index("temp0"):field_ids.index("sum_idle_state0")]
+        == [f"temp{slot}" for slot in range(16)])
+assert field_ids.index("temp15") < field_ids.index("sum_idle_state0")
 assert (field_ids.index("cpu_busy_percent") < field_ids.index("cpu_ipc") <
         field_ids.index("idle_state0"))
 assert field_ids.index("idle_state0") < field_ids.index("idle_state_usage0")
+assert field_ids.index("idle_percent") < field_ids.index("iowait_percent")
 assert field_ids.index("iowait_percent") < field_ids.index("total_busy_percent")
 assert field_ids.index("total_busy_percent") < field_ids.index("any_busy_min_percent")
 assert field_ids.index("any_busy_min_percent") < field_ids.index("any_busy_max_percent")
-assert field_ids.index("any_busy_max_percent") < field_ids.index("energy_joules")
+assert field_ids.index("any_busy_max_percent") < field_ids.index("ctx_switches")
+assert field_ids.index("ctx_switches") < field_ids.index("interrupts")
+assert field_ids.index("interrupts") < field_ids.index("soft_interrupts")
+assert field_ids.index("soft_interrupts") < field_ids.index("package")
 assert field_ids.index("cpu_iowait_percent") < field_ids.index("cpu_irq")
 assert field_ids[-1] == "cpu_irq"
 pmu_events = {event["name"]: event for event in data["pmu_events"]}
@@ -876,8 +1298,10 @@ assert pmu_events["cycles"]["unit"] == "count/interval"
 assert "not bytes" in pmu_events["mem-read"]["description"]
 assert len(data["notes"]) == 9
 notes_text = "\n".join(data["notes"])
-for keyword in ("declarative", "-H/--hide", "-H all", "MemBW", "--with-cpu", "common"):
+for keyword in ("declarative", "-H/--hide", "-H all", "--with-cpu", "common"):
     assert keyword in notes_text, keyword
+for removed in ("MemBW", "membw", "mem_bw", "memory bandwidth"):
+    assert removed.lower() not in notes_text.lower(), removed
 PY
 
 if [ "$require_pmu" -eq 1 ]; then
@@ -902,45 +1326,43 @@ if [ "$require_cpuidle" -eq 1 ]; then
 		state=$((state + 1))
 	done
 fi
-if [ "$require_power" -eq 1 ] && [ "$package_power_mw" = unavailable ]; then
-	echo "target-test requires package power, but --probe reported unavailable" >&2
-	exit 1
-fi
 if [ "$require_power" -eq 1 ]; then
-	package_power_source=$(probe_value package_power_source)
-	case $package_power_source in
-	/*)
-		;;
-	*)
-		echo "target-test requires an identified package power source" >&2
-		exit 1
-		;;
-	esac
+	python3 - "$tmp_dir/probe.json" <<'PY'
+import json
+import math
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    power = json.load(stream)["package_power"]
+meters = power["meters"]
+if not power["available"] or not meters:
+    raise SystemExit("target-test requires power meter support, but --probe reported no readable meter")
+values = [meter.get("mw") for meter in meters]
+if not any(isinstance(value, (int, float)) and not isinstance(value, bool) and
+           math.isfinite(value) and value > 0 for value in values):
+    raise SystemExit("target-test requires at least one positive power meter mw")
+PY
 fi
 if [ "$require_temp" -eq 1 ] && [ "$temp_sensors" -eq 0 ]; then
 	echo "target-test requires temperature sensors, but --probe reported none" >&2
 	exit 1
 fi
-if [ "$require_membw" -eq 1 ]; then
-	require_probe_yes "memory bandwidth" "$mem_bw_supported"
-	mem_bw_source=$(probe_value mem_bw_source)
-	case $mem_bw_source in
-	/*)
-		;;
-	*)
-		echo "target-test requires an identified memory bandwidth source" >&2
-		exit 1
-		;;
-	esac
-fi
 if [ "$require_uncore" -eq 1 ]; then
-	require_probe_yes "uncore frequency" "$uncore_freq_supported"
-	uncore_freq_mhz=$(probe_value uncore_freq_mhz)
-	if ! awk -v value="$uncore_freq_mhz" \
-		'BEGIN { exit value !~ /^[0-9]+([.][0-9]+)?$/ }'; then
-		echo "target-test requires a readable uncore frequency" >&2
-		exit 1
-	fi
+	python3 - "$tmp_dir/probe.json" <<'PY'
+import json
+import math
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    uncore = json.load(stream)["uncore_frequency"]
+devices = uncore["devices"]
+if not uncore["supported"] or not devices:
+    raise SystemExit("target-test requires uncore frequency support, but --probe reported no UID device")
+values = [device.get("mhz") for device in devices]
+if not any(isinstance(value, (int, float)) and not isinstance(value, bool) and
+           math.isfinite(value) and value > 0 for value in values):
+    raise SystemExit("target-test requires at least one readable uncore UID frequency")
+PY
 fi
 
 if "$armstat_bin" --probe -o /dev/full 2>"$tmp_dir/probe-full.stderr"; then
@@ -951,12 +1373,14 @@ grep -F 'failed to finalize output' "$tmp_dir/probe-full.stderr" >/dev/null
 
 "$armstat_bin" -f json -i "$sample_interval" -n 1 \
 	>"$tmp_dir/default.json" 2>"$tmp_dir/default.stderr"
-python3 - "$tmp_dir/default.json" <<'PY'
+python3 - "$tmp_dir/default.json" "$tmp_dir/probe.json" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     samples = json.load(stream)
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
 
 assert len(samples) == 1
 sample = samples[0]
@@ -967,15 +1391,39 @@ assert "mem_bw" not in sample["summary"]
 assert "packages" not in sample
 assert "cpus" not in sample
 summary = sample["summary"]
-assert {"freq", "busy_percent", "power"}.issubset(summary)
+assert {"freq", "busy_percent"}.issubset(summary)
+available_uncore = {
+    f"uncore{device['uid']}" for device in probe["uncore_frequency"]["devices"]
+}
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
+assert available_uncore.issubset(summary), (available_uncore, sorted(summary))
+assert available_power.issubset(summary), (available_power, sorted(summary))
+assert {key for key in summary if key.startswith("power")} == available_power, \
+    sorted(summary)
+assert available_temp.issubset(summary), (available_temp, sorted(summary))
+assert {key for key in summary if key.startswith("temp")} == available_temp, \
+    sorted(summary)
+assert "uncore_freq" not in summary
 assert "idle_percent" not in summary and "iowait_percent" not in summary
 assert "ctx_switches" not in summary and "energy" not in summary
+assert "power" not in summary and "energy_joules" not in summary
 assert "total_busy_percent" not in summary
 assert "any_busy_min_percent" not in summary
 assert "any_busy_max_percent" not in summary
-summary_keys = list(summary)
-assert (summary_keys.index("freq") < summary_keys.index("busy_percent") <
-        summary_keys.index("power"))
+common_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)]
+)
+assert list(summary) == [key for key in common_order if key in summary], \
+    (list(summary), common_order)
 PY
 if grep -E 'perf_event_open|PMU init failed|Failed to start PMU|PMU needs' \
 	"$tmp_dir/default.stderr" >/dev/null; then
@@ -987,12 +1435,22 @@ python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/default.json" \
 
 "$armstat_bin" -f csv -i "$sample_interval" -n 1 \
 	>"$tmp_dir/default.csv"
-python3 - "$tmp_dir/default.csv" <<'PY'
+python3 - "$tmp_dir/default.csv" "$tmp_dir/probe.json" <<'PY'
 import csv
+import json
 import sys
 
 with open(sys.argv[1], newline="", encoding="utf-8") as stream:
     rows = list(csv.reader(stream))
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 
 assert len(rows) == 2
 assert rows[0][:7] == [
@@ -1005,9 +1463,23 @@ assert "mem_bw" not in rows[0]
 assert not any(column.startswith(("summary.", "package.", "cpu."))
                for column in rows[0])
 header = rows[0]
-assert header.index("freq") < header.index("busy_percent") < header.index("power")
+assert available_power.issubset(header), (available_power, header)
+assert {column for column in header if column.startswith("power")} == available_power, \
+    header
+assert available_temp.issubset(header), (available_temp, header)
+assert {column for column in header if column.startswith("temp")} == available_temp, \
+    header
+common_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)]
+)
+assert header[7:] == [key for key in common_order if key in header], \
+    (header[7:], common_order)
 assert "idle_percent" not in header and "iowait_percent" not in header
 assert "ctx_switches" not in header and "energy" not in header
+assert "power" not in header and "energy_joules" not in header
 assert "total_busy_percent" not in header
 assert "any_busy_min_percent" not in header
 assert "any_busy_max_percent" not in header
@@ -1018,26 +1490,35 @@ PY
 python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/default.csv" \
 	--list-fields >/dev/null
 
-# Rare bandwidth sources remain selectable without starting unrelated PMU.
-for selection in membw mem mem_bw; do
-	"$armstat_bin" -s "$selection" -f json -i "$sample_interval" -n 1 \
-		>"$tmp_dir/explicit-$selection.json" \
-		2>"$tmp_dir/explicit-$selection.stderr"
-	python3 - "$tmp_dir/explicit-$selection.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    sample, = json.load(stream)
-assert set(sample["summary"]) == {"mem_bw"}
-assert "cpus" not in sample and "packages" not in sample
-PY
-	if grep -E 'perf_event_open|PMU init failed' \
-		"$tmp_dir/explicit-$selection.stderr" >/dev/null; then
-		echo "target-test bandwidth-only view attempted PMU initialization" >&2
-		exit 1
-	fi
+# Removed MemBW selectors are unknown and fail before starting unrelated PMU.
+for removed_selector in -s -H; do
+	for removed_membw in membw mem mem_bw; do
+		if "$armstat_bin" "$removed_selector" "$removed_membw" \
+			-f json -i "$sample_interval" -n 1 \
+			>"$tmp_dir/removed-membw.stdout" \
+			2>"$tmp_dir/removed-membw.stderr"; then
+			echo "target-test removed MemBW selector $removed_selector $removed_membw unexpectedly succeeded" >&2
+			exit 1
+		fi
+		test ! -s "$tmp_dir/removed-membw.stdout"
+		grep -F -- "unknown column group/field '$removed_membw'" \
+			"$tmp_dir/removed-membw.stderr" >/dev/null
+		if grep -E 'perf_event_open|PMU init failed' \
+			"$tmp_dir/removed-membw.stderr" >/dev/null; then
+			echo "target-test removed MemBW selector $removed_selector $removed_membw attempted PMU initialization" >&2
+			exit 1
+		fi
+	done
 done
+if "$armstat_bin" -s all,membw -f json -i "$sample_interval" -n 1 \
+	>"$tmp_dir/removed-membw-all.stdout" \
+	2>"$tmp_dir/removed-membw-all.stderr"; then
+	echo "target-test -s all,membw unexpectedly succeeded" >&2
+	exit 1
+fi
+test ! -s "$tmp_dir/removed-membw-all.stdout"
+grep -F -- "unknown column group/field 'membw'" \
+	"$tmp_dir/removed-membw-all.stderr" >/dev/null
 
 # Hiding automatic IPC removes its fields without changing the selected rows.
 "$armstat_bin" -H ipc -f json -i "$sample_interval" -n 1 \
@@ -1176,9 +1657,15 @@ full, hidden = map(fields, sys.argv[1:])
 for key in ["probe_schema_version", "armstat_version", "hostname", "arch",
             "kernel_release", "euid", "perf_event_paranoid", "selected_cpus",
             "tracked_cpus", "idle_states", "temperature_policy",
-            "temp_sensors", "mem_bw_supported",
+            "temp_sensors",
             "uncore_freq_supported", "cpufreq_cpu", "freq_source"]:
     assert hidden[key] == full[key], (key, full.get(key), hidden.get(key))
+for key in full:
+    assert not key.startswith("mem_bw") and "memory_bandwidth" not in key, key
+for key, value in full.items():
+    if key.startswith(("temp_sensor_", "uncore_freq_", "uncore_device_",
+                       "package_power_", "power_meter_")):
+        assert hidden.get(key) == value, (key, value, hidden.get(key))
 for state in range(min(int(full["idle_states"]), 16)):
     key = f"idle_state_{state}_name"
     assert hidden[key] == full[key], (key, full.get(key), hidden.get(key))
@@ -1239,7 +1726,7 @@ grep -Fx 'previous-valid-export' "$tmp_dir/existing.out" >/dev/null
 "$armstat_bin" --with-cpu -f json -i "$sample_interval" -n "$sample_count" \
 	>"$tmp_dir/samples.json"
 python3 - "$tmp_dir/samples.json" "$sample_count" "$tracked_cpus" \
-	"$require_freq" <<'PY'
+	"$require_freq" "$tmp_dir/probe.json" <<'PY'
 import json
 from datetime import datetime
 import math
@@ -1271,12 +1758,27 @@ def valid_busy_idle(record):
     return (finite_number(idle) and 0 <= idle <= 100 and
             abs((busy + idle) - 100) <= 0.15)
 
-path, expected_text, tracked_text, require_freq_text = sys.argv[1:]
+path, expected_text, tracked_text, require_freq_text, probe_path = sys.argv[1:]
 with open(path, encoding="utf-8") as stream:
     samples = json.load(stream, parse_constant=reject_constant)
+with open(probe_path, encoding="utf-8") as stream:
+    probe = json.load(stream)
 expected = int(expected_text)
 tracked = int(tracked_text)
 require_freq = require_freq_text == "1"
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
+common_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)]
+)
 assert len(samples) == expected, (len(samples), expected)
 assert all(sample.get("schema_version") == 9 for sample in samples)
 assert [sample.get("interval") for sample in samples] == list(range(1, expected + 1))
@@ -1298,12 +1800,19 @@ assert any(valid_busy_idle(summary) for summary in summaries), summaries
 for summary in summaries:
     assert "idle_percent" not in summary and "iowait_percent" not in summary
     assert "ctx_switches" not in summary and "energy" not in summary
+    assert "power" not in summary and "energy_joules" not in summary
     assert "total_busy_percent" not in summary
     assert "any_busy_min_percent" not in summary
     assert "any_busy_max_percent" not in summary
-    if "freq" in summary and "busy_percent" in summary and "power" in summary:
-        keys = list(summary)
-        assert keys.index("freq") < keys.index("busy_percent") < keys.index("power")
+    assert available_power.issubset(summary), (available_power, sorted(summary))
+    assert {key for key in summary if key.startswith("power")} == available_power, \
+        sorted(summary)
+    assert available_temp.issubset(summary), (available_temp, sorted(summary))
+    assert {key for key in summary if key.startswith("temp")} == available_temp, \
+        sorted(summary)
+    keys = list(summary)
+    assert keys == [key for key in common_order if key in summary], \
+        (keys, common_order)
 if require_freq:
     assert any(finite_number(summary.get("freq")) and summary["freq"] > 0
                for summary in summaries), "summary Freq remained unavailable"
@@ -1340,14 +1849,37 @@ for cpu_id, records in per_cpu.items():
             f"CPU {cpu_id} cpuinfo_cur_freq remained unavailable"
 PY
 
-# -a/--all/-s all select every registered field and package rows, including
-# MemBW; -S keeps the full summary-only surface and suppresses rows.
+# -a/--all/-s all select every registered field and package rows; -S keeps
+# the full summary-only surface and suppresses rows.
 python3 - "$armstat_bin" "$tmp_dir" "$sample_interval" <<'PY'
 import json
+from pathlib import Path
 import subprocess
 import sys
 
 binary, root, interval = sys.argv[1:]
+with open(Path(root) / "probe.json", encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_uncore = {
+    f"uncore{device['uid']}" for device in probe["uncore_frequency"]["devices"]
+}
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}"
+    for sensor in probe["temperature"]["sensors"]
+}
+available_lpi = {
+    f"lpi{state}" for state in range(min(probe["idle"]["states"], 8))
+}
+expected_summary = (
+    {"freq", "busy_percent", "idle_percent", "iowait_percent",
+     "total_busy_percent", "any_busy_min_percent", "any_busy_max_percent",
+     "ctx_switches", "interrupts", "soft_interrupts"} |
+    available_uncore | available_power | available_temp | available_lpi
+)
 
 def run(args):
     result = subprocess.run(
@@ -1368,11 +1900,19 @@ for name, args in (
     sample = run(args)
     full_views[name] = sample
     summary = sample.get("summary", {})
-    assert {
-        "mem_bw", "idle_percent", "iowait_percent", "total_busy_percent",
-        "any_busy_min_percent", "any_busy_max_percent", "energy",
-        "ctx_switches", "interrupts", "soft_interrupts",
-    }.issubset(summary), (name, sorted(summary))
+    assert set(summary) == expected_summary, \
+        (name, sorted(set(summary) ^ expected_summary))
+    assert "mem_bw" not in summary
+    assert available_uncore.issubset(summary), (name, available_uncore, sorted(summary))
+    assert available_power.issubset(summary), (name, available_power, sorted(summary))
+    assert {key for key in summary if key.startswith("power")} == available_power, \
+        (name, sorted(summary))
+    assert available_temp.issubset(summary), (name, available_temp, sorted(summary))
+    assert {key for key in summary if key.startswith("temp")} == available_temp, \
+        (name, sorted(summary))
+    assert "uncore_freq" not in summary
+    assert "energy" not in summary and "power" not in summary
+    assert "energy_joules" not in summary and "power_mw" not in summary
     assert isinstance(sample.get("packages"), list) and sample["packages"]
     assert isinstance(sample.get("cpus"), list) and sample["cpus"]
     for cpu in sample["cpus"]:
@@ -1399,12 +1939,22 @@ for name, args in (
     sample = run(args)
     summary_views[name] = sample
     summary = sample.get("summary", {})
-    assert {
-        "freq", "busy_percent", "power", "idle_percent",
-        "iowait_percent", "total_busy_percent", "any_busy_min_percent",
-        "any_busy_max_percent", "energy", "mem_bw", "ctx_switches",
-        "interrupts", "soft_interrupts",
-    }.issubset(summary), (name, sorted(summary))
+    # -S -a selects every registered summary field available on this host:
+    # 45 registered; -P suppresses IPC, and absent power/uncore/temp/LPI slots
+    # are not materialized.
+    assert set(summary) == expected_summary, \
+        (name, sorted(set(summary) ^ expected_summary))
+    assert "mem_bw" not in summary
+    assert available_uncore.issubset(summary), (name, available_uncore, sorted(summary))
+    assert available_power.issubset(summary), (name, available_power, sorted(summary))
+    assert {key for key in summary if key.startswith("power")} == available_power, \
+        (name, sorted(summary))
+    assert available_temp.issubset(summary), (name, available_temp, sorted(summary))
+    assert {key for key in summary if key.startswith("temp")} == available_temp, \
+        (name, sorted(summary))
+    assert "uncore_freq" not in summary
+    assert "energy" not in summary and "power" not in summary
+    assert "energy_joules" not in summary and "power_mw" not in summary
     assert "cpus" not in sample and "packages" not in sample
 
 assert set(summary_views["sa"]["summary"]) == set(summary_views["ssall"]["summary"])
@@ -1413,8 +1963,19 @@ assert set(summary_views["sa"]["summary"]) == set(summary_views["ssall"]["summar
 # an explicit -s adds no common SUM, and -S suppresses the CPU rows.
 common_cpu = run(["-P", "--with-cpu"])
 common_summary = common_cpu["summary"]
-assert {"freq", "busy_percent", "power"}.issubset(common_summary)
-assert {"idle_percent", "mem_bw", "energy", "ctx_switches",
+assert {"freq", "busy_percent"}.issubset(common_summary)
+assert available_uncore.issubset(common_summary), (available_uncore, sorted(common_summary))
+assert available_power.issubset(common_summary), (available_power, sorted(common_summary))
+assert {key for key in common_summary if key.startswith("power")} == available_power, \
+    sorted(common_summary)
+assert available_temp.issubset(common_summary), (available_temp, sorted(common_summary))
+assert {key for key in common_summary if key.startswith("temp")} == available_temp, \
+    sorted(common_summary)
+assert set(common_summary) == (
+    {"freq", "busy_percent"} | available_uncore | available_power |
+    available_temp | available_lpi
+), sorted(common_summary)
+assert {"idle_percent", "mem_bw", "energy", "power", "ctx_switches",
         "total_busy_percent", "any_busy_min_percent",
         "any_busy_max_percent"}.isdisjoint(common_summary)
 assert isinstance(common_cpu.get("cpus"), list) and common_cpu["cpus"]
@@ -1450,6 +2011,18 @@ from pathlib import Path
 
 binary, root, interval = sys.argv[1:]
 root = Path(root)
+with open(root / "probe.json", encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_uncore = {
+    f"uncore{device['uid']}" for device in probe["uncore_frequency"]["devices"]
+}
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 
 def run(args):
     return subprocess.run(
@@ -1472,14 +2045,12 @@ def keys(sample):
         set(cpus[0]) if cpus else None,
     )
 
-# -H all is final subtraction regardless of -J/-I/-p/-a/-s/-S order and
+# -H all is final subtraction regardless of -I/-p/-a/-s/-S order and
 # structural empty selections fail before touching an existing output file.
 existing = root / "declarative-existing.json"
 existing.write_text("previous-valid-export\n", encoding="utf-8")
 empty_cases = [
     ["-H", "all"],
-    ["-H", "all", "-J"],
-    ["-J", "-H", "all"],
     ["-H", "all", "-I"],
     ["-I", "-H", "all"],
     ["-H", "all", "-p", "cycles"],
@@ -1494,6 +2065,9 @@ empty_cases = [
     ["-H", "pmu", "-s", "pmu"],
     ["-s", "ipc", "-H", "ipc"],
     ["-H", "ipc", "-s", "ipc"],
+    ["-s", "temp", "-H", "temp"],
+    ["-H", "temp", "-s", "temp"],
+    ["-s", "temp0", "-H", "temp0"],
     ["-S", "-s", "cpu"],
     ["-S", "-s", "cpu_irq"],
     ["-S", "-s", "pkg"],
@@ -1580,12 +2154,14 @@ assert "cpus" not in hidden_pmu_ipc and "packages" not in hidden_pmu_ipc
 
 # -H cpu / -H pkg row and field behavior with the full view.
 without_cpu = sample(["-P", "-a", "-H", "cpu"])
-assert {"mem_bw", "idle_percent", "ctx_switches"}.issubset(without_cpu["summary"])
+assert {"idle_percent", "ctx_switches"}.issubset(without_cpu["summary"])
+assert "mem_bw" not in without_cpu["summary"]
 assert without_cpu.get("packages")
 assert "cpus" not in without_cpu
 
 without_pkg = sample(["-P", "-a", "-H", "pkg"])
-assert {"mem_bw", "idle_percent", "ctx_switches"}.issubset(without_pkg["summary"])
+assert {"idle_percent", "ctx_switches"}.issubset(without_pkg["summary"])
+assert "mem_bw" not in without_pkg["summary"]
 assert without_pkg.get("cpus")
 assert "packages" not in without_pkg
 assert all("package" not in cpu for cpu in without_pkg["cpus"])
@@ -1603,6 +2179,112 @@ assert set(sysstat_no_cpu["summary"]) == {
     "ctx_switches", "interrupts", "soft_interrupts"
 }
 assert "cpus" not in sysstat_no_cpu
+
+# Uncore UID group aliases select every exposed UID; freq includes them,
+# and -H uncore hides them without touching summary Freq.
+freq_view = sample(["-S", "-s", "freq"])
+assert set(freq_view["summary"]) == {"freq"} | available_uncore, \
+    sorted(freq_view["summary"])
+assert "cpus" not in freq_view and "packages" not in freq_view
+if available_uncore:
+    for selector in ("uncore", "uncore_freq"):
+        selected = sample(["-S", "-s", selector])
+        assert set(selected["summary"]) == available_uncore, \
+            (selector, sorted(selected["summary"]))
+        assert "cpus" not in selected and "packages" not in selected
+    if "uncore00" in available_uncore:
+        one_uid = sample(["-S", "-s", "uncore00"])
+        assert set(one_uid["summary"]) == {"uncore00"}
+        assert "cpus" not in one_uid and "packages" not in one_uid
+else:
+    for selector in ("uncore", "uncore_freq"):
+        result = run(["-S", "-s", selector, "-f", "json", "-i", interval, "-n", "1"])
+        assert result.returncode == 1, (selector, result.returncode, result.stderr)
+        assert "selected columns cannot produce data" in result.stderr, \
+            (selector, result.stderr)
+hidden_uncore = sample(["-P", "-S", "-a", "-H", "uncore"])
+assert {"freq", "busy_percent"}.issubset(hidden_uncore["summary"])
+assert not any(key.startswith("uncore0") for key in hidden_uncore["summary"]), \
+    sorted(hidden_uncore["summary"])
+assert "cpus" not in hidden_uncore and "packages" not in hidden_uncore
+hidden_freq = sample(["-P", "-S", "-a", "-H", "freq"])
+assert "freq" not in hidden_freq["summary"]
+assert not any(key.startswith("uncore0") for key in hidden_freq["summary"]), \
+    sorted(hidden_freq["summary"])
+assert "busy_percent" in hidden_freq["summary"]
+
+# Power meter group selects every exposed meter; -s power00 selects one,
+# and -H power hides all meter fields.
+if available_power:
+    for args in (["-s", "power"], ["-S", "-s", "power"]):
+        selected = sample(args)
+        assert set(selected["summary"]) == available_power, \
+            (args, sorted(selected["summary"]))
+        assert "cpus" not in selected and "packages" not in selected
+    one_power = sample(["-S", "-s", "power00"])
+    assert set(one_power["summary"]) == {"power00"}
+    assert "cpus" not in one_power and "packages" not in one_power
+    if len(available_power) > 1:
+        partial = sample(["-S", "-s", "power", "-H", "power00"])
+        assert set(partial["summary"]) == available_power - {"power00"}, \
+            sorted(partial["summary"])
+        assert "cpus" not in partial and "packages" not in partial
+    hidden_one = sample(["-P", "-S", "-a", "-H", "power00"])
+    assert "power00" not in hidden_one["summary"]
+    assert (available_power - {"power00"}).issubset(hidden_one["summary"])
+else:
+    for selector in ("power", "power00"):
+        result = run(["-S", "-s", selector, "-f", "json", "-i", interval, "-n", "1"])
+        assert result.returncode == 1, (selector, result.returncode, result.stderr)
+        assert "selected columns cannot produce data" in result.stderr, \
+            (selector, result.stderr)
+hidden_power = sample(["-P", "-S", "-a", "-H", "power"])
+assert {"freq", "busy_percent"}.issubset(hidden_power["summary"])
+assert not any(key.startswith("power") for key in hidden_power["summary"]), \
+    sorted(hidden_power["summary"])
+assert "cpus" not in hidden_power and "packages" not in hidden_power
+
+# Temperature sensor group selects every discovered slot; -s temp0 selects
+# one, and -H temp/temp0 hide all or one discovered temperature field.
+if available_temp:
+    assert "temp0" in available_temp
+    for args in (["-s", "temp"], ["-S", "-s", "temp"]):
+        selected = sample(args)
+        assert set(selected["summary"]) == available_temp, \
+            (args, sorted(selected["summary"]))
+        assert "cpus" not in selected and "packages" not in selected
+    one_temp = sample(["-S", "-s", "temp0"])
+    assert set(one_temp["summary"]) == {"temp0"}
+    assert "cpus" not in one_temp and "packages" not in one_temp
+    if len(available_temp) > 1:
+        partial = sample(["-S", "-s", "temp", "-H", "temp0"])
+        assert set(partial["summary"]) == available_temp - {"temp0"}, \
+            sorted(partial["summary"])
+        assert "cpus" not in partial and "packages" not in partial
+    hidden_one = sample(["-P", "-S", "-a", "-H", "temp0"])
+    assert "temp0" not in hidden_one["summary"]
+    assert (available_temp - {"temp0"}).issubset(hidden_one["summary"])
+    assert {key for key in hidden_one["summary"]
+            if key.startswith("temp")} == available_temp - {"temp0"}
+    hidden_available = [
+        "-S", "-s", "temp", "-H", ",".join(sorted(available_temp)),
+    ]
+    result = run([*hidden_available, "-f", "json", "-i", interval, "-n", "1"])
+    assert result.returncode == 1, \
+        (hidden_available, result.returncode, result.stderr)
+    assert "selected columns cannot produce data" in result.stderr, \
+        (hidden_available, result.stderr)
+else:
+    for selector in ("temp", "temp0"):
+        result = run(["-S", "-s", selector, "-f", "json", "-i", interval, "-n", "1"])
+        assert result.returncode == 1, (selector, result.returncode, result.stderr)
+        assert "selected columns cannot produce data" in result.stderr, \
+            (selector, result.stderr)
+hidden_temp = sample(["-P", "-S", "-a", "-H", "temp"])
+assert {"freq", "busy_percent"}.issubset(hidden_temp["summary"])
+assert not any(key.startswith("temp") for key in hidden_temp["summary"]), \
+    sorted(hidden_temp["summary"])
+assert "cpus" not in hidden_temp and "packages" not in hidden_temp
 
 # -P and -D are allowed with full/common views; -P hides IPC fields.
 for args, expected_cpus in (
@@ -1798,8 +2480,24 @@ assert groups["idle"]["enables_cpu_rows"] is True
 assert groups["ipc"]["enables_cpu_rows"] is True
 assert groups["pmu"]["enables_cpu_rows"] is True
 assert groups["sysstat"]["enables_cpu_rows"] is True
-assert any(field["id"] == "temp_vdie0" and field["groups"] == ["temp"]
+assert groups["uncore"]["enables_cpu_rows"] is False
+assert groups["uncore"]["aliases"] == ["uncore", "uncore_freq"]
+assert groups["power"]["enables_cpu_rows"] is False
+assert groups["power"]["aliases"] == ["power"]
+assert groups["temp"]["enables_cpu_rows"] is False
+assert groups["temp"]["aliases"] == ["temp"]
+assert any(field["id"] == "temp0" and field["groups"] == ["temp"]
            for field in listing["fields"])
+assert any(field["id"] == "temp15" and field["groups"] == ["temp"]
+           for field in listing["fields"])
+assert not any(field["id"].startswith("temp_vdie")
+               for field in listing["fields"])
+assert any(field["id"] == "uncore00" and field["groups"] == ["freq", "uncore"]
+           for field in listing["fields"])
+assert any(field["id"] == "power00" and field["groups"] == ["power"]
+           for field in listing["fields"])
+assert not any(field["id"] in ("power_mw", "energy_joules")
+               for field in listing["fields"])
 assert not any(field["id"] == "cpu_temp_c" for field in listing["fields"])
 PY
 "$armstat_bin" --list --out "$tmp_dir/list-option-output.txt"
@@ -1807,14 +2505,49 @@ grep -F 'Exact fields (* = default common; stable ID' "$tmp_dir/list-option-outp
 grep -F 'groups):' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F 'groups=temp' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '* marks default/common fields (same as JSON "common": true).' "$tmp_dir/list-option-output.txt" >/dev/null
-grep -F -- '-a/--all and -s all select all registered fields and package rows, including MemBW; raw PMU stays explicit (-p/-I or -s pmu).' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F -- '-a/--all and -s all select all registered fields and package rows; raw PMU stays explicit (-p/-I or -s pmu).' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- 'Groups that select CPU rows' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- 'pmu, sysstat, ipc' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-S suppresses CPU/package rows and keeps summary-only fields.' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -F -- '-s irq is the sysstat group alias (summary sysstat + CPU IRQ); use -s cpu_irq for the CPU IRQ field alone.' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -E '^  \* summary_freq_mhz ' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^  \* uncore00 .*groups=freq,uncore$' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^  \* uncore03 .*groups=freq,uncore$' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -F 'uncore, uncore_freq' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^  \* power00 .*groups=power$' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -E '^  \* power05 .*groups=power$' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -Fx '  power' "$tmp_dir/list-option-output.txt" >/dev/null
+grep -Fx '  temp' "$tmp_dir/list-option-output.txt" >/dev/null
+temp_slot=0
+while [ "$temp_slot" -lt 16 ]; do
+	temp_id="temp$temp_slot"
+	temp_text="temp$((temp_slot + 1))"
+	grep -E "^  \* $temp_id .*text=$temp_text .*groups=temp$" \
+		"$tmp_dir/list-option-output.txt" >/dev/null
+	temp_slot=$((temp_slot + 1))
+done
 grep -E '^    total_busy_percent ' "$tmp_dir/list-option-output.txt" >/dev/null
 grep -E '^    cpu_irq ' "$tmp_dir/list-option-output.txt" >/dev/null
+if grep -E '^  [ *] uncore_freq ' "$tmp_dir/list-option-output.txt" >/dev/null; then
+	echo "target-test list text still exposes the removed uncore_freq field" >&2
+	exit 1
+fi
+if grep -E '^  [ *] (energy_joules|power_mw) ' "$tmp_dir/list-option-output.txt" >/dev/null; then
+	echo "target-test list text still exposes a removed energy/power field" >&2
+	exit 1
+fi
+if grep -E '^  [ *] temp_vdie' "$tmp_dir/list-option-output.txt" >/dev/null; then
+	echo "target-test list text still exposes a removed temperature field" >&2
+	exit 1
+fi
+if grep -Fx '  energy, joules' "$tmp_dir/list-option-output.txt" >/dev/null; then
+	echo "target-test list text still exposes the removed energy group" >&2
+	exit 1
+fi
+if grep -E -i -- 'membw|mem_bw|memory bandwidth|memory_read' "$tmp_dir/list-option-output.txt" >/dev/null; then
+	echo "target-test list text still mentions removed MemBW support" >&2
+	exit 1
+fi
 python3 - "$tmp_dir/list-option-output.txt" <<'PY'
 from pathlib import Path
 import sys
@@ -1823,8 +2556,8 @@ rows = [
     line for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
     if " groups=" in line
 ]
-assert len(rows) >= 62, len(rows)
-assert sum(1 for line in rows if line.startswith("  * ")) == 35
+assert len(rows) == 80, len(rows)
+assert sum(1 for line in rows if line.startswith("  * ")) == 55
 assert len({line.index(" groups=") for line in rows}) == 1
 PY
 
@@ -1837,12 +2570,21 @@ grep -F 'cannot open output file' "$tmp_dir/output-directory.stderr" >/dev/null
 
 "$armstat_bin" -a -f json -i "$sample_interval" -n 1 \
 	>"$tmp_dir/mixed.json"
-python3 - "$tmp_dir/mixed.json" <<'PY'
+python3 - "$tmp_dir/mixed.json" "$tmp_dir/probe.json" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
     samples = json.load(stream)
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 
 assert len(samples) == 1
 sample = samples[0]
@@ -1855,10 +2597,25 @@ for package in packages:
     assert {"package", "freq", "busy_percent", "idle_percent",
             "iowait_percent", "cpu_count"}.issubset(package)
 summary = sample.get("summary", {})
+assert available_power.issubset(summary), (available_power, sorted(summary))
+assert {key for key in summary if key.startswith("power")} == available_power, \
+    sorted(summary)
+assert available_temp.issubset(summary), (available_temp, sorted(summary))
+assert {key for key in summary if key.startswith("temp")} == available_temp, \
+    sorted(summary)
+assert "energy" not in summary and "power" not in summary
+assert "energy_joules" not in summary and "power_mw" not in summary
+summary_keys = list(summary)
+assert [key for key in summary_keys if key.startswith("power")] == \
+    sorted(available_power)
+assert [key for key in summary_keys if key.startswith("temp")] == [
+    f"temp{slot}" for slot in range(16) if f"temp{slot}" in available_temp
+]
 for key in ("idle_percent", "iowait_percent", "total_busy_percent",
-            "any_busy_min_percent", "any_busy_max_percent", "energy",
-            "mem_bw", "ctx_switches", "interrupts", "soft_interrupts"):
+            "any_busy_min_percent", "any_busy_max_percent",
+            "ctx_switches", "interrupts", "soft_interrupts"):
     assert key in summary, key
+assert "mem_bw" not in summary
 assert "pmu" not in summary
 cpus = sample.get("cpus")
 assert isinstance(cpus, list) and cpus
@@ -1907,26 +2664,26 @@ PY
 fi
 
 if [ "$require_cpuidle" -eq 1 ] || [ "$require_power" -eq 1 ] || \
-	[ "$require_temp" -eq 1 ] || [ "$require_membw" -eq 1 ] || \
-	[ "$require_uncore" -eq 1 ]; then
-	"$armstat_bin" -S -s idle,power,temp,membw,uncore_freq -f json \
+	[ "$require_temp" -eq 1 ] || [ "$require_uncore" -eq 1 ]; then
+	"$armstat_bin" -S -s idle,power,temp,uncore_freq -f json \
 		-i "$sample_interval" -n "$sample_count" \
 		>"$tmp_dir/required-telemetry.json"
 	python3 - "$tmp_dir/required-telemetry.json" "$require_cpuidle" \
-		"$require_power" "$require_temp" "$require_membw" \
-		"$require_uncore" <<'PY'
+		"$require_power" "$require_temp" "$require_uncore" <<'PY'
 import json
 import math
 import re
 import sys
 
 path = sys.argv[1]
-require_idle, require_power, require_temp, require_membw, require_uncore = (
+require_idle, require_power, require_temp, require_uncore = (
     value == "1" for value in sys.argv[2:]
 )
 
 with open(path, encoding="utf-8") as stream:
     summaries = [sample.get("summary", {}) for sample in json.load(stream)]
+for summary in summaries:
+    assert "mem_bw" not in summary
 
 def finite_number(value):
     return (isinstance(value, (int, float)) and not isinstance(value, bool) and
@@ -1943,21 +2700,20 @@ if require_idle:
                    if re.fullmatch(r"lpi[0-7]", key)]
     require_any("cpuidle", idle_values, lambda value: value >= 0)
 if require_power:
-    require_any("package power", [summary.get("power") for summary in summaries],
-                lambda value: value >= 0)
+    power_values = [value for summary in summaries
+                    for key, value in summary.items()
+                    if re.fullmatch(r"power0[0-5]", key)]
+    require_any("power", power_values, lambda value: value >= 0)
 if require_temp:
     temp_values = [value for summary in summaries
                    for key, value in summary.items()
-                   if re.fullmatch(r"temp[0-3]", key)]
+                   if re.fullmatch(r"temp(?:[0-9]|1[0-5])", key)]
     require_any("temperature", temp_values)
-if require_membw:
-    require_any("memory bandwidth",
-                [summary.get("mem_bw") for summary in summaries],
-                lambda value: value >= 0)
 if require_uncore:
-    require_any("uncore frequency",
-                [summary.get("uncore_freq") for summary in summaries],
-                lambda value: value > 0)
+    uncore_values = [value for summary in summaries
+                     for key, value in summary.items()
+                     if re.fullmatch(r"uncore0[0-3]", key)]
+    require_any("uncore frequency", uncore_values, lambda value: value > 0)
 PY
 fi
 
@@ -1991,13 +2747,23 @@ fi
 
 "$armstat_bin" -S -a -f csv -i "$sample_interval" -n "$sample_count" \
 	>"$tmp_dir/samples.csv"
-python3 - "$tmp_dir/samples.csv" "$sample_count" <<'PY'
+python3 - "$tmp_dir/samples.csv" "$sample_count" "$tmp_dir/probe.json" <<'PY'
 import csv
+import json
 import sys
 
-path, expected_text = sys.argv[1:]
+path, expected_text, probe_path = sys.argv[1:]
 with open(path, newline="", encoding="utf-8") as stream:
     rows = list(csv.reader(stream))
+with open(probe_path, encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 expected = int(expected_text)
 assert len(rows) == expected + 1, (len(rows), expected + 1)
 assert rows[0][:7] == [
@@ -2012,14 +2778,33 @@ assert all(row[6] == "SUM" for row in rows[1:])
 assert len({len(row) for row in rows}) == 1
 assert all(cell != "-" for row in rows[1:] for cell in row)
 header = rows[0]
-assert {"freq", "busy_percent", "power"}.issubset(header)
+assert {"freq", "busy_percent"}.issubset(header)
+assert available_power.issubset(header), (available_power, header)
+assert {column for column in header if column.startswith("power")} == available_power, \
+    header
+assert available_temp.issubset(header), (available_temp, header)
+assert {column for column in header if column.startswith("temp")} == available_temp, \
+    header
 assert {"idle_percent", "iowait_percent", "ctx_switches", "interrupts",
-        "soft_interrupts", "energy", "mem_bw", "total_busy_percent",
+        "soft_interrupts", "total_busy_percent",
         "any_busy_min_percent", "any_busy_max_percent"}.issubset(header), header
+assert "mem_bw" not in header
 assert "CPU" not in header and "Package" not in header
 assert not any(column.startswith(("cpu.", "package.", "summary."))
                for column in header)
-assert header.index("freq") < header.index("busy_percent") < header.index("power")
+summary_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)] +
+    ["idle_percent", "iowait_percent", "total_busy_percent",
+     "any_busy_min_percent", "any_busy_max_percent",
+     "ctx_switches", "interrupts", "soft_interrupts"]
+)
+assert header[7:] == [key for key in summary_order if key in header], \
+    (header[7:], summary_order)
+assert "energy" not in header and "power" not in header
+assert "energy_joules" not in header and "power_mw" not in header
 PY
 
 python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/samples.csv" \
@@ -2028,12 +2813,22 @@ python3 "$src_dir/scripts/plot_sum.py" "$tmp_dir/samples.csv" \
 # Common CPU output omits package aggregates and slowly changing configuration.
 "$armstat_bin" --with-cpu -f csv -i "$sample_interval" -n 1 \
 	>"$tmp_dir/live.csv"
-python3 - "$tmp_dir/live.csv" <<'PY'
+python3 - "$tmp_dir/live.csv" "$tmp_dir/probe.json" <<'PY'
 import csv
+import json
 import sys
 
 with open(sys.argv[1], newline="", encoding="utf-8") as stream:
     rows = list(csv.reader(stream))
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 header = rows[0]
 assert {row[header.index("Scope")] for row in rows[1:]} == {"SUM", "CPU"}
 assert {"cpu.package", "cpu.core", "cpu.node", "cpu.freq", "cpu.min",
@@ -2048,25 +2843,55 @@ assert "summary.total_busy_percent" not in header
 assert "summary.any_busy_min_percent" not in header
 assert "summary.any_busy_max_percent" not in header
 assert "cpu.irq" not in header
-assert {"summary.freq", "summary.busy_percent", "summary.power"}.issubset(header)
+assert "summary.energy" not in header and "summary.power" not in header
+assert {"summary.freq", "summary.busy_percent"}.issubset(header)
+assert {f"summary.{key}" for key in available_power}.issubset(header), header
+summary_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)]
+)
+summary_columns = [column for column in header if column.startswith("summary.")]
+assert summary_columns == [
+    f"summary.{key}" for key in summary_order
+    if f"summary.{key}" in header
+], summary_columns
+assert {
+    column[len("summary."):] for column in summary_columns
+    if column.startswith("summary.power")
+} == available_power, summary_columns
+assert {
+    column[len("summary."):] for column in summary_columns
+    if column.startswith("summary.temp")
+} == available_temp, summary_columns
 assert (header.index("cpu.package") < header.index("cpu.core") <
         header.index("cpu.node") < header.index("cpu.freq") <
         header.index("cpu.min") < header.index("cpu.max") <
         header.index("cpu.governor") < header.index("cpu.boost") <
         header.index("cpu.busy_percent"))
-assert (header.index("summary.freq") < header.index("summary.busy_percent") <
-        header.index("summary.power"))
+assert header.index("summary.freq") < header.index("summary.busy_percent")
 assert len({len(row) for row in rows}) == 1
 PY
 
 "$armstat_bin" -s all -f csv -i "$sample_interval" -n 1 \
 	>"$tmp_dir/mixed.csv"
-python3 - "$tmp_dir/mixed.csv" <<'PY'
+python3 - "$tmp_dir/mixed.csv" "$tmp_dir/probe.json" <<'PY'
 import csv
+import json
 import sys
 
 with open(sys.argv[1], newline="", encoding="utf-8") as stream:
     rows = list(csv.reader(stream))
+with open(sys.argv[2], encoding="utf-8") as stream:
+    probe = json.load(stream)
+available_power = {
+    f"power{index:02d}"
+    for index in range(len(probe["package_power"]["meters"]))
+}
+available_temp = {
+    f"temp{sensor['slot']}" for sensor in probe["temperature"]["sensors"]
+}
 assert len(rows) > 3
 header = rows[0]
 assert header[:9] == [
@@ -2077,7 +2902,7 @@ assert len({len(row) for row in rows}) == 1
 scopes = {row[6] for row in rows[1:]}
 assert {"SUM", "PKG", "CPU"}.issubset(scopes), scopes
 assert {"cpu.min", "cpu.max", "cpu.governor", "cpu.boost"}.issubset(header)
-assert "summary.mem_bw" in header
+assert "summary.mem_bw" not in header
 assert {"package.freq", "package.busy_percent", "package.idle_percent",
         "package.iowait_percent", "package.cpu_count"}.issubset(header)
 assert {"summary.idle_percent", "summary.iowait_percent",
@@ -2085,6 +2910,29 @@ assert {"summary.idle_percent", "summary.iowait_percent",
         "summary.soft_interrupts"}.issubset(header)
 assert {"summary.total_busy_percent", "summary.any_busy_min_percent",
         "summary.any_busy_max_percent", "cpu.irq"}.issubset(header)
+assert "summary.energy" not in header and "summary.power" not in header
+summary_order = (
+    ["freq"] + [f"uncore0{uid}" for uid in range(4)] +
+    ["busy_percent", "ipc"] + [f"power0{index}" for index in range(6)] +
+    [f"temp{index}" for index in range(16)] +
+    [f"lpi{index}" for index in range(8)] +
+    ["idle_percent", "iowait_percent", "total_busy_percent",
+     "any_busy_min_percent", "any_busy_max_percent",
+     "ctx_switches", "interrupts", "soft_interrupts"]
+)
+summary_columns = [column for column in header if column.startswith("summary.")]
+assert summary_columns == [
+    f"summary.{key}" for key in summary_order
+    if f"summary.{key}" in header
+], summary_columns
+assert {
+    column[len("summary."):] for column in summary_columns
+    if column.startswith("summary.power")
+} == available_power, summary_columns
+assert {
+    column[len("summary."):] for column in summary_columns
+    if column.startswith("summary.temp")
+} == available_temp, summary_columns
 for row in rows[1:]:
     assert row[0] == "9"
     assert int(row[2]) > 0
@@ -2389,7 +3237,7 @@ if [ "$soak_iterations" -gt 0 ]; then
 	python3 - "$tmp_dir/soak.json" "$soak_iterations" \
 		"$min_valid_percent" "$require_freq" "$require_pmu" \
 		"$require_cpuidle" "$require_power" "$require_temp" \
-		"$require_membw" "$require_uncore" <<'PY'
+		"$require_uncore" <<'PY'
 import json
 import math
 import re
@@ -2414,7 +3262,7 @@ def valid_busy_idle(summary):
 
 path, expected_text, minimum_text = sys.argv[1:4]
 (require_freq, require_pmu, require_cpuidle, require_power, require_temp,
- require_membw, require_uncore) = (value == "1" for value in sys.argv[4:])
+ require_uncore) = (value == "1" for value in sys.argv[4:])
 with open(path, encoding="utf-8") as stream:
     samples = json.load(stream, parse_constant=reject_constant)
 expected = int(expected_text)
@@ -2428,6 +3276,8 @@ assert all(sample["timestamp_ns"] // 1_000_000_000 == sample["timestamp"]
            for sample in samples)
 
 summaries = [sample.get("summary", {}) for sample in samples]
+for summary in summaries:
+    assert "mem_bw" not in summary
 
 def require_valid_ratio(name, predicate):
     valid = sum(bool(predicate(summary)) for summary in summaries)
@@ -2465,28 +3315,28 @@ if require_cpuidle:
 if require_power:
     require_valid_ratio(
         "power",
-        lambda summary: finite_number(summary.get("power")) and
-        summary["power"] >= 0,
+        lambda summary: any(
+            re.fullmatch(r"power0[0-5]", key) and finite_number(value) and
+            value >= 0
+            for key, value in summary.items()
+        ),
     )
 if require_temp:
     require_valid_ratio(
         "temperature",
         lambda summary: any(
-            re.fullmatch(r"temp[0-3]", key) and finite_number(value)
+            re.fullmatch(r"temp(?:[0-9]|1[0-5])", key) and finite_number(value)
             for key, value in summary.items()
         ),
-    )
-if require_membw:
-    require_valid_ratio(
-        "memory bandwidth",
-        lambda summary: finite_number(summary.get("mem_bw")) and
-        summary["mem_bw"] >= 0,
     )
 if require_uncore:
     require_valid_ratio(
         "uncore frequency",
-        lambda summary: finite_number(summary.get("uncore_freq")) and
-        summary["uncore_freq"] > 0,
+        lambda summary: any(
+            re.fullmatch(r"uncore0[0-3]", key) and finite_number(value) and
+            value > 0
+            for key, value in summary.items()
+        ),
     )
 PY
 fi

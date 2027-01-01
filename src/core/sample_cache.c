@@ -84,7 +84,7 @@ static unsigned int selected_frequency_fields(void)
 			if (!strcmp(id, "freq_mhz") || !strcmp(id, "summary_freq_mhz") ||
 			    !strcmp(id, "pkg_freq_mhz"))
 				mask |= COLLECT_FREQ_CURRENT;
-			else if (!strcmp(id, "uncore_freq"))
+			else if (fields[i]->series == FIELD_SERIES_UNCORE_FREQ)
 				mask |= COLLECT_FREQ_UNCORE;
 			else if (!strcmp(id, "min_freq_mhz"))
 				mask |= COLLECT_FREQ_MIN;
@@ -538,8 +538,9 @@ static void collect_freq_snapshot(struct sys_snapshot *snapshot, int tracked)
 
 	snapshot->freqs = (freq_collection_mask &
 		(COLLECT_FREQ_CURRENT | COLLECT_FREQ_CONFIG)) ? freqs_pool : NULL;
-	snapshot->uncore_freq_hz = 0;
-	snapshot->uncore_freq_valid = 0;
+	memset(snapshot->uncore_freq_hz, 0, sizeof(snapshot->uncore_freq_hz));
+	memset(snapshot->uncore_freq_valid, 0,
+	       sizeof(snapshot->uncore_freq_valid));
 	if (!freq_collection_mask)
 		return;
 
@@ -548,9 +549,13 @@ static void collect_freq_snapshot(struct sys_snapshot *snapshot, int tracked)
 	 * independent from the per-CPU cpufreq array so the code reads as
 	 * "summary frequency + per-CPU frequencies", not as one monolithic block.
 	 */
-	if ((freq_collection_mask & COLLECT_FREQ_UNCORE) &&
-	    read_uncore_freq(&snapshot->uncore_freq_hz) == 0)
-		snapshot->uncore_freq_valid = 1;
+	if (freq_collection_mask & COLLECT_FREQ_UNCORE) {
+		for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+			if (read_uncore_freq(uid,
+					     &snapshot->uncore_freq_hz[uid]) == 0)
+				snapshot->uncore_freq_valid[uid] = 1;
+		}
+	}
 
 	if (!snapshot->freqs)
 		return;
@@ -634,20 +639,24 @@ static void collect_idle_snapshot(struct sys_snapshot *snapshot, int tracked,
 
 static void collect_power_and_temp_snapshot(struct sys_snapshot *snapshot)
 {
-	int need_power = is_power_enabled() || is_energy_enabled();
+	int need_power = is_power_enabled();
 	int need_temp = is_temp_enabled();
 
 	/*
-	 * Package power and labeled temperature sensors are valid platform-level
-	 * signals. Per-CPU power arrays remain capability-gated because they are
-	 * not backed by reliable per-core telemetry here; temperatures are never
-	 * assigned per CPU.
+	 * ACPI power meter slots and labeled temperature sensors are valid
+	 * platform-level signals. Per-CPU power arrays remain capability-gated
+	 * because they are not backed by reliable per-core telemetry here;
+	 * temperatures are never assigned per CPU.
 	 */
-	snapshot->package_power_mw = 0;
-	snapshot->package_power_valid = 0;
-	if (need_power &&
-	    read_total_power_mw(&snapshot->package_power_mw) == 0)
-		snapshot->package_power_valid = 1;
+	memset(snapshot->power_mw, 0, sizeof(snapshot->power_mw));
+	memset(snapshot->power_valid, 0, sizeof(snapshot->power_valid));
+	if (need_power) {
+		for (int i = 0; i < MAX_POWER_METERS; i++) {
+			if (read_power_meter_mw(i,
+						&snapshot->power_mw[i]) == 0)
+				snapshot->power_valid[i] = 1;
+		}
+	}
 
 	/* ---- Per-interval: temperature sensor slots ---- */
 	if (need_temp) {
@@ -772,12 +781,6 @@ static void collect_system_counter_snapshot(struct sys_snapshot *snapshot)
 		}
 	}
 
-	/* ---- Per-interval: memory bandwidth counter ---- */
-	snapshot->counters.mem_bw_counter = 0;
-	snapshot->counters.mem_bw_valid = 0;
-	if (is_membw_enabled() &&
-	    read_mem_bw_raw_checked(&snapshot->counters.mem_bw_counter) == 0)
-		snapshot->counters.mem_bw_valid = 1;
 }
 
 static void clear_pmu_snapshot(struct sys_snapshot *snapshot)

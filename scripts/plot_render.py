@@ -48,8 +48,25 @@ def configure_time_axis(axis, x_values: Sequence[object], mdates) -> None:
 
     if all(isinstance(value, datetime) for value in x_values):
         timezone = x_values[0].tzinfo
-        locator = mdates.AutoDateLocator(tz=timezone)
-        formatter = mdates.ConciseDateFormatter(locator, tz=timezone)
+        span = max(x_values) - min(x_values)
+        if (
+            span <= timedelta(seconds=5)
+            and hasattr(mdates, "SecondLocator")
+            and hasattr(mdates, "DateFormatter")
+        ):
+            locator = mdates.SecondLocator(interval=1, tz=timezone)
+            formatter = mdates.DateFormatter(
+                "%Y-%m-%d %H:%M:%S", tz=timezone
+            )
+        elif (
+            span <= timedelta(minutes=10)
+            and hasattr(mdates, "DateFormatter")
+        ):
+            locator = mdates.AutoDateLocator(tz=timezone)
+            formatter = mdates.DateFormatter("%H:%M:%S", tz=timezone)
+        else:
+            locator = mdates.AutoDateLocator(tz=timezone)
+            formatter = mdates.ConciseDateFormatter(locator, tz=timezone)
         axis.xaxis.set_major_locator(locator)
         axis.xaxis.set_major_formatter(formatter)
         if all(value == x_values[0] for value in x_values):
@@ -140,8 +157,8 @@ def finalize_figure_layout(fig,
     if title:
         fig.suptitle(title, y=0.99)
 
-    if handles and labels:
-        if len(labels) > 12:
+    if handles and labels and len(labels) > 1:
+        if len(labels) > 16:
             fig.legend(
                 handles,
                 labels,
@@ -188,10 +205,61 @@ def create_plot_axes(plt, x_label: str):
     return fig, ax1
 
 
+def create_panel_axes(plt, x_label: str, panel_count: int):
+    """Create 1-5 stacked panels or a 5-row x 2-column grid for 6-10 panels."""
+    if panel_count <= 1:
+        fig, ax = plt.subplots(figsize=(12, 6))
+        ax.set_xlabel(x_label)
+        ax.grid(True, linestyle="--", alpha=0.35)
+        return fig, [ax]
+
+    if panel_count <= 5:
+        fig, grid = plt.subplots(
+            panel_count, 1, sharex=True,
+            figsize=(12, max(6.0, 3.2 * panel_count + 0.8)),
+        )
+        axes = list(grid)
+        for axis in axes:
+            axis.grid(True, linestyle="--", alpha=0.35)
+        axes[-1].set_xlabel(x_label)
+        return fig, axes
+
+    rows = 5
+    fig, grid = plt.subplots(
+        rows, 2, sharex=True,
+        figsize=(18, max(6.0, 3.2 * rows + 0.8)),
+    )
+    right_count = panel_count - 5
+    axes = []
+    for index in range(panel_count):
+        if index < 5:
+            row, column = index, 0
+        else:
+            row, column = index - 5, 1
+        axis = grid[row][column]
+        axis.grid(True, linestyle="--", alpha=0.35)
+        axes.append(axis)
+    for row in range(right_count, rows):
+        grid[row][1].set_visible(False)
+    grid[rows - 1][0].set_xlabel(x_label)
+    grid[rows - 1][0].tick_params(axis="x", labelbottom=True)
+    if right_count:
+        right_last = grid[right_count - 1][1]
+        right_last.set_xlabel(x_label)
+        right_last.tick_params(axis="x", labelbottom=True)
+    return fig, axes
+
+
 def new_plot_axes(x_label: str):
     plt, mdates = load_plotting_modules()
     fig, ax1 = create_plot_axes(plt, x_label)
     return plt, mdates, fig, ax1
+
+
+def new_panel_axes(x_label: str, panel_count: int):
+    plt, mdates = load_plotting_modules()
+    fig, axes = create_panel_axes(plt, x_label, panel_count)
+    return plt, mdates, fig, axes
 
 
 def plot_series_line(ax, handles, labels, x_values, values, smooth_window,
@@ -223,6 +291,47 @@ def finish_plot(fig, plt, mdates, ax1, x_values, handles, labels, title,
                 output_path: Path, save) -> None:
     configure_time_axis(ax1, x_values, mdates)
     finalize_figure_layout(fig, handles, labels, title)
+    try:
+        save(fig, output_path)
+    finally:
+        plt.close(fig)
+
+
+def finish_panel_plot(fig, plt, mdates, axes, x_values,
+                      panel_handles, panel_labels, title,
+                      output_path: Path, save,
+                      strip_field_suffix: bool = False) -> None:
+    """Finish a stacked-panel figure, showing one shared legend when needed.
+
+    When panels repeat the same entities with different fields (for example
+    CPU Busy% and CPU Freq), ``strip_field_suffix`` lists each entity once;
+    panel y-axis labels identify the field.
+    """
+    for axis in axes:
+        configure_time_axis(axis, x_values, mdates)
+    legend_handles = []
+    legend_labels = []
+    seen_labels = set()
+    multiple_per_panel = False
+    for handles, labels in zip(panel_handles, panel_labels):
+        if len(handles) > 1:
+            multiple_per_panel = True
+            for handle, label in zip(handles, labels):
+                key = label
+                if strip_field_suffix:
+                    if " · " in label:
+                        key = label.rsplit(" · ", 1)[0]
+                    elif ":" in label:
+                        key = label.rsplit(":", 1)[0]
+                if key in seen_labels:
+                    continue
+                seen_labels.add(key)
+                legend_handles.append(handle)
+                legend_labels.append(key)
+    if multiple_per_panel:
+        finalize_figure_layout(fig, legend_handles, legend_labels, title)
+    else:
+        finalize_figure_layout(fig, [], [], title)
     try:
         save(fig, output_path)
     finally:

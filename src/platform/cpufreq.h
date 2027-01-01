@@ -4,6 +4,8 @@
 
 #include <stddef.h>
 
+#define MAX_UNCORE_FREQS 4
+
 struct cpu_freq_info {
 	int cpu_id;
 	unsigned int cur_freq;		/* kHz */
@@ -53,14 +55,27 @@ int read_cpu_governor(int tracked_idx, char *governor, size_t len);
 /* Read CPU boost state (0/1), returns -1 if unavailable (tracked_idx) */
 int read_cpu_boost(int tracked_idx, int *boost);
 
-/* Read uncore frequency from devfreq cur_freq in Hz */
-int read_uncore_freq(unsigned long long *freq_hz);
+/*
+ * Uncore frequency is exposed as up to four summary fields keyed by the
+ * ACPI UID of the HISI04F1 devfreq device (uncore00..uncore03).  Other
+ * devfreq devices matching the legacy uncore keywords fill remaining UID
+ * slots in sorted name order.
+ */
+int read_uncore_freq(int uid, unsigned long long *freq_hz);
 
-/* Whether a readable devfreq cur_freq source was discovered */
+/* Whether any readable uncore devfreq source was discovered. */
 int has_uncore_freq_support(void);
 
-/* Return the discovered devfreq device name, or NULL if unavailable */
+/* Whether UID slot @uid has a readable devfreq cur_freq source. */
+int has_uncore_freq_uid(int uid);
+
+/* Return the device name for UID @uid, or NULL if unavailable. */
+const char *get_uncore_freq_device_name_uid(int uid);
+
+/* Return the first available device name, or NULL if none was discovered. */
 const char *get_uncore_freq_device_name(void);
+
+/* All matching devfreq devices, including candidates beyond the four fields. */
 int get_uncore_freq_candidate_count(void);
 const char *get_uncore_freq_candidate_device(int index);
 

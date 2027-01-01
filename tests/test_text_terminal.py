@@ -425,23 +425,28 @@ class TextTerminalTests(unittest.TestCase):
             fixture.finish()
         self.assertIn("SUM", first)
         self.assertIn("LPI-7[%]", first)
+        self.assertNotIn("Energy[J]", first + second)
         self.assertIn("SUM", second)
         self.assertNotIn("wider than", first + second)
         hints = [line for line in fixture.diagnostics if "wider than" in line]
         self.assertEqual(len(hints), 1, fixture.diagnostics)
         self.assertIn("80-column terminal", hints[0])
+        self.assertIn("-S -s summary_freq_mhz,busy_percent", hints[0])
         self.assertIn("-S -s freq", hints[0])
+        self.assertIn("few/no uncore UID columns", hints[0])
         self.assertIn("-s/-H", hints[0])
         self.assertEqual(fixture.stderr, b"")
 
     def test_narrow_terminal_hint_absent_for_narrow_selection(self):
-        # -S -s freq is the reliable narrow summary: it has no LPI columns even
-        # when the target discovers cpuidle states.
+        # -S -s freq stays narrow on this fixture because no uncore UID columns
+        # are exposed without devfreq discovery (and it has no LPI columns even
+        # when the target discovers cpuidle states).
         with Fixture(1, ["-S", "-s", "freq"], (24, 80)) as fixture:
             output = fixture.emit()
             fixture.finish()
         self.assertIn("SUM", output)
         self.assertIn("Freq[MHz]", output)
+        self.assertNotIn("Uncore", output)
         self.assertNotIn("LPI-", output)
         self.assertNotIn("wider than", output)
         self.assertFalse(
@@ -449,7 +454,7 @@ class TextTerminalTests(unittest.TestCase):
             fixture.diagnostics,
         )
 
-        # A compact explicit summary selection also fits at 80 columns.
+        # -S -s summary_freq_mhz,busy_percent is the reliable narrow recipe.
         with Fixture(1, ["-S", "-s", "summary_freq_mhz,busy_percent"],
                      (24, 80)) as fixture:
             output = fixture.emit()
@@ -457,6 +462,7 @@ class TextTerminalTests(unittest.TestCase):
         self.assertIn("SUM", output)
         self.assertIn("Freq[MHz]", output)
         self.assertIn("Busy%", output)
+        self.assertNotIn("Uncore", output)
         self.assertFalse(
             [line for line in fixture.diagnostics if "wider than" in line],
             fixture.diagnostics,
@@ -474,7 +480,10 @@ class TextTerminalTests(unittest.TestCase):
         self.assertEqual(hints[0]["diagnostic_schema_version"], 1)
         self.assertEqual(hints[0]["level"], "info")
         self.assertIn("80-column terminal", hints[0]["message"])
+        self.assertIn("-S -s summary_freq_mhz,busy_percent",
+                      hints[0]["message"])
         self.assertIn("-S -s freq", hints[0]["message"])
+        self.assertIn("few/no uncore UID columns", hints[0]["message"])
         self.assertIn("-s/-H", hints[0]["message"])
 
     def test_narrow_terminal_hint_suppressed_without_automatic_headers(self):

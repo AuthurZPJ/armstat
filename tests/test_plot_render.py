@@ -49,32 +49,58 @@ def main() -> int:
         sys.path.insert(0, str(ROOT / "scripts"))
         import plot_sum
         import plot_cpu
-        from plot_render import comparison_line_style, configure_time_axis
+        from plot_core import field_display_label
+        from plot_render import (
+            comparison_line_style,
+            configure_time_axis,
+            create_plot_axes,
+            load_plotting_modules,
+        )
+        from plot_utils import DEFAULT_PLOT_POINTS
 
+        base = 1_774_665_600
+        all_temps = [f"temp{index}" for index in range(16)]
         summary_path = output_dir / "summary.json"
         cpu_path = output_dir / "cpus.json"
-        summary_output = output_dir / "plots" / "summary.png"
-        idle_output = output_dir / "plots" / "idle.svg"
-        cpu_output = output_dir / "plots" / "cpus.svg"
-
         summary_path.write_text(json.dumps([
             {
                 "schema_version": 9,
                 "interval": interval,
                 "duration_us": 1_000_000,
-                "timestamp": 1_774_665_600 + interval,
-                "timestamp_ns": (1_774_665_600 + interval) * 1_000_000_000,
+                "timestamp": base + interval,
+                "timestamp_ns": (base + interval) * 1_000_000_000,
                 "summary": {
-                    "power": 120_000 + interval * 100,
+                    "freq": 2_200 + interval * 10,
+                    "power00": 120_000 + interval * 100,
+                    "power02": 122_000 + interval * 100,
                     "temp0": 45.0 + interval,
+                    "temp1": 46.0 + interval,
+                    "temp4": 49.0 + interval,
+                    "temp15": 60.0 + interval,
                     "busy_percent": 40.0 + interval,
-                    "idle_percent": 60.0 - interval,
-                    **{f"lpi{state}": (125.0 if state == 7 else
-                                     (60.0 - interval) * (state + 1) / 36.0)
-                       for state in range(8)},
+                    "ipc": 1.2 + interval * 0.1,
                 },
             }
-            for interval in range(1, 4)
+            for interval in range(1, 5)
+        ]), encoding="utf-8")
+
+        many_temps_path = output_dir / "summary-temps.json"
+        many_temps_path.write_text(json.dumps([
+            {
+                "schema_version": 9,
+                "interval": interval,
+                "duration_us": 1_000_000,
+                "timestamp": base + interval,
+                "timestamp_ns": (base + interval) * 1_000_000_000,
+                "summary": {
+                    "freq": 2_200 + interval * 10,
+                    **{
+                        f"temp{index}": 40.0 + index + interval
+                        for index in range(16)
+                    },
+                },
+            }
+            for interval in range(1, 5)
         ]), encoding="utf-8")
 
         cpu_path.write_text(json.dumps([
@@ -82,644 +108,554 @@ def main() -> int:
                 "schema_version": 9,
                 "interval": interval,
                 "duration_us": 1_000_000,
-                "timestamp": 1_774_665_600 + interval,
-                "timestamp_ns": (1_774_665_600 + interval) * 1_000_000_000,
+                "timestamp": base + interval,
+                "timestamp_ns": (base + interval) * 1_000_000_000,
                 "cpus": [
                     {"cpu": 0, "package": 0, "core": 0, "node": 0,
                      "freq": 2_000 + interval * 10,
                      "busy_percent": 20.0 + interval,
-                     "idle_percent": 75.0 - interval},
+                     "ipc": 1.1 + interval * 0.1},
                     {"cpu": 64, "package": 1, "core": 0, "node": 0,
                      "freq": 2_100 + interval * 10,
-                     "idle_percent": 70.0 - interval},
-                    {"cpu": 2, "package": 0, "core": 2, "node": 0,
-                     "freq": None,
-                     "busy_percent": 10.0 + interval},
+                     "busy_percent": 30.0 + interval,
+                     "ipc": 1.3 + interval * 0.1},
                 ],
             }
-            for interval in range(1, 4)
+            for interval in range(1, 5)
         ]), encoding="utf-8")
 
+        # Base CLI paths: explicit selection, human labels, panels, and output.
+        summary_svg = output_dir / "plots" / "summary-freq.svg"
         run_plot([
             "scripts/plot_sum.py", str(summary_path),
-            "--preset", "power-temp", "-o", str(summary_output),
+            "--preset", "freq", "-o", str(summary_svg),
         ])
+        summary_text = summary_svg.read_text(encoding="utf-8")
+        assert "<svg" in summary_text[:1_000]
+        assert "Freq (MHz)" in summary_text
+        assert "Freq" in summary_text
+
+        legacy_mem_bw_path = output_dir / "summary-legacy-mem-bw.json"
+        legacy_mem_bw_path.write_text(json.dumps([
+            {
+                "schema_version": 9,
+                "interval": interval,
+                "duration_us": 1_000_000,
+                "timestamp": base + interval,
+                "timestamp_ns": (base + interval) * 1_000_000_000,
+                "summary": {
+                    "freq": 2_200 + interval * 10,
+                    "mem_bw": 1_234.5 + interval,
+                },
+            }
+            for interval in range(1, 5)
+        ]), encoding="utf-8")
+        legacy_mem_bw_svg = output_dir / "plots" / "summary-legacy-mem-bw.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(legacy_mem_bw_path),
+            "-o", str(legacy_mem_bw_svg),
+        ])
+        legacy_mem_bw_text = legacy_mem_bw_svg.read_text(encoding="utf-8")
+        assert "Summary Overview" in legacy_mem_bw_text
+        assert "Freq (MHz)" in legacy_mem_bw_text
+        for token in ("MemBW", "mem_bw", "MiB/s"):
+            assert token not in legacy_mem_bw_text, token
+
+        temp_svg = output_dir / "plots" / "summary-temp.svg"
         run_plot([
             "scripts/plot_sum.py", str(summary_path),
-            "--preset", "idle-lpi", "-o", str(idle_output),
+            "--preset", "temp", "-o", str(temp_svg),
         ])
-        cpu_result = run_plot([
+        temp_text = temp_svg.read_text(encoding="utf-8")
+        for label in (
+            "Temp1", "Temp2", "Temp5", "Temp16",
+            "Temp1, Temp2, Temp5, Temp16 (degC)",
+        ):
+            assert label in temp_text, label
+        assert "Temp0" not in temp_text
+
+        temp15_svg = output_dir / "plots" / "summary-temp15.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(summary_path),
+            "--y", "temp15", "-o", str(temp15_svg),
+        ])
+        temp15_text = temp15_svg.read_text(encoding="utf-8")
+        assert "Temp16" in temp15_text
+        assert "Temp16 (degC)" in temp15_text
+        assert "Temp0" not in temp15_text
+
+        y2_svg = output_dir / "plots" / "summary-y2.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(summary_path),
+            "--y", "freq", "--y2", "temp0", "-o", str(y2_svg),
+        ])
+        y2_text = y2_svg.read_text(encoding="utf-8")
+        assert "Freq vs Temp1" in y2_text
+        assert "Freq (MHz)" in y2_text and "Temp1 (degC)" in y2_text
+        assert "Temp0" not in y2_text
+        assert "left axis" not in y2_text and "right axis" not in y2_text
+
+        throttle_svg = output_dir / "plots" / "throttle.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(summary_path),
+            "--preset", "throttle", "-o", str(throttle_svg),
+        ])
+        throttle_text = throttle_svg.read_text(encoding="utf-8")
+        for label in (
+            "Freq (MHz)", "Temp1, Temp2, Temp5, Temp16 (degC)",
+            "Power1, Power3 (mW)",
+        ):
+            assert label in throttle_text, label
+        assert "Temp0" not in throttle_text
+
+        many_temp_svg = output_dir / "plots" / "summary-all-temps.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(many_temps_path),
+            "--preset", "temp", "-o", str(many_temp_svg),
+        ])
+        many_temp_text = many_temp_svg.read_text(encoding="utf-8")
+        assert "Value (degC)" in many_temp_text
+        for label in [f"Temp{index + 1}" for index in range(16)]:
+            assert label in many_temp_text, label
+        assert "Temp0" not in many_temp_text
+        assert "Temp17" not in many_temp_text
+
+        many_throttle_svg = output_dir / "plots" / "throttle-all-temps.svg"
+        run_plot([
+            "scripts/plot_sum.py", str(many_temps_path),
+            "--preset", "throttle", "-o", str(many_throttle_svg),
+        ])
+        many_throttle_text = many_throttle_svg.read_text(encoding="utf-8")
+        for label in (
+            "Freq (MHz)", "Value (degC)", "Temp1", "Temp16",
+        ):
+            assert label in many_throttle_text, label
+        assert "Temp0" not in many_throttle_text
+
+        cpu_svg = output_dir / "plots" / "cpu-busy.svg"
+        run_plot([
             "scripts/plot_cpu.py", str(cpu_path),
-            "--y", "freq", "--y2", "busy_percent", "--group-by", "core",
-            "-o", str(cpu_output),
+            "--preset", "busy", "--top", "2", "-o", str(cpu_svg),
         ])
+        cpu_text = cpu_svg.read_text(encoding="utf-8")
+        assert "CPU Busy%" in cpu_text
+        assert "CPU 0 · Busy%" in cpu_text
+        assert "CPU 64 · Busy%" in cpu_text
 
-        assert summary_output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-        assert summary_output.stat().st_size > 1_000
-        idle_svg = idle_output.read_text(encoding="utf-8")
-        assert "Value (%)" in idle_svg
-        for color in (
-            "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
-            "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
-        ):
-            assert color in idle_svg
-        svg = cpu_output.read_text(encoding="utf-8")
-        assert "<svg" in svg[:1_000]
-        assert "pkg0/core0:freq" in svg
-        assert "pkg1/core0:freq" in svg
-        assert "pkg0/core0:busy_percent" in svg
-        assert "pkg1/core0:busy_percent" not in svg
-        assert "freq (MHz)" in svg
-        assert "busy_percent (%)" in svg
-        assert "pkg0/core2:freq" not in svg
-        assert "skipping groups" in cpu_result.stderr
-        assert "skipping secondary 'busy_percent' lines" in cpu_result.stderr
-
-        # Content detection and explicit recovery also reach the actual renderers.
-        for script, source, output, arguments in (
-            ("plot_sum.py", summary_path, output_dir / "plots" / "ndjson-summary.png",
-             ["--preset", "power-temp"]),
-            ("plot_cpu.py", cpu_path, output_dir / "plots" / "ndjson-cpus.svg",
-             ["--y", "freq", "--cpu-filter", "0,64"]),
-        ):
-            ndjson = output_dir / f"{script}.capture"
-            records = json.loads(source.read_text(encoding="utf-8"))
-            ndjson.write_text("".join(json.dumps(record) + "\n" for record in records) +
-                              '{"schema_version":9,"interval":4,"summary":', encoding="utf-8")
-            recovered = run_plot([
-                f"scripts/{script}", str(ndjson), "--recover-tail", *arguments,
-                "-o", str(output),
-            ])
-            assert "discarded 1 incomplete NDJSON tail record" in recovered.stderr
-            assert output.stat().st_size > 1_000
-            if output.suffix == ".png":
-                assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
-            else:
-                assert "<svg" in output.read_text(encoding="utf-8")[:1_000]
-
-        # Inspect the same ten-line chart before savefig expands/crops its
-        # canvas. A clipped label or a legend over the axes is a layout failure
-        # even when the PNG/SVG can be written successfully.
-        series = plot_sum.load_summary_series(summary_path)
-        left_fields, right_fields, title = plot_sum.resolve_preset(series, "idle-lpi")
-        original_save = plot_sum.save_figure
-
-        def inspect_layout(fig, path):
-            fig.canvas.draw()
-            renderer = fig.canvas.get_renderer()
-            axis = fig.axes[0]
-            figure_box = fig.bbox
-            label_box = axis.yaxis.label.get_window_extent(renderer)
-            legend_box = fig.legends[0].get_window_extent(renderer)
-            axes_box = axis.get_window_extent(renderer)
-            assert figure_box.contains(label_box.x0, label_box.y0)
-            assert figure_box.contains(label_box.x1, label_box.y1)
-            assert legend_box.y0 > axes_box.y1
-            assert axes_box.height > figure_box.height * 0.55
-            assert [text.get_text() for text in fig.legends[0].get_texts()] == left_fields
-            original_save(fig, path)
-
-        plot_sum.save_figure = inspect_layout
-        try:
-            plot_sum.plot_summary(
-                series, left_fields, right_fields,
-                output_dir / "plots" / "idle-layout.png", title, 1,
-            )
-        finally:
-            plot_sum.save_figure = original_save
-
-        # Inspect the actual rendered series, not just the decimator helper.
-        # A single-sample peak must survive summary, CPU and grouped plotting;
-        # unavailable intervals must still break the line after decimation.
-        from plot_utils import DEFAULT_PLOT_POINTS
-
-        count = 12000
-        x_values = list(range(count))
-        frequency = [2200.0] * count
-        busy_percent = [50.0] * count
-        frequency[1734], frequency[8657] = 9000.0, -9000.0
-        busy_percent[2717], busy_percent[6553] = 120.0, 0.0
-        for index in range(3000, 3050):
-            frequency[index] = busy_percent[index] = math.nan
-        large_summary = plot_sum.SeriesData(
-            x_values=x_values, x_label="sample",
-            rows=[
-                {"freq": frequency[i], "busy_percent": busy_percent[i]}
-                for i in range(count)
-            ],
-            numeric_fields=["freq", "busy_percent"],
-        )
-        large_cpus = plot_cpu.CpuSeriesData(
-            x_values=x_values, x_label="sample",
-            samples=[{
-                0: {
-                    "freq": frequency[i],
-                    "busy_percent": busy_percent[i],
-                }
-            } for i in range(count)],
-            cpu_ids=[0], numeric_fields=["freq", "busy_percent"],
-        )
-        expected = {"freq": (frequency, (1734, 8657)),
-                    "busy_percent": (busy_percent, (2717, 6553))}
-        checked_lines = []
-
-        def inspect_decimated_lines(fig, path):
-            for axis in fig.axes:
-                for line in axis.lines:
-                    field = line.get_label().rsplit(":", 1)[-1]
-                    source, extrema = expected[field]
-                    xs = [int(value) for value in line.get_xdata()]
-                    ys = list(line.get_ydata())
-                    assert len(xs) <= DEFAULT_PLOT_POINTS + 4
-                    assert len(xs) < count // 2
-                    assert xs[0] == 0 and xs[-1] == count - 1
-                    for index in (*extrema, 2999, 3000, 3049, 3050):
-                        assert index in xs
-                    for index in extrema:
-                        assert ys[xs.index(index)] == source[index]
-                    assert math.isnan(ys[xs.index(3000)])
-                    assert line.get_marker() in (None, "None")
-                    checked_lines.append(line.get_label())
-            original_save(fig, path)
-
-        original_cpu_save = plot_cpu.save_figure
-        plot_sum.save_figure = plot_cpu.save_figure = inspect_decimated_lines
-        try:
-            plot_sum.plot_summary(
-                large_summary, ["freq"], ["busy_percent"],
-                output_dir / "plots" / "large-summary.svg",
-                "large summary", 1,
-            )
-            plot_cpu.plot_cpu_series(
-                large_cpus, [0], "freq", "busy_percent",
-                output_dir / "plots" / "large-cpu.png",
-                "large CPU", 1,
-            )
-            plot_cpu.plot_group_series(
-                large_cpus, {(0, 0): [0]}, "core", "freq", "busy_percent",
-                output_dir / "plots" / "large-group.svg", "large group", 1, "avg",
-            )
-        finally:
-            plot_sum.save_figure = original_save
-            plot_cpu.save_figure = original_cpu_save
-        assert len(checked_lines) == 6
-        for name in ("large-summary.svg", "large-cpu.png", "large-group.svg"):
-            assert (output_dir / "plots" / name).stat().st_size > 1000
-
-        filtered_output = output_dir / "plots" / "cpu64-window.svg"
+        cpu_y2_svg = output_dir / "plots" / "cpu-y2.svg"
         run_plot([
-            "scripts/plot_cpu.py", str(cpu_path), "--preset", "freq",
-            "--cpu-filter", "64", "--sample-range", "2:3", "-o", str(filtered_output),
+            "scripts/plot_cpu.py", str(cpu_path),
+            "--y", "busy_percent", "--y2", "freq",
+            "--cpu", "0", "-o", str(cpu_y2_svg),
         ])
-        filtered_svg = filtered_output.read_text(encoding="utf-8")
-        assert "cpu64:freq" in filtered_svg and "cpu0:freq" not in filtered_svg
+        cpu_y2_text = cpu_y2_svg.read_text(encoding="utf-8")
+        assert "CPU Busy% vs Freq" in cpu_y2_text
+        assert "Busy%" in cpu_y2_text and "Freq (MHz)" in cpu_y2_text
+        assert "left axis" not in cpu_y2_text
 
-        # A single-sample export has no line segment to draw. Sparse series get
-        # circle markers and a nonzero x-axis range so the plot is not blank.
-        one_summary = output_dir / "one-summary.json"
-        one_summary.write_text(json.dumps([{
-            "schema_version": 9,
-            "interval": 1,
-            "duration_us": 1_000_000,
-            "timestamp": 1_774_665_600,
-            "timestamp_ns": 1_774_665_600_123_456_789,
-            "timestamp_iso": "2026-03-28T02:40:00.123456789+00:00",
-            "summary": {
-                "freq": 2200.0,
-                "power": 120_000.0,
-                "temp0": 45.0,
-            },
-        }]), encoding="utf-8")
-        one_summary_svg = output_dir / "plots" / "one-summary.svg"
-        run_plot([
-            "scripts/plot_sum.py", str(one_summary),
-            "--preset", "power-temp", "-o", str(one_summary_svg),
+        hotspot_svg = output_dir / "plots" / "hotspot.svg"
+        hotspot_result = run_plot([
+            "scripts/plot_cpu.py", str(cpu_path),
+            "--preset", "hotspot", "-o", str(hotspot_svg),
         ])
-        one_summary_svg_text = one_summary_svg.read_text(encoding="utf-8")
-        assert "<svg" in one_summary_svg_text[:1_000]
-        assert "power" in one_summary_svg_text
-        assert "temp0" in one_summary_svg_text
-        assert one_summary_svg.stat().st_size > 1_000
+        hotspot_text = hotspot_svg.read_text(encoding="utf-8")
+        assert "CPU Hotspot (top 2 of 2 CPUs by max)" in hotspot_text
+        assert "CPU 0" in hotspot_text and "CPU 64" in hotspot_text
+        assert "CPU 0 · Busy%" not in hotspot_text
+        assert "CPU 0 · Freq" not in hotspot_text
 
-        one_cpu = output_dir / "one-cpu.json"
-        one_cpu.write_text(json.dumps([{
-            "schema_version": 9,
-            "interval": 1,
-            "duration_us": 1_000_000,
-            "timestamp": 1_774_665_600,
-            "timestamp_ns": 1_774_665_600_123_456_789,
-            "timestamp_iso": "2026-03-28T02:40:00.123456789+00:00",
-            "cpus": [{
-                "cpu": 0, "package": 0, "core": 0, "node": 0,
-                "freq": 2200.0, "busy_percent": 2.0,
-            }],
-        }]), encoding="utf-8")
-        one_cpu_svg = output_dir / "plots" / "one-cpu.svg"
-        run_plot([
-            "scripts/plot_cpu.py", str(one_cpu), "--preset", "busy",
-            "-o", str(one_cpu_svg),
-        ])
-        one_cpu_svg_text = one_cpu_svg.read_text(encoding="utf-8")
-        assert "<svg" in one_cpu_svg_text[:1_000]
-        assert "cpu0:busy_percent" in one_cpu_svg_text
-        assert one_cpu_svg.stat().st_size > 1_000
-
-        one_summary_series = plot_sum.load_summary_series(one_summary)
-        one_cpu_series = plot_cpu.load_cpu_series(one_cpu)
-        plt, mdates = plot_sum.load_plotting_modules()
-        expected_time_xlim = mdates.date2num([
-            one_summary_series.x_values[0] - timedelta(seconds=1),
-            one_summary_series.x_values[0] + timedelta(seconds=1),
-        ])
-
-        # Marker/single-sample visibility is asserted on Line2D properties at
-        # save time; SVG marker markup differs across matplotlib versions.
-        def inspect_one_sample(axis, expected_labels):
-            assert [line.get_label() for line in axis.lines] == expected_labels
-            for line in axis.lines:
-                assert line.get_marker() == "o"
-                assert line.get_markersize() == 4
-                assert len(line.get_xdata()) == 1
-            xlim = axis.get_xlim()
-            assert math.isclose(
-                xlim[0], expected_time_xlim[0], abs_tol=1e-6
-            ), xlim
-            assert math.isclose(
-                xlim[1], expected_time_xlim[1], abs_tol=1e-6
-            ), xlim
-
-        def inspect_one_summary(fig, path):
-            inspect_one_sample(fig.axes[0], ["power"])
-            inspect_one_sample(fig.axes[1], ["temp0"])
-            original_save(fig, path)
-
-        plot_sum.save_figure = inspect_one_summary
-        try:
-            plot_sum.plot_summary(
-                one_summary_series, ["power"], ["temp0"],
-                output_dir / "plots" / "one-summary-layout.svg",
-                "one sample", 1,
-            )
-        finally:
-            plot_sum.save_figure = original_save
-
-        def inspect_one_cpu(fig, path):
-            inspect_one_sample(fig.axes[0], ["cpu0:busy_percent"])
-            original_cpu_save(fig, path)
-
-        plot_cpu.save_figure = inspect_one_cpu
-        try:
-            plot_cpu.plot_cpu_series(
-                one_cpu_series, [0], "busy_percent", None,
-                output_dir / "plots" / "one-cpu-layout.svg",
-                "one cpu", 1,
-            )
-        finally:
-            plot_cpu.save_figure = original_cpu_save
-
-        # Sample-index single-point axes get a +/-0.5 range as well.
-        sample_fig, sample_axis = plot_sum.create_plot_axes(plt, "sample")
-        try:
-            configure_time_axis(sample_axis, [7], mdates)
-            assert sample_axis.get_xlim() == (6.5, 7.5)
-        finally:
-            plt.close(sample_fig)
-
-        # Multi-capture comparison overlays, labels and wall-clock windows.
-        base_timestamp = 1_774_665_600
-        later_summary = output_dir / "summary-other.json"
+        # A zero-span first input must not clip later inputs in comparison mode.
+        later_summary = output_dir / "summary-later.json"
         later_summary.write_text(json.dumps([
             {
                 "schema_version": 9,
                 "interval": interval,
                 "duration_us": 1_000_000,
-                "timestamp": base_timestamp + 10 + interval,
-                "timestamp_ns": (base_timestamp + 10 + interval) * 1_000_000_000,
+                "timestamp": base + 100 + interval,
+                "timestamp_ns": (base + 100 + interval) * 1_000_000_000,
                 "summary": {
-                    "power": 121_000 + interval * 100,
+                    "freq": 2_250 + interval * 10,
+                    "power00": 121_000 + interval * 100,
+                    "power02": 123_000 + interval * 100,
                     "temp0": 46.0 + interval,
                 },
             }
-            for interval in range(1, 4)
+            for interval in range(1, 5)
         ]), encoding="utf-8")
-        later_cpu = output_dir / "cpus-other.json"
+        later_cpu = output_dir / "cpus-later.json"
         later_cpu.write_text(json.dumps([
             {
                 "schema_version": 9,
                 "interval": interval,
                 "duration_us": 1_000_000,
-                "timestamp": base_timestamp + 10 + interval,
-                "timestamp_ns": (base_timestamp + 10 + interval) * 1_000_000_000,
+                "timestamp": base + 100 + interval,
+                "timestamp_ns": (base + 100 + interval) * 1_000_000_000,
                 "cpus": [
                     {"cpu": 0, "package": 0, "core": 0, "node": 0,
                      "freq": 2_120 + interval * 10,
-                     "idle_percent": 76.0 - interval},
+                     "busy_percent": 22.0 + interval},
                     {"cpu": 64, "package": 1, "core": 0, "node": 0,
                      "freq": 2_150 + interval * 10,
-                     "idle_percent": 71.0 - interval},
-                    {"cpu": 2, "package": 0, "core": 2, "node": 0,
-                     "freq": 2_050 + interval * 10,
-                     "idle_percent": 78.0 - interval},
+                     "busy_percent": 32.0 + interval},
                 ],
             }
-            for interval in range(1, 4)
+            for interval in range(1, 5)
         ]), encoding="utf-8")
 
         comparison_summary = output_dir / "plots" / "compare-summary.svg"
         run_plot([
-            "scripts/plot_sum.py",
-            str(summary_path), str(later_summary),
-            "--preset", "power-temp",
-            "--label", "before", "--label", "after",
-            "--start-time", str(base_timestamp + 2),
-            "--end-time", str(base_timestamp + 13),
+            "scripts/plot_sum.py", str(summary_path), str(later_summary),
+            "--preset", "power", "--label", "before", "--label", "after",
             "-o", str(comparison_summary),
         ])
-        comparison_svg = comparison_summary.read_text(encoding="utf-8")
-        for label in ("before:power", "after:power",
-                      "before:temp0", "after:temp0"):
-            assert label in comparison_svg, label
+        comparison_text = comparison_summary.read_text(encoding="utf-8")
+        assert "Power — comparison" in comparison_text
+        assert "before · Power1" in comparison_text
+        assert "before · Power3" in comparison_text
+        assert "after · Power1" in comparison_text
+        assert "after · Power3" in comparison_text
+        assert "elapsed time (s)" in comparison_text
 
         comparison_cpu = output_dir / "plots" / "compare-cpu.svg"
-        cpu_result = run_plot([
-            "scripts/plot_cpu.py",
-            str(cpu_path), str(later_cpu),
-            "--y", "freq", "--cpu-filter", "64",
+        run_plot([
+            "scripts/plot_cpu.py", str(cpu_path), str(later_cpu),
+            "--y", "busy_percent", "--y2", "freq", "--cpu", "0",
             "--label", "before", "--label", "after",
-            "--start-time", str(base_timestamp + 2),
-            "--end-time", str(base_timestamp + 13),
             "-o", str(comparison_cpu),
         ])
-        comparison_cpu_svg = comparison_cpu.read_text(encoding="utf-8")
-        for label in ("before:cpu64:freq", "after:cpu64:freq"):
-            assert label in comparison_cpu_svg, label
-        assert "cpu0:" not in comparison_cpu_svg
-        assert "cpu2:" not in comparison_cpu_svg
-        assert "skipping" not in cpu_result.stderr
+        comparison_cpu_text = comparison_cpu.read_text(encoding="utf-8")
+        assert "CPU Busy% vs Freq — comparison" in comparison_cpu_text
+        assert "before · CPU 0" in comparison_cpu_text
+        assert "after · CPU 0" in comparison_cpu_text
+        assert "before · CPU 0 · Busy%" not in comparison_cpu_text
+        assert "elapsed time (s)" in comparison_cpu_text
 
-        auto_summary = run_plot([
-            "scripts/plot_sum.py",
-            str(summary_path), str(later_summary),
-            "--preset", "power",
-            "--label", "baseline", "--label", "candidate",
-        ])
-        auto_summary_path = output_dir / (
-            "compare__baseline__vs__candidate__preset_power.png"
+        # Content detection and explicit recovery reach the renderers.
+        ndjson = output_dir / "summary.capture"
+        records = json.loads(summary_path.read_text(encoding="utf-8"))
+        ndjson.write_text(
+            "".join(json.dumps(record) + "\n" for record in records)
+            + '{"schema_version":9,"interval":5,"summary":',
+            encoding="utf-8",
         )
-        assert auto_summary_path.exists()
-        assert str(auto_summary_path) in auto_summary.stdout
-
-        auto_cpu = run_plot([
-            "scripts/plot_cpu.py",
-            str(cpu_path), str(later_cpu),
-            "--preset", "freq", "--cpu-filter", "64",
-            "--label", "baseline", "--label", "candidate",
+        recovered = run_plot([
+            "scripts/plot_sum.py", str(ndjson), "--recover-tail",
+            "--preset", "power", "-o",
+            str(output_dir / "plots" / "recovered.svg"),
         ])
-        auto_cpu_path = output_dir / (
-            "compare__baseline__vs__candidate__cpu64__preset_freq.png"
-        )
-        assert auto_cpu_path.exists()
-        assert str(auto_cpu_path) in auto_cpu.stdout
+        assert "discarded 1 incomplete NDJSON tail record" in recovered.stderr
 
-        # Comparison overlays keep one color per metric/CPU across inputs while
-        # each input gets its own line style. Secondary right-axis lines keep
-        # the input style but are thinner and lighter.
-        assert comparison_line_style(0) == "-"
-        assert comparison_line_style(1) == "--"
-        assert comparison_line_style(2) == ":"
-        assert comparison_line_style(3) == "-."
-        assert comparison_line_style(4) == "-"
+        # Direct inspection: titles, panel counts, legends, and x axes.
+        summary_series = plot_sum.load_summary_series(summary_path)
+        original_summary_save = plot_sum.save_figure
+        inspected = {}
 
-        summary_before = plot_sum.load_summary_series(summary_path)
-        summary_after = plot_sum.load_summary_series(later_summary)
-        comparison_lines = {}
+        def inspect_summary_panels(fig, path):
+            inspected["axes"] = len(fig.axes)
+            inspected["ylabels"] = [axis.get_ylabel() for axis in fig.axes]
+            inspected["title"] = (
+                fig._suptitle.get_text() if fig._suptitle else None
+            )
+            inspected["legends"] = len(fig.legends)
+            inspected["texts"] = [
+                text.get_text() for axis in fig.axes for text in axis.texts
+            ]
+            inspected["xlims"] = [axis.get_xlim() for axis in fig.axes]
+            original_summary_save(fig, path)
 
-        def capture_summary_lines(fig, path):
-            for axis in fig.axes:
-                for line in axis.lines:
-                    comparison_lines[line.get_label()] = line
-            original_save(fig, path)
-
-        plot_sum.save_figure = capture_summary_lines
+        plot_sum.save_figure = inspect_summary_panels
         try:
-            plot_sum.plot_summary_comparison(
-                [summary_before, summary_after], ["before", "after"],
-                ["power"], ["temp0"],
-                output_dir / "plots" / "compare-summary-inspect.svg",
-                "comparison inspection", 1,
-                sources=[summary_path, later_summary],
+            plot_sum.plot_summary(
+                summary_series, ["freq"], ["temp0"],
+                output_dir / "plots" / "inspect-y2.png",
+                "Freq vs Temp1", 1,
             )
         finally:
-            plot_sum.save_figure = original_save
-        assert set(comparison_lines) == {
-            "before:power", "after:power", "before:temp0", "after:temp0"
-        }
-        before_power = comparison_lines["before:power"]
-        after_power = comparison_lines["after:power"]
-        before_temp = comparison_lines["before:temp0"]
-        after_temp = comparison_lines["after:temp0"]
-        assert before_power.get_color() == after_power.get_color()
-        assert before_temp.get_color() == after_temp.get_color()
-        assert before_power.get_color() != before_temp.get_color()
-        assert before_power.get_linestyle() == "-"
-        assert after_power.get_linestyle() == "--"
-        assert before_temp.get_linestyle() == "-"
-        assert after_temp.get_linestyle() == "--"
-        assert before_power.get_alpha() is None
-        assert after_power.get_alpha() is None
-        assert before_temp.get_alpha() == 0.65
-        assert after_temp.get_alpha() == 0.65
-        assert before_power.get_linewidth() == 2.0
-        assert after_power.get_linewidth() == 2.0
-        assert before_temp.get_linewidth() == 1.6
-        assert after_temp.get_linewidth() == 1.6
-        for line in (before_power, after_power, before_temp, after_temp):
-            assert line.get_marker() == "o"
-            assert line.get_markersize() == 4
+            plot_sum.save_figure = original_summary_save
+        assert inspected["axes"] == 2
+        assert inspected["ylabels"] == ["Freq (MHz)", "Temp1 (degC)"]
+        assert inspected["title"] == "Freq vs Temp1"
+        assert inspected["legends"] == 0
+        assert inspected["texts"] == []
+        assert inspected["xlims"][0] == inspected["xlims"][1]
 
+        inspected.clear()
+        plot_sum.save_figure = inspect_summary_panels
+        try:
+            plot_sum.plot_summary_panels(
+                summary_series,
+                [["freq"], ["temp0", "temp1"], ["power00", "power02"]],
+                output_dir / "plots" / "inspect-throttle.png",
+                "Throttle", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        assert inspected["axes"] == 3
+        assert inspected["ylabels"] == [
+            "Freq (MHz)", "Temp1, Temp2 (degC)", "Power1, Power3 (mW)"
+        ]
+        assert inspected["title"] == "Throttle"
+        assert inspected["legends"] == 1
+        assert inspected["texts"] == []
+
+        temp_series = plot_sum.load_summary_series(summary_path)
+        original_summary_save = plot_sum.save_figure
+        temp_legends = {}
+
+        def inspect_temp_legend(fig, path):
+            temp_legends["labels"] = [
+                text.get_text() for text in fig.legends[0].get_texts()
+            ]
+            temp_legends["title"] = (
+                fig._suptitle.get_text() if fig._suptitle else None
+            )
+            original_summary_save(fig, path)
+
+        plot_sum.save_figure = inspect_temp_legend
+        try:
+            plot_sum.plot_summary(
+                temp_series, ["temp0", "temp1"], [],
+                output_dir / "plots" / "inspect-temp.png", "Temp", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        assert temp_legends["labels"] == ["Temp1", "Temp2"]
+        assert temp_legends["title"] == "Temp"
+
+        many_temps_series = plot_sum.load_summary_series(many_temps_path)
+        many_legends = {}
+
+        def inspect_many_temp_legends(fig, path):
+            many_legends["labels"] = [
+                text.get_text() for text in fig.legends[0].get_texts()
+            ]
+            many_legends["ylabels"] = [
+                axis.get_ylabel() for axis in fig.axes
+            ]
+            many_legends["title"] = (
+                fig._suptitle.get_text() if fig._suptitle else None
+            )
+            original_summary_save(fig, path)
+
+        plot_sum.save_figure = inspect_many_temp_legends
+        try:
+            plot_sum.plot_summary(
+                many_temps_series, all_temps, [],
+                output_dir / "plots" / "inspect-all-temps.png", "Temp", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        assert many_legends["labels"] == [
+            f"Temp{index + 1}" for index in range(16)
+        ]
+        assert many_legends["ylabels"] == ["Value (degC)"]
+        assert many_legends["title"] == "Temp"
+
+        # CPU panels: legend labels, line styles, and elapsed alignment.
         cpu_before = plot_cpu.load_cpu_series(cpu_path)
         cpu_after = plot_cpu.load_cpu_series(later_cpu)
-        comparison_lines = {}
+        cpu_lines = {}
+        original_cpu_save = plot_cpu.save_figure
 
-        def capture_cpu_lines(fig, path):
+        def inspect_cpu_panels(fig, path):
+            cpu_lines["axes"] = len(fig.axes)
+            cpu_lines["ylabels"] = [axis.get_ylabel() for axis in fig.axes]
+            cpu_lines["title"] = (
+                fig._suptitle.get_text() if fig._suptitle else None
+            )
+            cpu_lines["legend"] = [
+                text.get_text() for text in fig.legends[0].get_texts()
+            ]
+            cpu_lines["labels"] = {}
             for axis in fig.axes:
                 for line in axis.lines:
-                    comparison_lines[line.get_label()] = line
+                    cpu_lines["labels"][line.get_label()] = line
+            cpu_lines["xlabel"] = fig.axes[-1].get_xlabel()
+            cpu_lines["texts"] = [
+                text.get_text() for axis in fig.axes for text in axis.texts
+            ]
             original_cpu_save(fig, path)
 
-        plot_cpu.save_figure = capture_cpu_lines
+        plot_cpu.save_figure = inspect_cpu_panels
         try:
             plot_cpu.plot_cpu_comparison(
                 [cpu_before, cpu_after], ["before", "after"], [0, 64],
-                "freq", "idle_percent",
-                output_dir / "plots" / "compare-cpu-inspect.svg",
-                "comparison inspection", 1,
+                "busy_percent", "freq",
+                output_dir / "plots" / "inspect-cpu-compare.png",
+                "CPU Busy% vs Freq — comparison", 1,
                 sources=[cpu_path, later_cpu],
             )
         finally:
             plot_cpu.save_figure = original_cpu_save
-        expected_cpu_labels = {
-            f"{label}:cpu{cpu}:{field}"
-            for cpu in (0, 64)
-            for label in ("before", "after")
-            for field in ("freq", "idle_percent")
+        assert cpu_lines["axes"] == 2
+        assert cpu_lines["ylabels"] == ["Busy%", "Freq (MHz)"]
+        assert cpu_lines["title"] == "CPU Busy% vs Freq — comparison"
+        assert cpu_lines["xlabel"] == "elapsed time (s)"
+        assert cpu_lines["texts"] == []
+        assert set(cpu_lines["legend"]) == {
+            "before · CPU 0", "after · CPU 0",
+            "before · CPU 64", "after · CPU 64",
         }
-        assert set(comparison_lines) == expected_cpu_labels
-        for cpu in (0, 64):
-            before_freq = comparison_lines[f"before:cpu{cpu}:freq"]
-            after_freq = comparison_lines[f"after:cpu{cpu}:freq"]
-            before_idle = comparison_lines[
-                f"before:cpu{cpu}:idle_percent"
-            ]
-            after_idle = comparison_lines[f"after:cpu{cpu}:idle_percent"]
+        for cpu_id in (0, 64):
+            before_busy = cpu_lines["labels"][f"before · CPU {cpu_id} · Busy%"]
+            after_busy = cpu_lines["labels"][f"after · CPU {cpu_id} · Busy%"]
+            before_freq = cpu_lines["labels"][f"before · CPU {cpu_id} · Freq"]
+            after_freq = cpu_lines["labels"][f"after · CPU {cpu_id} · Freq"]
+            assert before_busy.get_color() == after_busy.get_color()
             assert before_freq.get_color() == after_freq.get_color()
-            assert before_idle.get_color() == after_idle.get_color()
-            assert before_freq.get_color() == before_idle.get_color()
+            assert before_busy.get_color() == before_freq.get_color()
+            assert before_busy.get_linestyle() == "-"
+            assert after_busy.get_linestyle() == "--"
             assert before_freq.get_linestyle() == "-"
             assert after_freq.get_linestyle() == "--"
-            assert before_idle.get_linestyle() == "-"
-            assert after_idle.get_linestyle() == "--"
-            assert before_freq.get_alpha() is None
-            assert after_freq.get_alpha() is None
-            assert before_idle.get_alpha() == 0.65
-            assert after_idle.get_alpha() == 0.65
+            assert before_busy.get_alpha() is None
+            assert before_busy.get_linewidth() == 1.8
             assert before_freq.get_linewidth() == 1.8
-            assert after_freq.get_linewidth() == 1.8
-            assert before_idle.get_linewidth() == 1.6
-            assert after_idle.get_linewidth() == 1.6
-            for line in (
-                before_freq, after_freq, before_idle, after_idle
-            ):
-                assert line.get_marker() == "o"
-                assert line.get_markersize() == 4
         assert (
-            comparison_lines["before:cpu0:freq"].get_color()
-            != comparison_lines["before:cpu64:freq"].get_color()
+            cpu_lines["labels"]["before · CPU 0 · Busy%"].get_color()
+            != cpu_lines["labels"]["before · CPU 64 · Busy%"].get_color()
         )
+        assert list(
+            cpu_lines["labels"]["before · CPU 0 · Busy%"].get_xdata()
+        ) == [0.0, 1.0, 2.0, 3.0]
+        assert comparison_line_style(0) == "-"
+        assert comparison_line_style(1) == "--"
+        assert comparison_line_style(4) == "-"
 
-        # A zero-span first input must not pin the comparison axis to that
-        # input alone; all overlay inputs contribute to the plotted range.
-        one_summary_later = output_dir / "one-summary-later.json"
-        one_summary_later.write_text(json.dumps([{
-            "schema_version": 9,
-            "interval": 1,
-            "duration_us": 1_000_000,
-            "timestamp": 1_774_665_660,
-            "timestamp_ns": 1_774_665_660_123_456_789,
-            "timestamp_iso": "2026-03-28T02:41:00.123456789+00:00",
-            "summary": {"freq": 2210.0, "power": 120_100.0, "temp0": 46.0},
-        }]), encoding="utf-8")
-        one_summary_later_series = plot_sum.load_summary_series(
-            one_summary_later
-        )
-        captured_xlim = {}
+        # Summary comparison also aligns by elapsed time and uses one legend.
+        summary_before = plot_sum.load_summary_series(summary_path)
+        summary_after = plot_sum.load_summary_series(later_summary)
+        summary_capture = {}
 
-        def capture_summary_xlim(fig, path):
-            captured_xlim["xlim"] = fig.axes[0].get_xlim()
-            original_save(fig, path)
-
-        plot_sum.save_figure = capture_summary_xlim
-        try:
-            plot_sum.plot_summary_comparison(
-                [one_summary_series, one_summary_later_series],
-                ["first", "later"], ["freq"], [],
-                output_dir / "plots" / "compare-one-summary.svg",
-                "one-sample comparison", 1,
-                sources=[one_summary, one_summary_later],
-            )
-        finally:
-            plot_sum.save_figure = original_save
-        first_x = mdates.date2num(one_summary_series.x_values[0])
-        later_x = mdates.date2num(one_summary_later_series.x_values[0])
-        assert captured_xlim["xlim"][0] <= min(first_x, later_x)
-        assert captured_xlim["xlim"][1] >= max(first_x, later_x)
-
-        one_cpu_later = output_dir / "one-cpu-later.json"
-        one_cpu_later.write_text(json.dumps([{
-            "schema_version": 9,
-            "interval": 1,
-            "duration_us": 1_000_000,
-            "timestamp": 1_774_665_660,
-            "timestamp_ns": 1_774_665_660_123_456_789,
-            "timestamp_iso": "2026-03-28T02:41:00.123456789+00:00",
-            "cpus": [{
-                "cpu": 0, "package": 0, "core": 0, "node": 0,
-                "freq": 2210.0, "busy_percent": 3.0,
-            }],
-        }]), encoding="utf-8")
-        one_cpu_later_series = plot_cpu.load_cpu_series(one_cpu_later)
-        captured_xlim = {}
-
-        def capture_cpu_xlim(fig, path):
-            captured_xlim["xlim"] = fig.axes[0].get_xlim()
-            original_cpu_save(fig, path)
-
-        plot_cpu.save_figure = capture_cpu_xlim
-        try:
-            plot_cpu.plot_cpu_comparison(
-                [one_cpu_series, one_cpu_later_series],
-                ["first", "later"], [0], "busy_percent", None,
-                output_dir / "plots" / "compare-one-cpu.svg",
-                "one-sample CPU comparison", 1,
-                sources=[one_cpu, one_cpu_later],
-            )
-        finally:
-            plot_cpu.save_figure = original_cpu_save
-        first_x = mdates.date2num(one_cpu_series.x_values[0])
-        later_x = mdates.date2num(one_cpu_later_series.x_values[0])
-        assert captured_xlim["xlim"][0] <= min(first_x, later_x)
-        assert captured_xlim["xlim"][1] >= max(first_x, later_x)
-
-        first_sample = plot_sum.SeriesData(
-            x_values=[1], x_label="sample",
-            rows=[{"freq": 2000.0}], numeric_fields=["freq"],
-        )
-        later_sample = plot_sum.SeriesData(
-            x_values=[5], x_label="sample",
-            rows=[{"freq": 2005.0}], numeric_fields=["freq"],
-        )
-        captured_xlim = {}
-        plot_sum.save_figure = capture_summary_xlim
-        try:
-            plot_sum.plot_summary_comparison(
-                [first_sample, later_sample], ["first", "later"],
-                ["freq"], [],
-                output_dir / "plots" / "compare-one-sample-index.svg",
-                "one-sample index comparison", 1,
-            )
-        finally:
-            plot_sum.save_figure = original_save
-        assert captured_xlim["xlim"][0] <= 1
-        assert captured_xlim["xlim"][1] >= 5
-
-        # A comparison input with no numeric data for a field is skipped
-        # instead of drawing an empty legend entry.
-        gap_summary = plot_sum.SeriesData(
-            x_values=one_summary_series.x_values,
-            x_label=one_summary_series.x_label,
-            rows=[{"freq": None}],
-            numeric_fields=[],
-        )
-        gap_lines = {}
-
-        def capture_gap_lines(fig, path):
+        def capture_summary_comparison(fig, path):
+            summary_capture["axes"] = len(fig.axes)
+            summary_capture["xlabel"] = fig.axes[-1].get_xlabel()
+            summary_capture["legend"] = [
+                text.get_text() for text in fig.legends[0].get_texts()
+            ]
+            summary_capture["texts"] = [
+                text.get_text() for axis in fig.axes for text in axis.texts
+            ]
+            summary_capture["lines"] = {}
             for axis in fig.axes:
                 for line in axis.lines:
-                    gap_lines[line.get_label()] = line
-            original_save(fig, path)
+                    summary_capture["lines"][line.get_label()] = line
+            original_summary_save(fig, path)
 
-        plot_sum.save_figure = capture_gap_lines
+        plot_sum.save_figure = capture_summary_comparison
         try:
             plot_sum.plot_summary_comparison(
-                [one_summary_series, gap_summary], ["first", "gap"],
-                ["freq"], [],
-                output_dir / "plots" / "compare-gap.svg",
-                "gap comparison", 1,
+                [summary_before, summary_after], ["before", "after"],
+                ["power00", "power02"], ["temp0"],
+                output_dir / "plots" / "inspect-summary-compare.png",
+                "Power1, Power3 vs Temp1 — comparison", 1,
+                sources=[summary_path, later_summary],
             )
         finally:
-            plot_sum.save_figure = original_save
-        assert "first:freq" in gap_lines
-        assert "gap:freq" not in gap_lines
+            plot_sum.save_figure = original_summary_save
+        assert summary_capture["axes"] == 2
+        assert summary_capture["xlabel"] == "elapsed time (s)"
+        assert set(summary_capture["legend"]) == {
+            "before · Power1", "after · Power1",
+            "before · Power3", "after · Power3",
+            "before · Temp1", "after · Temp1",
+        }
+        assert summary_capture["texts"] == []
+        assert list(
+            summary_capture["lines"]["before · Power1"].get_xdata()
+        ) == [0.0, 1.0, 2.0, 3.0]
+
+        # One-sample and sparse-series behavior remains visible.
+        one_path = output_dir / "one.json"
+        one_path.write_text(json.dumps([{
+            "schema_version": 9,
+            "interval": 1,
+            "duration_us": 1_000_000,
+            "timestamp": base,
+            "timestamp_ns": base * 1_000_000_000,
+            "summary": {"freq": 2200.0},
+        }]), encoding="utf-8")
+        one_series = plot_sum.load_summary_series(one_path)
+        one_xlim = {}
+
+        def capture_one(fig, path):
+            one_xlim["xlim"] = fig.axes[0].get_xlim()
+            one_xlim["markers"] = [
+                line.get_marker() for line in fig.axes[0].lines
+            ]
+            original_summary_save(fig, path)
+
+        plot_sum.save_figure = capture_one
+        try:
+            plot_sum.plot_summary(
+                one_series, ["freq"], [],
+                output_dir / "plots" / "one.png", "Freq", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        expected_xlim = (
+            one_series.x_values[0] - timedelta(seconds=1),
+            one_series.x_values[0] + timedelta(seconds=1),
+        )
+        import matplotlib.dates as mdates
+
+        expected_numbers = mdates.date2num(expected_xlim)
+        assert math.isclose(one_xlim["xlim"][0], expected_numbers[0], abs_tol=1e-6)
+        assert math.isclose(one_xlim["xlim"][1], expected_numbers[1], abs_tol=1e-6)
+        assert one_xlim["markers"] == ["o"]
+
+        count = 12000
+        x_values = list(range(count))
+        frequency = [2200.0] * count
+        frequency[1734], frequency[8657] = 9000.0, -9000.0
+        for index in range(3000, 3050):
+            frequency[index] = math.nan
+        large_series = plot_sum.SeriesData(
+            x_values=x_values, x_label="sample",
+            rows=[{"freq": frequency[index]} for index in range(count)],
+            numeric_fields=["freq"],
+        )
+        decimated = {}
+
+        def inspect_decimated(fig, path):
+            line = fig.axes[0].lines[0]
+            xs = [int(value) for value in line.get_xdata()]
+            ys = list(line.get_ydata())
+            decimated["label"] = line.get_label()
+            decimated["length"] = len(xs)
+            decimated["first"] = xs[0]
+            decimated["last"] = xs[-1]
+            decimated["extrema"] = (
+                xs[xs.index(1734)], xs[xs.index(8657)]
+            )
+            decimated["gap"] = math.isnan(ys[xs.index(3000)])
+            decimated["marker"] = line.get_marker()
+            original_summary_save(fig, path)
+
+        plot_sum.save_figure = inspect_decimated
+        try:
+            plot_sum.plot_summary(
+                large_series, ["freq"], [],
+                output_dir / "plots" / "large.svg", "Freq", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        assert decimated["label"] == "Freq"
+        assert decimated["length"] <= DEFAULT_PLOT_POINTS + 4
+        assert decimated["length"] < count // 2
+        assert decimated["first"] == 0 and decimated["last"] == count - 1
+        assert decimated["extrema"] == (1734, 8657)
+        assert decimated["gap"] is True
+        assert decimated["marker"] in (None, "None")
+
+        # Sample-index single-point axes get a +/-0.5 range as well.
+        plt, _mdates = load_plotting_modules()
+        fig, axis = create_plot_axes(plt, "sample")
+        try:
+            configure_time_axis(axis, [7], None)
+            assert axis.get_xlim() == (6.5, 7.5)
+        finally:
+            plt.close(fig)
 
     print("plot render tests: PASS")
     return 0

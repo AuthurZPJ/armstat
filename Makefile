@@ -63,7 +63,7 @@ SRCS = app/armstat.c app/armstat_cli.c app/command.c app/evidence.c app/probe.c 
 	core/diagnostics.c \
 	core/sample_cache.c core/sampling_deadline.c \
 	platform/cpufreq.c platform/cpuidle.c platform/idle_backend.c \
-	platform/idle_display.c platform/membw.c platform/pmu.c \
+	platform/idle_display.c platform/pmu.c \
 	platform/power.c platform/power_interval.c platform/power_sensor.c \
 	platform/sysfs_util.c platform/sysstat.c platform/topology.c \
 	output/columns.c output/formatter_csv.c output/formatter_json.c \
@@ -175,16 +175,15 @@ analyze:
 install: $(TARGET)
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/armstat
-	install -m 755 scripts/plot_sum.py \
-		$(DESTDIR)$(PREFIX)/bin/armstat-plot-summary
-	install -m 755 scripts/plot_cpu.py \
-		$(DESTDIR)$(PREFIX)/bin/armstat-plot-cpu
+	install -m 755 scripts/plot.py \
+		$(DESTDIR)$(PREFIX)/bin/armstat-plot
 	install -m 755 scripts/armstat_mcp.py \
 		$(DESTDIR)$(PREFIX)/bin/armstat-mcp
 	install -d $(ARMSTAT_DATA_DIR)
 	install -m 644 scripts/plot_utils.py scripts/plot_core.py \
 		scripts/plot_validation.py scripts/plot_cli.py \
 		scripts/plot_render.py scripts/armstat_loader.py \
+		scripts/plot_sum.py scripts/plot_cpu.py scripts/plot_report.py \
 		$(ARMSTAT_DATA_DIR)
 	install -d $(ARMSTAT_DATA_DIR)/schemas
 	install -m 644 schemas/*.json schemas/README.md \
@@ -212,6 +211,8 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-plot-summary
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-plot-cpu
+	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-report
+	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-plot
 	rm -f $(DESTDIR)$(PREFIX)/bin/armstat-mcp
 	rm -rf $(ARMSTAT_DATA_DIR)
 	rm -f $(DESTDIR)$(PREFIX)/share/man/man8/armstat.8
@@ -240,6 +241,8 @@ test: $(TARGET) $(TEST_BINS)
 		python3 $(SRC_DIR)/tests/test_ndjson_runtime.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_loaders.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_render.py
+	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_report.py
+	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_cli.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_csv_streaming.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_target_resources.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/scripts/armstat_mcp.py \

@@ -4,8 +4,7 @@
  *
  * This file delegates to specialized modules:
  *   - power_sensor.c: Sensor discovery and raw reading
- *   - power_interval.c: Interval-based power/energy calculations
- *   - membw.c: Memory bandwidth tracking
+ *   - power_interval.c: Interval-based per-meter power calculations
  *
  * Responsibilities:
  *   - Coordinate between sub-modules
@@ -14,7 +13,6 @@
  * Does NOT handle:
  *   - Sensor scanning (power_sensor.c)
  *   - Power calculations (power_interval.c)
- *   - Memory bandwidth (membw.c)
  */
 
 #include "power.h"
@@ -29,12 +27,8 @@ int init_power(void)
 	if (init_power_sensor_subsystem() < 0)
 		return -1;
 
-	/* Initialize memory bandwidth subsystem */
-	init_mem_bw();
-	reset_mem_bw();
-
-	/* Reset energy counters */
-	reset_energy();
+	/* Reset per-meter power interval state */
+	reset_power_interval();
 
 	return 0;
 }
@@ -46,5 +40,4 @@ void close_power(void)
 {
 	close_power_sensor_subsystem();
 
-	close_mem_bw();
 }

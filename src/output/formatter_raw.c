@@ -188,25 +188,36 @@ static void print_raw_cpuidle(const struct sys_snapshot *snapshot)
 
 static void print_raw_sensors(const struct sys_snapshot *snapshot)
 {
-	const char *device = get_uncore_freq_device_name();
 	const char *temp_policy = get_temp_policy_name();
 	int count = snapshot->temp_count;
 
-	printf("\nMemory read counter (cumulative bytes, not bandwidth)\n");
-	printf("  source: %s\n  memory_read[bytes]: ", raw_string(get_mem_bw_source_path()));
-	print_raw_unsigned(snapshot->counters.mem_bw_counter,
-			   snapshot->counters.mem_bw_valid, 0);
-	printf("\n\nCurrent sensors (collector units)\n");
-	printf("  power_source: %s\n  package_power[mW]: ",
-	       raw_string(get_package_power_source_path()));
-	print_raw_signed(snapshot->package_power_mw, snapshot->package_power_valid, 0);
-	printf("\n  Power is normalized from the hwmon source unit to mW.\n");
-	if (device && *device)
-		printf("  uncore_source: /sys/class/devfreq/%s/cur_freq\n", device);
-	else
-		printf("  uncore_source: -\n");
-	printf("  uncore_frequency[Hz]: ");
-	print_raw_unsigned(snapshot->uncore_freq_hz, snapshot->uncore_freq_valid, 0);
+	printf("\nCurrent sensors (collector units)\n");
+	for (int i = 0; i < MAX_POWER_METERS; i++) {
+		const char *label = get_power_meter_label(i);
+
+		printf("  power_meter_%02d_label: %s\n", i,
+		       label && *label ? label : "-");
+		printf("  power_meter_%02d_source: %s\n", i,
+		       raw_string(get_power_meter_source_path(i)));
+		printf("  power_meter_%02d[mW]: ", i);
+		print_raw_signed(snapshot->power_mw[i],
+				 snapshot->power_valid[i], 0);
+		printf("\n");
+	}
+	printf("  Power is normalized from the hwmon source unit to mW.\n");
+	for (int uid = 0; uid < MAX_UNCORE_FREQS; uid++) {
+		const char *device = get_uncore_freq_device_name_uid(uid);
+
+		if (device && *device)
+			printf("  uncore_source_%02d: /sys/class/devfreq/%s/cur_freq\n",
+			       uid, device);
+		else
+			printf("  uncore_source_%02d: -\n", uid);
+		printf("  uncore_frequency_%02d[Hz]: ", uid);
+		print_raw_unsigned(snapshot->uncore_freq_hz[uid],
+				   snapshot->uncore_freq_valid[uid], 0);
+		printf("\n");
+	}
 	printf("\n  temperature_policy: %s\n", raw_string(temp_policy));
 	if (!count) {
 		printf("  temperature[mC]: -\n");
@@ -220,7 +231,7 @@ static void print_raw_sensors(const struct sys_snapshot *snapshot)
 		char fallback[16];
 
 		if (!label) {
-			snprintf(fallback, sizeof(fallback), "Temp%d", slot);
+			snprintf(fallback, sizeof(fallback), "temp%d", slot + 1);
 			label = fallback;
 		}
 		printf("%6d %-32s ", slot, label);

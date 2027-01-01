@@ -34,6 +34,16 @@
 
 #include <stdint.h>
 
+#if defined(__SIZEOF_INT128__)
+typedef unsigned __int128 field_mask_t;
+#else
+#error "armstat requires a compiler with 128-bit integer support for field masks"
+#endif
+
+#define MAX_FIELDS 128
+#define FIELD_MASK_BIT(index) ((field_mask_t)1 << (index))
+#define FIELD_MASK_ALL (~(field_mask_t)0)
+
 /*
  * Field scope - defines where field data comes from
  */
@@ -60,11 +70,10 @@ enum field_group_mask {
 	FIELD_GROUP_POWER   = 1U << 5,
 	FIELD_GROUP_TEMP    = 1U << 6,
 	FIELD_GROUP_SYSSTAT = 1U << 7,
-	FIELD_GROUP_MEMBW   = 1U << 8,
 	FIELD_GROUP_IPC     = 1U << 9,
-	FIELD_GROUP_ENERGY  = 1U << 10,
 	FIELD_GROUP_FREQ_CONFIG = 1U << 11,
 	FIELD_GROUP_IDLE_USAGE = 1U << 12,
+	FIELD_GROUP_UNCORE  = 1U << 13,
 };
 
 /*
@@ -80,6 +89,8 @@ enum field_series {
 	FIELD_SERIES_IDLE_STATE_RESIDENCY,
 	FIELD_SERIES_IDLE_STATE_USAGE,
 	FIELD_SERIES_SUMMARY_TEMP,
+	FIELD_SERIES_UNCORE_FREQ,
+	FIELD_SERIES_POWER_METER,
 };
 
 static inline int field_series_is_idle_state(enum field_series series)
@@ -159,12 +170,10 @@ extern int show_power;
 extern int show_temp;
 extern int show_pmu;
 extern int show_sysstat;
-extern int show_membw;
 extern int show_package;
 extern int show_core;
 extern int show_numa;
 extern int show_ipc;
-extern int show_energy;
 
 /* Convenience getters for demand-driven sampling decisions. */
 static inline int is_freq_enabled(void)    { return show_freq || show_freq_config; }
@@ -173,8 +182,6 @@ static inline int is_iowait_enabled(void)  { return show_iowait; }
 static inline int is_power_enabled(void)   { return show_power; }
 static inline int is_temp_enabled(void)    { return show_temp; }
 static inline int is_sysstat_enabled(void) { return show_sysstat; }
-static inline int is_energy_enabled(void)  { return show_energy; }
-static inline int is_membw_enabled(void)   { return show_membw; }
 static inline int is_pmu_enabled(void)     { return show_pmu; }
 static inline int is_ipc_enabled(void)     { return show_ipc; }
 
@@ -215,9 +222,9 @@ void set_package_row_hide_override(int hidden);
 int package_row_hide_override_active(void);
 /* Scope bitmask helper for select_common_fields(). */
 #define FIELD_SCOPE_MASK(scope) (1U << (scope))
-/* Add common fields for the given scopes (and optional energy) to the
- * selection; explicit hide overrides still win. */
-void select_common_fields(unsigned int scopes, int include_energy);
+/* Add common fields for the given scopes to the selection; explicit hide
+ * overrides still win. */
+void select_common_fields(unsigned int scopes);
 /* Hide automatic IPC after startup failure; runtime failures retain the layout. */
 void set_ipc_field_availability(int available);
 
@@ -237,15 +244,14 @@ void enable_power(int enable);
 void enable_temp(int enable);
 void enable_pmu(int enable);
 void enable_sysstat(int enable);
-void enable_membw(int enable);
 
 /* Extended columns */
 void enable_numa(int enable);
 void enable_package(int enable);
 void enable_core(int enable);
 void enable_ipc(int enable);
-void enable_energy(int enable);
 void update_temp_field_visibility(void);
+void update_power_field_labels(void);
 
 /* Reset all columns to defaults / clear all */
 void reset_columns(void);
