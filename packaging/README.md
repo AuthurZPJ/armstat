@@ -38,11 +38,12 @@ and `pages/index.html`.
 `workflow_dispatch`. It:
 
 1. Builds the RPM, tarball, and Pages yum repository inside a pinned
-   `openeuler/openeuler:24.03-lts` container on an ARM64 runner.
+   `openeuler/openeuler:24.03-lts` container on an ARM64 runner, with
+   `python3-matplotlib` available for the installed plotting smoke test.
 2. Installs the built RPM with `yum install` in that openEuler 24.03 LTS
-   environment (so `python3-matplotlib` is pulled in as a dependency) and runs
-   `packaging/verify-installed.sh` (version, `--list -f json`, `armstat-plot`
-   PNG/box/report rendering).
+   environment and runs `packaging/verify-installed.sh` (version,
+   `--list -f json`, `armstat-plot` PNG/box/report rendering); it also checks
+   that the RPM metadata declares `python3-matplotlib`.
 3. Extracts the tarball to `/opt`, puts the bundle's `usr/bin` first on `PATH`,
    and runs the same smoke test from the extracted tree.
 4. Publishes the RPM, tarball, and `SHA256SUMS` to the GitHub Release for the
