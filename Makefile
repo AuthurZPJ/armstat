@@ -197,6 +197,9 @@ install: $(TARGET)
 	install -d $(DESTDIR)$(PREFIX)/share/doc/armstat/docs
 	install -m 644 $(DOC_DIR)/REFERENCE.md $(DOC_DIR)/REFERENCE.zh-CN.md \
 		$(DESTDIR)$(PREFIX)/share/doc/armstat/docs
+	install -d $(DESTDIR)$(PREFIX)/share/doc/armstat/packaging
+	install -m 644 packaging/README.md \
+		$(DESTDIR)$(PREFIX)/share/doc/armstat/packaging/README.md
 	# Keep installed documentation links resolvable without duplicating files.
 	ln -sfn ../../armstat/schemas \
 		$(DESTDIR)$(PREFIX)/share/doc/armstat/schemas

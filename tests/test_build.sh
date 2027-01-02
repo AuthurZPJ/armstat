@@ -95,6 +95,7 @@ test -r "$stage_dir/usr/share/doc/armstat/README.md"
 test -r "$stage_dir/usr/share/doc/armstat/README.zh-CN.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.md"
 test -r "$stage_dir/usr/share/doc/armstat/docs/REFERENCE.zh-CN.md"
+test -r "$stage_dir/usr/share/doc/armstat/packaging/README.md"
 python3 - "$stage_dir" <<'PY'
 import re
 import sys
@@ -106,6 +107,7 @@ documents = [
     stage / "usr/share/doc/armstat/README.zh-CN.md",
     stage / "usr/share/doc/armstat/docs/REFERENCE.md",
     stage / "usr/share/doc/armstat/docs/REFERENCE.zh-CN.md",
+    stage / "usr/share/doc/armstat/packaging/README.md",
     stage / "usr/share/armstat/schemas/README.md",
 ]
 link_re = re.compile(r"\]\(([^)]+)\)")
