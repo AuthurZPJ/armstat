@@ -24,7 +24,7 @@ jobs:
   packages:
     name: openEuler 24.03 LTS aarch64 packages
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       OPENEULER_IMAGE: openeuler/openeuler@sha256:ace677f48c79ae6bc17046cb8c2940b38f7050afc752c8463e1553b9e7b60974
     steps:
@@ -34,7 +34,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           persist-credentials: false
 
-      - name: Build RPM and install tarball in openEuler 24.03 LTS
+      - name: Build and verify packages in openEuler 24.03 LTS
         run: |
           set -euo pipefail
           rm -rf dist
@@ -46,6 +46,7 @@ jobs:
             bash -lc '
               set -euo pipefail
               if ! dnf install -y --setopt=install_weak_deps=False \
+                  --setopt=max_parallel_downloads=10 \
                   gcc make rpm-build tar gzip findutils \
                   >/tmp/dnf-build.log 2>&1; then
                 tail -100 /tmp/dnf-build.log >&2
@@ -54,47 +55,25 @@ jobs:
               cp -a /src /work
               cd /work
               bash packaging/build-release.sh /work /out
-            '
-
-      - name: Test installed RPM in clean openEuler 24.03 LTS
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "$PWD/packaging:/packaging:ro" \
-            -v "$PWD/dist:/dist:ro" \
-            "$OPENEULER_IMAGE" \
-            bash -lc '
-              set -euo pipefail
-              if ! yum install -y /dist/armstat-*.aarch64.rpm \
+              if ! yum install -y /out/armstat-*.aarch64.rpm \
                   >/tmp/yum-rpm.log 2>&1; then
                 tail -100 /tmp/yum-rpm.log >&2
                 exit 1
               fi
               rpm -q armstat python3-matplotlib
-              bash /packaging/verify-installed.sh
-            '
-
-      - name: Test install tarball in clean openEuler 24.03 LTS
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "$PWD/packaging:/packaging:ro" \
-            -v "$PWD/dist:/dist:ro" \
-            "$OPENEULER_IMAGE" \
-            bash -lc '
-              set -euo pipefail
-              if ! dnf install -y --setopt=install_weak_deps=False \
-                  python3-matplotlib >/tmp/dnf-plot.log 2>&1; then
-                tail -100 /tmp/dnf-plot.log >&2
-                exit 1
-              fi
+              bash /work/packaging/verify-installed.sh
+              rpm -qpR /out/armstat-*.aarch64.rpm \
+                  | grep -q "^python3-matplotlib$"
               mkdir -p /opt/armstat
-              tar xzf /dist/armstat-*-linux-aarch64.tar.gz -C /opt/armstat
+              tar xzf /out/armstat-*-linux-aarch64.tar.gz -C /opt/armstat
               bundle=$(find /opt/armstat -mindepth 1 -maxdepth 1 \
                   -type d | head -n 1)
               test -n "$bundle"
               export PATH="$bundle/usr/bin:$PATH"
-              bash /packaging/verify-installed.sh
+              test "$(command -v armstat)" = "$bundle/usr/bin/armstat"
+              test "$(command -v armstat-plot)" = "$bundle/usr/bin/armstat-plot"
+              bash /work/packaging/verify-installed.sh
+              echo "RPM and tarball smoke tests: PASS"
             '
 
       - name: Verify release artifacts

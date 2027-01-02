@@ -32,11 +32,12 @@ against `VERSION` and `packaging/armstat.spec`.
 
 1. Builds the RPM and tarball inside a pinned
    `openeuler/openeuler:24.03-lts` container on an ARM64 runner.
-2. Installs the RPM with `yum install` in a fresh openEuler 24.03 LTS container
-   and runs `packaging/verify-installed.sh` (version, `--list -f json`,
-   `armstat-plot` PNG/box/report rendering).
-3. Installs `python3-matplotlib` in another fresh container, extracts the
-   tarball, and runs the same smoke test.
+2. Installs the built RPM with `yum install` in that openEuler 24.03 LTS
+   environment (so `python3-matplotlib` is pulled in as a dependency) and runs
+   `packaging/verify-installed.sh` (version, `--list -f json`, `armstat-plot`
+   PNG/box/report rendering).
+3. Extracts the tarball to `/opt`, puts the bundle's `usr/bin` first on `PATH`,
+   and runs the same smoke test from the extracted tree.
 4. Publishes the two artifacts and `SHA256SUMS` to the GitHub Release for the
    tag.
 
