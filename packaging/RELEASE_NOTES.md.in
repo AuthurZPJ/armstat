@@ -60,7 +60,8 @@ armstat-plot --help
 `yum`/`dnf` resolves `python3` and `python3-matplotlib` from the enabled
 openEuler repositories. The Pages yum repository is not GPG-signed yet, so
 `armstat.repo` sets `gpgcheck=0`; verify against `SHA256SUMS` if required by
-policy.
+policy. The Pages `repo/SHA256SUMS` lists only the RPM published in that
+repository; the `SHA256SUMS` release asset covers both the RPM and tarball.
 
 ## Install from the tarball
 

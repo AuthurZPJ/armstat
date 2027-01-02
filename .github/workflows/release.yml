@@ -94,6 +94,8 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS
+          (cd pages/repo && sha256sum -c SHA256SUMS)
+          ! grep -q '\.tar\.gz' pages/repo/SHA256SUMS
           test -f pages/repo/repodata/repomd.xml
           test -f pages/armstat.repo
           test -f pages/index.html

@@ -51,9 +51,7 @@ rpm_name=$(basename "$rpm_file")
 rm -rf "$pages_dir"
 mkdir -p "$pages_dir/repo"
 cp "$rpm_file" "$pages_dir/repo/$rpm_name"
-if [ -f "$dist_dir/SHA256SUMS" ]; then
-    cp "$dist_dir/SHA256SUMS" "$pages_dir/repo/SHA256SUMS"
-fi
+(cd "$pages_dir/repo" && sha256sum -- "$rpm_name" > SHA256SUMS)
 createrepo_c --database "$pages_dir/repo" >/dev/null
 
 sed "s|@BASEURL@|$base_url|g" "$script_dir/armstat.repo.in" \

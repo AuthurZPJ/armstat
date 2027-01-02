@@ -30,7 +30,8 @@ bash packaging/build-yum-repo.sh "$PWD/dist" "$PWD/dist/pages"
 RPM from the same snapshot, and writes `SHA256SUMS`. The RPM version is checked
 against `VERSION` and `packaging/armstat.spec`. `build-yum-repo.sh` copies the
 RPM into `pages/repo/`, generates `repodata`, and writes `pages/armstat.repo`
-and `pages/index.html`.
+and `pages/index.html`. The Release `SHA256SUMS` covers the RPM and tarball;
+the Pages `repo/SHA256SUMS` lists only the RPM hosted in that repository.
 
 `render_release_notes.py --tag vX.Y.Z --output FILE` validates that the tag is
 exactly `v$(cat VERSION)` and that `packaging/armstat.spec` has the same
