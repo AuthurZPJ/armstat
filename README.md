@@ -49,8 +49,19 @@ See the [reference](docs/REFERENCE.md) for full contracts.
 Prebuilt ARM64 Linux packages are published on the
 [Releases](https://github.com/AuthurZPJ/armstat/releases) page: an openEuler
 24.03 LTS aarch64 RPM (install it with `sudo yum install ./armstat-*.rpm`) and
-a relocatable install tarball. The RPM pulls in `python3-matplotlib`; the
-tarball requires Python 3 and matplotlib for plotting. See
+a relocatable install tarball. For openEuler 24.03 LTS, a
+[GitHub Pages yum repository](https://authurzpj.github.io/armstat/) also lets
+you install by name after adding
+`https://authurzpj.github.io/armstat/armstat.repo`:
+
+```bash
+sudo curl -fsSL -o /etc/yum.repos.d/armstat.repo \
+  https://authurzpj.github.io/armstat/armstat.repo
+sudo yum install -y armstat
+```
+
+The RPM pulls in `python3-matplotlib`; the tarball requires Python 3 and
+matplotlib for plotting. See
 [packaging/README.md](packaging/README.md) for build and repository details.
 
 ## Reading the Output

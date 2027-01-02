@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>armstat yum repository</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+      max-width: 860px;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+    }
+    h1 { margin-bottom: 0.25rem; }
+    .subtitle { color: #6b7280; margin-top: 0; }
+    pre {
+      background: #f3f4f6;
+      border-radius: 6px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .note {
+      border-left: 4px solid #d97706;
+      padding: 0.6rem 0.9rem;
+      background: #fffbeb;
+      color: #374151;
+    }
+    @media (prefers-color-scheme: dark) {
+      pre { background: #1f2937; }
+      .note { background: #292524; color: #e5e7eb; }
+    }
+  </style>
+</head>
+<body>
+  <h1>armstat yum repository</h1>
+  <p class="subtitle">ARM64 Linux performance monitor and plotting tools &middot; version @VERSION@</p>
+
+  <h2>Install on openEuler 24.03 LTS (aarch64)</h2>
+  <pre><code>sudo curl -fsSL -o /etc/yum.repos.d/armstat.repo \
+  https://authurzpj.github.io/armstat/armstat.repo
+sudo yum install -y armstat
+armstat --version
+armstat-plot --help</code></pre>
+
+  <p>The RPM declares <code>python3</code> and <code>python3-matplotlib</code> as
+  dependencies, so <code>yum</code>/<code>dnf</code> installs the plotting
+  dependencies automatically. The repository metadata is available at
+  <a href="@BASEURL@repodata/repomd.xml">@BASEURL@repodata/repomd.xml</a>.</p>
+
+  <div class="note">
+    <strong>Note:</strong> this yum repository is not GPG-signed yet, and the
+    <code>armstat.repo</code> file sets <code>gpgcheck=0</code>. The RPM targets
+    openEuler 24.03 LTS (aarch64). Verify the package matches the release page
+    if your policy requires it.
+  </div>
+
+  <h2>Direct downloads</h2>
+  <ul>
+    <li><a href="armstat.repo">armstat.repo</a> (yum repository definition)</li>
+    <li><a href="repo/@RPM_NAME@">@RPM_NAME@</a></li>
+    <li><a href="repo/SHA256SUMS">SHA256SUMS</a></li>
+    <li><a href="https://github.com/AuthurZPJ/armstat/releases/tag/v@VERSION@">GitHub Release v@VERSION@</a> (RPM, install tarball, checksums)</li>
+  </ul>
+
+  <p>Other compatible ARM64 Linux systems can use the install tarball from the
+  Release page; non-RPM distributions need their own package format.</p>
+</body>
+</html>

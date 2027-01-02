@@ -47,7 +47,7 @@ jobs:
               set -euo pipefail
               if ! dnf install -y --setopt=install_weak_deps=False \
                   --setopt=max_parallel_downloads=10 \
-                  gcc make rpm-build tar gzip findutils \
+                  gcc make rpm-build createrepo_c tar gzip findutils \
                   >/tmp/dnf-build.log 2>&1; then
                 tail -100 /tmp/dnf-build.log >&2
                 exit 1
@@ -55,6 +55,7 @@ jobs:
               cp -a /src /work
               cd /work
               bash packaging/build-release.sh /work /out
+              bash packaging/build-yum-repo.sh /out /out/pages
               if ! yum install -y /out/armstat-*.aarch64.rpm \
                   >/tmp/yum-rpm.log 2>&1; then
                 tail -100 /tmp/yum-rpm.log >&2
@@ -81,7 +82,31 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum -c SHA256SUMS
+          test -f pages/repo/repodata/repomd.xml
+          test -f pages/armstat.repo
+          test -f pages/index.html
           ls -lh
+
+      - name: Publish GitHub Pages yum repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          pages_dir="$PWD/dist/pages"
+          test -f "$pages_dir/index.html"
+          test -f "$pages_dir/repo/repodata/repomd.xml"
+          cd "$pages_dir"
+          git init -q
+          git checkout -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish armstat ${TAG} yum repository"
+          git push --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" \
+            HEAD:gh-pages
 
       - name: Publish GitHub Release
         env:

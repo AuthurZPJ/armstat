@@ -41,8 +41,18 @@ PMU/IPC 通常需要 root 或放宽 `/proc/sys/kernel/perf_event_paranoid`；可
 
 预编译的 ARM64 Linux 包发布在 [Releases](https://github.com/AuthurZPJ/armstat/releases)
 页面：openEuler 24.03 LTS aarch64 RPM（用 `sudo yum install ./armstat-*.rpm` 安装）以及
-可重定位的安装 tar.gz。RPM 会自动安装 `python3-matplotlib`；tar.gz 需要目标机已有 Python 3
-与 matplotlib 才能绘图。构建和仓库说明见 [packaging/README.md](packaging/README.md)。
+可重定位的安装 tar.gz。对于 openEuler 24.03 LTS，还可以使用
+[GitHub Pages yum 源](https://authurzpj.github.io/armstat/)，添加
+`https://authurzpj.github.io/armstat/armstat.repo` 后直接按包名安装：
+
+```bash
+sudo curl -fsSL -o /etc/yum.repos.d/armstat.repo \
+  https://authurzpj.github.io/armstat/armstat.repo
+sudo yum install -y armstat
+```
+
+RPM 会自动安装 `python3-matplotlib`；tar.gz 需要目标机已有 Python 3 与 matplotlib 才能
+绘图。构建和仓库说明见 [packaging/README.md](packaging/README.md)。
 
 ## 如何读输出
 

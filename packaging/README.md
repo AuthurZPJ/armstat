@@ -1,7 +1,7 @@
 # Release packaging
 
-`v1.0.0` publishes two prebuilt installable artifacts for ARM64 Linux, built in
-an openEuler 24.03 LTS (aarch64, glibc 2.38) environment:
+`v1.0.0` publishes prebuilt artifacts for ARM64 Linux, built in an openEuler
+24.03 LTS (aarch64, glibc 2.38) environment:
 
 - `armstat-1.0.0-1.oe2403.aarch64.rpm` — RPM for openEuler 24.03 LTS.
   Installs `armstat`, `armstat-plot`, `armstat-mcp`, shared Python modules,
@@ -12,25 +12,32 @@ an openEuler 24.03 LTS (aarch64, glibc 2.38) environment:
   installed separately for plotting.
 - `SHA256SUMS` — checksums for both files.
 
+The RPM and `createrepo_c` metadata are also published as a GitHub Pages yum
+repository at <https://authurzpj.github.io/armstat/repo/>, with the repo
+definition at <https://authurzpj.github.io/armstat/armstat.repo>.
+
 ## Build locally
 
 Run on aarch64 Linux (openEuler 24.03 LTS or compatible):
 
 ```bash
-dnf install -y gcc make rpm-build tar gzip findutils
+dnf install -y gcc make rpm-build createrepo_c tar gzip findutils
 bash packaging/build-release.sh "$PWD" "$PWD/dist"
+bash packaging/build-yum-repo.sh "$PWD/dist" "$PWD/dist/pages"
 ```
 
-The script creates a source snapshot, builds the install tarball, builds the
+`build-release.sh` creates a source snapshot, builds the install tarball and
 RPM from the same snapshot, and writes `SHA256SUMS`. The RPM version is checked
-against `VERSION` and `packaging/armstat.spec`.
+against `VERSION` and `packaging/armstat.spec`. `build-yum-repo.sh` copies the
+RPM into `pages/repo/`, generates `repodata`, and writes `pages/armstat.repo`
+and `pages/index.html`.
 
 ## CI and GitHub Release
 
 `.github/workflows/release.yml` runs on `v*` tag pushes and on manual
 `workflow_dispatch`. It:
 
-1. Builds the RPM and tarball inside a pinned
+1. Builds the RPM, tarball, and Pages yum repository inside a pinned
    `openeuler/openeuler:24.03-lts` container on an ARM64 runner.
 2. Installs the built RPM with `yum install` in that openEuler 24.03 LTS
    environment (so `python3-matplotlib` is pulled in as a dependency) and runs
@@ -38,16 +45,27 @@ against `VERSION` and `packaging/armstat.spec`.
    PNG/box/report rendering).
 3. Extracts the tarball to `/opt`, puts the bundle's `usr/bin` first on `PATH`,
    and runs the same smoke test from the extracted tree.
-4. Publishes the two artifacts and `SHA256SUMS` to the GitHub Release for the
+4. Publishes the RPM, tarball, and `SHA256SUMS` to the GitHub Release for the
    tag.
+5. Force-pushes the generated `pages/` tree to the `gh-pages` branch. GitHub
+   Pages must be enabled once for the repository with source branch `gh-pages`
+   and folder `/`; the published URL is
+   <https://authurzpj.github.io/armstat/>.
 
-## `yum install armstat` by name
+## Install
 
-GitHub Release assets are downloadable files, not a yum repository. To install
-without a path, either configure a yum repository containing the RPM and its
-`repodata` (for example an internal HTTP repository or a GitHub Pages-hosted
-repository), or enable an openEuler/official distribution repository that
-contains the package. Local install remains:
+```bash
+sudo curl -fsSL -o /etc/yum.repos.d/armstat.repo \
+  https://authurzpj.github.io/armstat/armstat.repo
+sudo yum install -y armstat
+armstat --version
+armstat-plot --help
+```
+
+`armstat.repo` uses `baseurl=https://authurzpj.github.io/armstat/repo/` and
+`gpgcheck=0` (the repository is unsigned for now). `yum`/`dnf` resolves
+`python3` and `python3-matplotlib` from the enabled openEuler repositories.
+Local install without a repository also works:
 
 ```bash
 sudo yum install ./armstat-1.0.0-1.oe2403.aarch64.rpm

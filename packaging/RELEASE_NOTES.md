@@ -39,6 +39,24 @@ The RPM is built in an openEuler 24.03 LTS (aarch64, glibc 2.38) environment.
 If the package has not been GPG-signed for the target system, use
 `--nogpgcheck` if policy requires a local signature check.
 
+## Install from the GitHub Pages yum repository (openEuler 24.03 LTS)
+
+The RPM and repository metadata are also published to GitHub Pages:
+<https://authurzpj.github.io/armstat/repo/>.
+
+```sh
+sudo curl -fsSL -o /etc/yum.repos.d/armstat.repo \
+  https://authurzpj.github.io/armstat/armstat.repo
+sudo yum install -y armstat
+armstat --version
+armstat-plot --help
+```
+
+`yum`/`dnf` resolves `python3` and `python3-matplotlib` from the enabled
+openEuler repositories. The Pages yum repository is not GPG-signed yet, so
+`armstat.repo` sets `gpgcheck=0`; verify against `SHA256SUMS` if required by
+policy.
+
 ## Install from the tarball
 
 ```sh
