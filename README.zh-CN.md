@@ -39,6 +39,11 @@ PMU/IPC 通常需要 root 或放宽 `/proc/sys/kernel/perf_event_paranoid`；可
 绘图需要 Python 3 与 matplotlib；采集器和 MCP 适配器不依赖第三方 Python 包。完整契约见
 [综合参考](docs/REFERENCE.zh-CN.md)。
 
+预编译的 ARM64 Linux 包发布在 [Releases](https://github.com/AuthurZPJ/armstat/releases)
+页面：openEuler 24.03 LTS aarch64 RPM（用 `sudo yum install ./armstat-*.rpm` 安装）以及
+可重定位的安装 tar.gz。RPM 会自动安装 `python3-matplotlib`；tar.gz 需要目标机已有 Python 3
+与 matplotlib 才能绘图。构建和仓库说明见 [packaging/README.md](packaging/README.md)。
+
 ## 如何读输出
 
 默认输出常用列，人读顺序固定：

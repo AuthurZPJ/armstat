@@ -46,6 +46,13 @@ An installed build provides `armstat`, `armstat-plot` (`summary`, `cpu`, and
 matplotlib; the collector and MCP adapter have no third-party Python dependency.
 See the [reference](docs/REFERENCE.md) for full contracts.
 
+Prebuilt ARM64 Linux packages are published on the
+[Releases](https://github.com/AuthurZPJ/armstat/releases) page: an openEuler
+24.03 LTS aarch64 RPM (install it with `sudo yum install ./armstat-*.rpm`) and
+a relocatable install tarball. The RPM pulls in `python3-matplotlib`; the
+tarball requires Python 3 and matplotlib for plotting. See
+[packaging/README.md](packaging/README.md) for build and repository details.
+
 ## Reading the Output
 
 Common columns are the default. Human reading order is fixed:
