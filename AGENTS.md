@@ -45,7 +45,7 @@ Start from the owning file and its metadata table. Full ownership is in
 | Probe/list metadata | `probe.h`, `probe.c`, `armstat_cli.c`, `columns.c` | `test_probe_output.c`, `test_probe_schema.py`, schema checks, target tests |
 | Diagnostics/bundles | `diagnostics.c`, `evidence.c`, `armstat.c` | `test_cli_smoke.sh`, target tests, MCP self-test |
 | Export/loader/schema | `src/output/formatter_*`, `armstat_loader.py`, `plot_core.py`, `generate_schemas.py` | `test_plot_loaders.py`, `test_csv_streaming.py`, `make schema-check` |
-| Plot behavior | `plot_core.py`, `plot_validation.py`, `plot_cli.py`, `plot_render.py`, `plot_sum.py`, `plot_cpu.py`, `plot_report.py`, `plot.py` | `test_plot_loaders.py`, `test_plot_render.py`, `test_plot_report.py`, `test_plot_cli.py` |
+| Plot behavior | `plot_core.py`, `plot_validation.py`, `plot_cli.py`, `plot_render.py`, `plot_sum.py`, `plot_cpu.py`, `plot_report.py`, `plot.py` | `test_plot_loaders.py`, `test_plot_render.py`, `test_plot_charts.py`, `test_plot_report.py`, `test_plot_cli.py` |
 
 ## Code and Documentation
 
@@ -127,9 +127,14 @@ Start from the owning file and its metadata table. Full ownership is in
   Keep legacy plot aliases (`power`/`power_mw`/`power(mw)`→`power00`, `temp` literal
   selectable, old CSV normalization) and strict comparisons (identical resolved
   fields). Summary multi-series panels use tab10 colors first, then lighter tab20
-  variants (16 temperature slots stay distinct). HTML reports are static,
-  self-contained, reuse loaders/renderers, and support `-c`, `--last`, time windows,
-  `--probe-json`, `--smooth`. Full contract:
+  variants (16 temperature slots stay distinct). Single-column summary line
+  charts put legends beside each multi-series panel; 6-10 panel grids, panels
+  over 16 series, and CPU/group panels share one legend. `--chart` defaults to `line`;
+  summary adds `box`/`hist`, CPU adds `heatmap`/`bar`/`box`; non-line charts are
+  single-input and reject `--smooth`; heatmaps keep all selected CPUs unless
+  `--top`/`-c` narrows them. HTML reports are static, self-contained, reuse
+  loaders/renderers, embed summary distribution box plots and a CPU heatmap, and
+  support `-c`, `--last`, time windows, `--probe-json`, `--smooth`. Full contract:
   [plotting exports](docs/REFERENCE.md#plotting-exports).
 - **Probe, diagnostics, bundles, MCP.** Probe/list are discovery sidecars; probe is
   open-only and list is static. `--diagnostics=json` emits JSON Lines on stderr with

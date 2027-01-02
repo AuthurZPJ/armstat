@@ -723,8 +723,8 @@ per-CPU 计数；它不同于全局 `/proc/stat` 计数器。
 ## 导出画图
 
 绘图是可选离线分析层：`armstat` 采集/导出，`armstat-plot` 将一份或多份已保存导出转换为
-时间序列图或静态 HTML 报告；不采集实时数据，也不是仪表盘、报告平台或字段浏览器。需要
-Python 3 与 matplotlib，例如：
+时间序列图、分布图、热力图、排名图或静态 HTML 报告；不采集实时数据，也不是仪表盘、报告
+平台或字段浏览器。需要 Python 3 与 matplotlib，例如：
 
 ```bash
 python3 -m venv .venv
@@ -815,6 +815,40 @@ overview/throttle 使用相同槽位。加载器保留 `vdie0`–`vdie3`、`vdie
 `--y total_busy_percent --y2 any_busy_min_percent`。缺失已知字段的采集提示仍指向所需
 `-S`/`-s`/`-p` 选项。
 
+### 图表类型
+
+`--chart` 选择渲染方式。默认 `line` 画上方描述的分层时间序列 panel。非折线图仅支持单输入，
+拒绝非 1 的 `--smooth`，并在自动生成文件名后追加 `__<chart>`；显式 `-o` 路径保持不变。
+`--stats`、`--last`、`--sample-range`、`--start-time`/`--end-time`、`-c/--cpu`、`--top`、
+`--group-by`/`--aggregate`、`--raw-labels`、`-f png|svg|pdf` 仍按下文规则生效。
+
+Summary 图表：
+
+- `box` 在每个解析后的 panel 中为每个字段画箱线图（中位数、四分位距、1.5×IQR 须线、离群点
+  为圆点）。panel 分组与 1–5 / 6–10 布局同折线图，因此同单位字段（例如温度或功耗槽位）共用
+  panel。标题追加 `— distribution` 或 `— distributions`。
+- `hist` 将每个 panel 的字段叠加为共用 bin 边界的直方图，按最大字段样本数使用 8–60 个 bin。
+  标题追加 `— histogram` 或 `— histograms`。叠加直方图在每个 panel 只有一个字段时最清晰；
+  槽位较多（例如全部温度传感器）时 `box` 通常更易读。
+
+CPU 图表：
+
+- `heatmap` 为单个字段画 CPU（或组）× 时间热力图。默认 overview 与 `--preset hotspot` 使用
+  Busy%，Busy% 不可用时用 CPU 覆盖最广的 overview 字段；显式 preset 必须解析为一个字段，
+  `--y`/`--y2` 也只能给一个。与 line/bar/box 不同，热力图不应用自动 top-8 规则：除非用
+  `-c`/`--top`/`--group-by` 收窄，否则显示所有所选 CPU/组。超过 720 个样本的采集每行最多
+  聚合为 720 个时间桶；缺失数据画为灰色。色条标明字段与单位。标题追加 `— heatmap`。
+- `bar` 为单个字段画所选 CPU/组的水平排名：条形长度为平均值，须线跨所选样本的 min–max，
+  行按平均值降序排列。当前排名值仍负责选择 top N（hotspot 与默认 overview 默认 max）。
+  自动 top-8 规则仍生效，标题记录 top 选择并追加 `— ranking`（用 max/last 选 top 时追加
+  `— average ranking`）。`--group-by` 把每组聚合为一条。未给 preset/字段时，
+  `heatmap`/`bar` 选 Busy%（或主 overview 字段），并接受 `--preset hotspot` 作为 Busy%。
+- `box` 为每个解析后的字段 panel 画逐 CPU/组分布；支持多字段（例如 `--preset hotspot` 得到
+  Busy% 与 Freq 两个 panel），遵循自动 top-8 规则，支持 `--group-by`，标题追加
+  `— distribution` 或 `— distributions`。箱体按主字段平均值降序排列。
+
+`--rank-by avg|max|last` 按下文规则选择 top-N 的排名值，不改变 bar/box 的显示顺序。
+
 ### CPU 选择与上限
 
 `-c/--cpu` 接受升序 ID/区间（`0-3`、`0..3`、`0,1,4-7`）。单输入时，独立且不区分大小写的
@@ -827,12 +861,12 @@ overview/throttle 使用相同槽位。加载器保留 `vdie0`–`vdie3`、`vdie
 自动 top-8 选择。`--group-by node|core` 聚合每组所有 CPU；`--aggregate avg|max|min` 默认
 `avg` 且需要 `--group-by`。`--group-by` 与 `--top` 仅单输入。
 
-没有 `-c`、`--top` 或 `--group-by` 时，任何超过 8 个 CPU 的 CPU 图自动选 top 8：默认
-overview 与 hotspot 按主字段 max 排名（overview 在所选 CPU 都有 Busy% 时优先 Busy%，
-否则选 CPU 覆盖最广的可用 overview 字段，并列按字段顺序）；其他图按 avg（或
-`--rank-by`）。标题记录规则。`-c`、`--top`、`--group-by` 可覆盖；
-显式选择/分组可超过 8。估计线数超过 24（实体 × 字段，或对比时 × 输入）时告警；这是警告，
-不是限制。
+没有 `-c`、`--top` 或 `--group-by` 时，任何超过 8 个 CPU 的折线/柱状/箱线 CPU 图自动选
+top 8：默认 overview 与 hotspot 按主字段 max 排名（overview 在所选 CPU 都有 Busy% 时优先
+Busy%，否则选 CPU 覆盖最广的可用 overview 字段，并列按字段顺序）；其他图按 avg（或
+`--rank-by`）。标题记录规则。`-c`、`--top`、`--group-by` 可覆盖；显式选择/分组可超过 8。
+热力图是例外：除非 `--top` 或 `-c` 收窄，否则显示所有所选 CPU/组。折线图估计线数超过 24
+（实体 × 字段，或对比时 × 输入）时告警；这是警告，不是限制。
 
 ### 时间窗口
 
@@ -845,8 +879,10 @@ overview 与 hotspot 按主字段 max 排名（overview 在所选 CPU 都有 Bus
 ### 渲染与标签
 
 标题使用人类可读 label；`--raw-labels` 恢复原始 ID（高级）。轴 label 带单位（`Freq (MHz)`、
-`Busy%`、`Temp1 (degC)`）。单序列 panel 不显示图例；多序列 panel 共享一个图例。CPU/分组
-多 panel 图例每个实体只列一次；panel ylabel 标识字段。每个字段族有自己的 y 轴 label；
+`Busy%`、`Temp1 (degC)`）。单序列 panel 不显示图例。1–5 个 panel 的 Summary 折线图在每个
+多序列 panel 右侧单独放紧凑图例（≤6 条单列，>6 条两列），并加宽图幅以保持绘图区尺寸；同一
+图中的单序列 panel 该侧留空。6–10 panel 网格、单 panel 超过 16 条序列以及 CPU/分组多 panel
+图仍共用一个图例。CPU/分组共享图例每个实体只列一次；panel ylabel 标识字段。每个字段族有自己的 y 轴 label；
 panel 共享 x；没有左右轴提示或图内注记。Summary panel 先使用 10 个深色，第 11–20 个字段
 使用对应浅色，因此 16 个温度槽位颜色互不相同。告警写 stderr。
 
@@ -902,7 +938,7 @@ armstat-plot report evidence/ -o report.html
 ```
 
 报告是单个 HTML 文件，内联 CSS 并嵌入 SVG 图；不启动服务器、不加载外部脚本/样式、不访问
-网络。它复用 summary/CPU 加载器与 overview 渲染器，不采集实时数据。
+网络。它复用 summary/CPU 加载器与图表渲染器，不采集实时数据。
 
 **输入与选项。** `INPUT...` 可以是一个 summary 导出、一个 CPU 导出、一个合并导出或一个
 证据包目录；可同时传一个 summary 和一个 CPU 导出，多个同类导出被拒绝（不支持对比报告）。
@@ -927,15 +963,17 @@ overview 数据时报告以专属错误失败（报告没有 `--preset`/`--y` �
 CPU 型号、内核、拓扑与 CPU 清单。Summary 区包含指标卡片（Uncore、每个功耗表计、Temp
 汇总最大值）、Summary Overview 图（uncore 与 Freq、功耗与 Power、温度与 Temp 共用
 panel）和统计表（样本数、min/avg/max/p95、峰值时刻/值，覆盖每个 overview 字段、uncore
-UID、功耗字段与温度槽位）。CPU 区包含指标卡片、CPU Overview 图和逐 CPU 表（身份及
-`busy_percent`/`freq`/`ipc` 的 avg/max 与 Busy% 峰值）；无 `-c` 且超过 8 个 CPU 时图显示
-主 overview 字段 max 前 8，表列出所有有数据 CPU；图表字段限制为图表 CPU 有数据的字段。
+UID、功耗字段与温度槽位），以及同一 overview panel 的 Summary 分布箱线图。CPU 区包含指标
+卡片、CPU Overview 图、主 overview 字段（有 Busy% 时优先）的 CPU 热力图和逐 CPU 表
+（身份及 `busy_percent`/`freq`/`ipc` 的 avg/max 与 Busy% 峰值）；无 `-c` 且超过 8 个 CPU
+时折线图显示主 overview 字段 max 前 8，热力图和表使用所有有数据 CPU，表按主字段 max 排序；
+图表字段限制为图表 CPU 有数据的字段。所选采集较宽时热力图在显示时按时间桶平均。
 告警列出跳过的字段/CPU、图表字段跳过、section 跳过、不完整/中断采集与 `--recover-tail`；
 溯源区列出输入（含 bundle 的 manifest/probe/version 旁文件）、选项、manifest、probe
 （含 uncore 设备、功耗表计、温度 label 与 busy-source 数据）与版本。
 
-图表在渲染时降采样；统计表使用所选窗口内全部样本。报告暂不包含逐 CPU 热力图、拓扑图、对比/
-Delta 区或交互控件。
+图表在渲染时降采样；统计表使用所选窗口内全部样本。报告暂不包含拓扑图、对比/Delta 区或
+交互控件。
 
 ## 构建与验证
 

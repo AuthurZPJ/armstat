@@ -17,6 +17,8 @@ from plot_core import downsample_series, smooth_series
 SUPPORTED_PLOT_SUFFIXES = {".pdf", ".png", ".svg"}
 SPARSE_MARKER_LIMIT = 20
 COMPARISON_LINE_STYLES = ("-", "--", ":", "-.")
+PANEL_LEGEND_GUTTER_INCHES = 3.6
+PANEL_LEGEND_MAX_LABELS = 16
 
 
 def comparison_line_style(input_index: int) -> str:
@@ -262,6 +264,59 @@ def new_panel_axes(x_label: str, panel_count: int):
     return plt, mdates, fig, axes
 
 
+def create_distribution_axes(plt, panel_count: int):
+    """Create non-shared panel axes for distributions and other value charts.
+
+    Unlike the time-series panel grid, value panels may have different x
+    meanings (field categories for box plots, values for histograms), so they
+    must not share x axes.  Layout still matches the 1-5 one-column and 6-10
+    five-row/two-column conventions used by line plots.
+    """
+    if panel_count <= 1:
+        fig, ax = plt.subplots(figsize=(12, 5.5))
+        return fig, [ax]
+
+    if panel_count <= 5:
+        fig, grid = plt.subplots(
+            panel_count, 1,
+            figsize=(12, max(5.0, 2.8 * panel_count + 1.0)),
+        )
+        return fig, list(grid)
+
+    rows = 5
+    fig, grid = plt.subplots(
+        rows, 2,
+        figsize=(18, max(6.0, 3.2 * rows + 0.8)),
+    )
+    right_count = panel_count - 5
+    axes = []
+    for index in range(panel_count):
+        if index < 5:
+            row, column = index, 0
+        else:
+            row, column = index - 5, 1
+        axes.append(grid[row][column])
+    for row in range(right_count, rows):
+        grid[row][1].set_visible(False)
+    return fig, axes
+
+
+def new_distribution_axes(panel_count: int):
+    plt, _mdates = load_plotting_modules()
+    fig, axes = create_distribution_axes(plt, panel_count)
+    return plt, fig, axes
+
+
+def finish_standalone_plot(fig, plt, title: Optional[str],
+                             output_path: Path, save) -> None:
+    """Title, lay out, and write a non-time panel figure."""
+    finalize_figure_layout(fig, [], [], title)
+    try:
+        save(fig, output_path)
+    finally:
+        plt.close(fig)
+
+
 def plot_series_line(ax, handles, labels, x_values, values, smooth_window,
                      *, label, color, linewidth, linestyle="-",
                      alpha: Optional[float] = None) -> None:
@@ -300,15 +355,64 @@ def finish_plot(fig, plt, mdates, ax1, x_values, handles, labels, title,
 def finish_panel_plot(fig, plt, mdates, axes, x_values,
                       panel_handles, panel_labels, title,
                       output_path: Path, save,
-                      strip_field_suffix: bool = False) -> None:
-    """Finish a stacked-panel figure, showing one shared legend when needed.
+                      strip_field_suffix: bool = False,
+                      per_panel_legends: bool = False) -> None:
+    """Finish a stacked-panel figure with per-panel or shared legends.
 
     When panels repeat the same entities with different fields (for example
     CPU Busy% and CPU Freq), ``strip_field_suffix`` lists each entity once;
-    panel y-axis labels identify the field.
+    panel y-axis labels identify the field.  Summary single-column charts use
+    ``per_panel_legends`` so each multi-series panel carries its own legend;
+    CPU charts and very large grids keep one shared legend.
     """
     for axis in axes:
         configure_time_axis(axis, x_values, mdates)
+    multi_series = [
+        (handles, labels)
+        for handles, labels in zip(panel_handles, panel_labels)
+        if len(handles) > 1
+    ]
+    max_labels = max(
+        (len(labels) for _handles, labels in multi_series), default=0
+    )
+    if (
+        per_panel_legends
+        and multi_series
+        and len(axes) <= 5
+        and max_labels <= PANEL_LEGEND_MAX_LABELS
+    ):
+        width, height = fig.get_size_inches()
+        fig.set_size_inches(
+            width + PANEL_LEGEND_GUTTER_INCHES, height, forward=True
+        )
+        plot_right = width / (width + PANEL_LEGEND_GUTTER_INCHES)
+        for axis, handles, labels in zip(
+            axes, panel_handles, panel_labels
+        ):
+            if len(handles) <= 1:
+                continue
+            axis.legend(
+                handles,
+                labels,
+                loc="upper left",
+                bbox_to_anchor=(1.015, 1.0),
+                borderaxespad=0.0,
+                frameon=False,
+                fontsize="x-small" if len(labels) > 8 else "small",
+                ncol=2 if len(labels) > 6 else 1,
+                handlelength=2.2,
+                labelspacing=0.45,
+            )
+        fig.tight_layout(rect=(0, 0, plot_right, 0.94))
+        if title:
+            left = min(axis.get_position().x0 for axis in axes)
+            right = max(axis.get_position().x1 for axis in axes)
+            fig.suptitle(title, x=(left + right) / 2.0, y=0.99)
+        try:
+            save(fig, output_path)
+        finally:
+            plt.close(fig)
+        return
     legend_handles = []
     legend_labels = []
     seen_labels = set()

@@ -183,10 +183,14 @@ armstat -S -f json -o summary.json -i 1 -n 60
 armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
 armstat-plot summary summary.json
 armstat-plot summary summary.json --preset temp
+armstat-plot summary summary.json --preset temp --chart box
+armstat-plot summary summary.json --preset busy --chart hist
 armstat-plot summary summary.json --y power00 --y2 temp0
 armstat-plot summary summary.json --preset throttle --stats
 armstat-plot cpu cpus.csv
 armstat-plot cpu cpus.csv --preset hotspot
+armstat-plot cpu cpus.csv --preset busy --chart heatmap
+armstat-plot cpu cpus.csv --preset busy --chart bar --top 8
 armstat-plot summary before.json after.json --preset freq \
   --label before --label after
 armstat-plot report summary.json cpus.csv -o report.html
@@ -207,6 +211,14 @@ CPU/混合行。都带 `schema_version=9`、区间序号、测量时长与时间
 （`Summary Overview`）；CPU 画可用的 `freq`、`busy_percent` 和 `ipc`
 （`CPU Overview`）。缺失字段跳过并告警。
 
+`--chart` 选择渲染方式：`line`（默认）画时间序列 panel；summary 额外支持 `box`、`hist`
+分布图；CPU 额外支持 `heatmap`（CPU/组 × 时间，默认显示全部所选 CPU）、`bar`（平均值
+排名 + min–max 须线）和 `box`（逐 CPU/组分布）。非折线图仅支持单输入，不使用
+`--smooth`，自动文件名追加图表类型。
+
+1–5 个 panel 的 Summary 折线图在每个多序列 panel 旁单独显示图例；单序列 panel 不显示图例。
+6–10 panel 网格、单 panel 超过 16 条序列以及 CPU/组图共用一个图例。
+
 汇总 preset：`freq`、`power`、`temp`、`busy`、`ipc`、`throttle`（与 overview 同字段/
 顺序；仅单输入）。CPU preset：`freq`、`busy`、`ipc`、`hotspot`（Busy%+Freq，按 max
 Busy% 取前 8；仅单输入）。`power`/`temp` 画所有可用数值槽位，label 为 `Power1`–
@@ -219,8 +231,9 @@ Busy% 取前 8；仅单输入）。`power`/`temp` 画所有可用数值槽位，
 ### HTML 报告
 
 `armstat-plot report` 从已保存导出或证据包生成静态、自包含的 HTML 报告，内嵌
-Summary/CPU Overview SVG 图、指标卡片（含 Uncore、每个功耗表计与 Temp）、统计表、
-逐 CPU 统计、告警和溯源信息。不需要服务器、外部脚本或网络。支持一个 summary 导出加一个
+Summary/CPU Overview SVG 图、Summary 分布箱线图、CPU 热力图、指标卡片（含 Uncore、每个
+功耗表计与 Temp）、统计表、逐 CPU 统计、告警和溯源信息。不需要服务器、外部脚本或网络。
+支持一个 summary 导出加一个
 CPU 导出，或一个合并导出；不支持对比报告。`--last`、`--sample-range`、`--start-time`/
 `--end-time`、`-c/--cpu`、`--probe-json`、`--smooth` 可过滤或标注报告。详见
 [HTML 报告](docs/REFERENCE.zh-CN.md#html-报告)。输入必须带一致的逐样本 scope；没有默认

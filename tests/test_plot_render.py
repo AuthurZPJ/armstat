@@ -357,6 +357,14 @@ def main() -> int:
                 fig._suptitle.get_text() if fig._suptitle else None
             )
             inspected["legends"] = len(fig.legends)
+            inspected["axis_legends"] = [
+                [
+                    text.get_text()
+                    for text in axis.get_legend().get_texts()
+                ] if axis.get_legend() else []
+                for axis in fig.axes
+            ]
+            inspected["width"] = fig.get_size_inches()[0]
             inspected["texts"] = [
                 text.get_text() for axis in fig.axes for text in axis.texts
             ]
@@ -376,6 +384,8 @@ def main() -> int:
         assert inspected["ylabels"] == ["Freq (MHz)", "Temp1 (degC)"]
         assert inspected["title"] == "Freq vs Temp1"
         assert inspected["legends"] == 0
+        assert inspected["axis_legends"] == [[], []]
+        assert inspected["width"] == 12.0
         assert inspected["texts"] == []
         assert inspected["xlims"][0] == inspected["xlims"][1]
 
@@ -395,7 +405,13 @@ def main() -> int:
             "Freq (MHz)", "Temp1, Temp2 (degC)", "Power1, Power3 (mW)"
         ]
         assert inspected["title"] == "Throttle"
-        assert inspected["legends"] == 1
+        # Each multi-series panel carries its own legend; single-series panels
+        # do not, and there is no figure-level shared legend.
+        assert inspected["legends"] == 0
+        assert inspected["axis_legends"] == [
+            [], ["Temp1", "Temp2"], ["Power1", "Power3"],
+        ]
+        assert inspected["width"] > 12.0
         assert inspected["texts"] == []
 
         temp_series = plot_sum.load_summary_series(summary_path)
@@ -403,9 +419,11 @@ def main() -> int:
         temp_legends = {}
 
         def inspect_temp_legend(fig, path):
+            legend = fig.axes[0].get_legend()
             temp_legends["labels"] = [
-                text.get_text() for text in fig.legends[0].get_texts()
+                text.get_text() for text in legend.get_texts()
             ]
+            temp_legends["figure_legends"] = len(fig.legends)
             temp_legends["title"] = (
                 fig._suptitle.get_text() if fig._suptitle else None
             )
@@ -420,15 +438,18 @@ def main() -> int:
         finally:
             plot_sum.save_figure = original_summary_save
         assert temp_legends["labels"] == ["Temp1", "Temp2"]
+        assert temp_legends["figure_legends"] == 0
         assert temp_legends["title"] == "Temp"
 
         many_temps_series = plot_sum.load_summary_series(many_temps_path)
         many_legends = {}
 
         def inspect_many_temp_legends(fig, path):
+            legend = fig.axes[0].get_legend()
             many_legends["labels"] = [
-                text.get_text() for text in fig.legends[0].get_texts()
+                text.get_text() for text in legend.get_texts()
             ]
+            many_legends["figure_legends"] = len(fig.legends)
             many_legends["colors"] = [
                 line.get_color() for line in fig.axes[0].lines
             ]
@@ -451,6 +472,7 @@ def main() -> int:
         assert many_legends["labels"] == [
             f"Temp{index + 1}" for index in range(16)
         ]
+        assert many_legends["figure_legends"] == 0
         assert len(many_legends["colors"]) == 16
         assert len(set(many_legends["colors"])) == 16
         plt, _mdates = load_plotting_modules()
@@ -532,7 +554,8 @@ def main() -> int:
         assert comparison_line_style(1) == "--"
         assert comparison_line_style(4) == "-"
 
-        # Summary comparison also aligns by elapsed time and uses one legend.
+        # Summary comparison also aligns by elapsed time and uses per-panel
+        # legends.
         summary_before = plot_sum.load_summary_series(summary_path)
         summary_after = plot_sum.load_summary_series(later_summary)
         summary_capture = {}
@@ -540,8 +563,18 @@ def main() -> int:
         def capture_summary_comparison(fig, path):
             summary_capture["axes"] = len(fig.axes)
             summary_capture["xlabel"] = fig.axes[-1].get_xlabel()
+            summary_capture["figure_legends"] = len(fig.legends)
+            summary_capture["axis_legends"] = [
+                [
+                    text.get_text()
+                    for text in axis.get_legend().get_texts()
+                ] if axis.get_legend() else []
+                for axis in fig.axes
+            ]
             summary_capture["legend"] = [
-                text.get_text() for text in fig.legends[0].get_texts()
+                label
+                for labels in summary_capture["axis_legends"]
+                for label in labels
             ]
             summary_capture["texts"] = [
                 text.get_text() for axis in fig.axes for text in axis.texts
@@ -565,6 +598,10 @@ def main() -> int:
             plot_sum.save_figure = original_summary_save
         assert summary_capture["axes"] == 2
         assert summary_capture["xlabel"] == "elapsed time (s)"
+        assert summary_capture["figure_legends"] == 0
+        assert [len(labels) for labels in summary_capture["axis_legends"]] == [
+            4, 2,
+        ]
         assert set(summary_capture["legend"]) == {
             "before · Power1", "after · Power1",
             "before · Power3", "after · Power3",
@@ -574,6 +611,35 @@ def main() -> int:
         assert list(
             summary_capture["lines"]["before · Power1"].get_xdata()
         ) == [0.0, 1.0, 2.0, 3.0]
+
+        # A 6-10 panel grid falls back to one shared legend instead of
+        # squeezing per-panel legends into a two-column layout.
+        grid_capture = {}
+
+        def inspect_grid_legend(fig, path):
+            grid_capture["figure_legends"] = len(fig.legends)
+            grid_capture["axis_legends"] = [
+                len(axis.get_legend().get_texts())
+                if axis.get_legend() else 0
+                for axis in fig.axes
+            ]
+            grid_capture["width"] = fig.get_size_inches()[0]
+            original_summary_save(fig, path)
+
+        plot_sum.save_figure = inspect_grid_legend
+        try:
+            plot_sum.plot_summary_panels(
+                summary_series,
+                [["freq", "temp0"]] + [["temp0"]] * 5,
+                output_dir / "plots" / "inspect-grid.png", "Grid", 1,
+            )
+        finally:
+            plot_sum.save_figure = original_summary_save
+        assert grid_capture["figure_legends"] == 1
+        # The 5x2 grid creates ten axes; unused right axes stay hidden.
+        assert len(grid_capture["axis_legends"]) == 10
+        assert all(count == 0 for count in grid_capture["axis_legends"])
+        assert grid_capture["width"] == 18.0
 
         # One-sample and sparse-series behavior remains visible.
         one_path = output_dir / "one.json"

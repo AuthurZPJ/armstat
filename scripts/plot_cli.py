@@ -263,6 +263,16 @@ def add_metric_output_arguments(parser: argparse.ArgumentParser,
                         help=f"List numeric {field_kind} fields available in the single input and exit")
 
 
+def add_chart_argument(parser: argparse.ArgumentParser,
+                       choices: Sequence[str],
+                       description: str) -> None:
+    parser.add_argument(
+        "--chart", choices=tuple(choices), type=casefold_choice,
+        default="line",
+        help=f"Chart type: {description}. Default: line.",
+    )
+
+
 def validate_common_plot_options(args) -> None:
     if args.preset and requested_y_fields(args):
         raise SystemExit(
@@ -274,6 +284,12 @@ def validate_common_plot_options(args) -> None:
         )
     if args.smooth <= 0:
         raise SystemExit("--smooth must be a positive integer.")
+    chart = getattr(args, "chart", "line")
+    if chart != "line" and args.smooth != 1:
+        raise SystemExit(
+            f"--smooth is only supported with --chart line "
+            f"(got --chart {chart})."
+        )
 
 
 def require_plot_field(args, presets: Sequence[str] = ()) -> None:

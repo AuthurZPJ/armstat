@@ -206,10 +206,14 @@ armstat -S -f json -o summary.json -i 1 -n 60
 armstat --with-cpu -f csv -o cpus.csv -i 1 -n 60
 armstat-plot summary summary.json
 armstat-plot summary summary.json --preset temp
+armstat-plot summary summary.json --preset temp --chart box
+armstat-plot summary summary.json --preset busy --chart hist
 armstat-plot summary summary.json --y power00 --y2 temp0
 armstat-plot summary summary.json --preset throttle --stats
 armstat-plot cpu cpus.csv
 armstat-plot cpu cpus.csv --preset hotspot
+armstat-plot cpu cpus.csv --preset busy --chart heatmap
+armstat-plot cpu cpus.csv --preset busy --chart bar --top 8
 armstat-plot summary before.json after.json --preset freq \
   --label before --label after
 armstat-plot report summary.json cpus.csv -o report.html
@@ -235,6 +239,17 @@ and `busy_percent` (`Summary Overview`); CPU plots available `freq`,
 `busy_percent`, and `ipc` (`CPU Overview`). Missing fields are skipped with a
 warning.
 
+`--chart` selects the rendering: `line` (default) draws time-series panels;
+summary also supports `box` and `hist` distributions; CPU also supports
+`heatmap` (CPU/group × time, all selected CPUs by default), `bar` (average
+ranking with min–max whiskers), and `box` (per-CPU/group distributions).
+Non-line charts are single-input, do not use `--smooth`, and append the chart
+name to auto-generated file names.
+
+Summary line charts with 1–5 panels place a legend beside each multi-series
+panel; single-series panels omit legends. A 6–10 panel grid, panels with more
+than 16 series, and CPU/group charts keep one shared legend.
+
 Summary presets: `freq`, `power`, `temp`, `busy`, `ipc`, and `throttle` (same
 fields/order as the overview; single input). CPU presets: `freq`, `busy`, `ipc`,
 and `hotspot` (Busy%+Freq, top 8 by max Busy%; single input). `power` and `temp`
@@ -250,10 +265,11 @@ elapsed or wall alignment, at most 4 inputs and 8 common CPUs). Full plotting ru
 ### HTML Reports
 
 `armstat-plot report` builds a static, self-contained HTML report from saved
-exports or an evidence bundle. It embeds Summary/CPU Overview SVG charts, metric
-cards (including Uncore, per-power, and Temp), statistics tables, per-CPU
-statistics, warnings, and provenance. No server, external scripts, or network is
-used. Pass one summary export and one CPU export, or one combined export; comparison
+exports or an evidence bundle. It embeds Summary/CPU Overview SVG charts,
+Summary distribution box plots, a CPU heatmap, metric cards (including Uncore,
+per-power, and Temp), statistics tables, per-CPU statistics, warnings, and
+provenance. No server, external scripts, or network is used. Pass one summary
+export and one CPU export, or one combined export; comparison
 reports are not supported. `--last`, `--sample-range`, `--start-time`/`--end-time`,
 `-c/--cpu`, `--probe-json`, and `--smooth` filter or annotate the report. See
 [HTML reports](docs/REFERENCE.md#html-reports). Inputs must have consistent

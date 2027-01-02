@@ -15,6 +15,7 @@ JSON carries real timestamps. CSV exports now include `timestamp` and
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -36,6 +37,7 @@ from armstat_loader import (  # noqa: E402
     resolve_field_name,
 )
 from plot_cli import (  # noqa: E402
+    add_chart_argument,
     add_help_alias,
     add_label_and_recovery_arguments,
     add_metric_output_arguments,
@@ -65,7 +67,9 @@ from plot_core import (  # noqa: E402
 )
 from plot_render import (  # noqa: E402
     comparison_line_style,
+    finish_standalone_plot,
     finish_panel_plot,
+    new_distribution_axes,
     new_panel_axes,
     plot_series_line,
     save_figure,
@@ -365,13 +369,15 @@ def build_output_path(input_path: Path,
                       output_dir: Optional[Path] = None,
                       extension: str = "png",
                       *,
-                      panels: Optional[Sequence[Sequence[str]]] = None) -> Path:
+                      panels: Optional[Sequence[Sequence[str]]] = None,
+                      chart: str = "line") -> Path:
     safe = (
         summary_panels_metric_label(panels, preset)
         if panels is not None
         else summary_metric_label(left_fields, right_fields, preset)
     )
-    filename = f"{input_path.stem}__{safe}.{extension}"
+    chart_suffix = f"__{chart}" if chart and chart != "line" else ""
+    filename = f"{input_path.stem}__{safe}{chart_suffix}.{extension}"
     if output_dir is not None:
         return output_dir / filename
     return input_path.with_name(filename)
@@ -440,6 +446,7 @@ def plot_summary_panels(
     finish_panel_plot(
         fig, plt, mdates, axes, series.x_values,
         panel_handles, panel_labels, title, output_path, save_figure,
+        per_panel_legends=True,
     )
 
 
@@ -460,6 +467,154 @@ def plot_summary(
     plot_summary_panels(
         series, panels, output_path, title, smooth_window,
         input_label=input_label, raw_labels=raw_labels,
+    )
+
+
+def _summary_finite_values(series: SeriesData,
+                           field: str) -> List[float]:
+    return [
+        value for value in extract_series(series.rows, field)
+        if math.isfinite(value)
+    ]
+
+
+def plot_summary_box_panels(
+    series: SeriesData,
+    panels: Sequence[Sequence[str]],
+    output_path: Path,
+    title: Optional[str],
+    *,
+    input_label: Optional[str] = None,
+    raw_labels: bool = False,
+) -> None:
+    """Draw one box-and-whisker distribution per field in each panel."""
+    fields_by_panel = [list(fields) for fields in panels if fields]
+    if not fields_by_panel:
+        raise ValueError("At least one panel with fields is required.")
+    plt, fig, axes = new_distribution_axes(len(fields_by_panel))
+    color_cycle = summary_color_cycle(plt)
+    for axis, fields in zip(axes, fields_by_panel):
+        positions: List[int] = []
+        labels: List[str] = []
+        datasets: List[List[float]] = []
+        for field in fields:
+            values = _summary_finite_values(series, field)
+            if not values:
+                continue
+            positions.append(len(datasets) + 1)
+            labels.append(summary_series_display_label(
+                input_label, field, raw_labels=raw_labels
+            ))
+            datasets.append(values)
+        if not datasets:
+            axis.text(
+                0.5, 0.5, "No numeric data",
+                ha="center", va="center", transform=axis.transAxes,
+                color="#6b7280",
+            )
+            axis.set_ylabel(field_axis_label(fields, raw_labels=raw_labels))
+            continue
+        box = axis.boxplot(
+            datasets,
+            positions=positions,
+            widths=0.55,
+            patch_artist=True,
+            showfliers=True,
+            flierprops={
+                "marker": ".",
+                "markersize": 2.5,
+                "alpha": 0.45,
+                "linestyle": "none",
+            },
+            medianprops={"color": "#111827", "linewidth": 1.4},
+            whiskerprops={"color": "#4b5563"},
+            capprops={"color": "#4b5563"},
+            boxprops={"edgecolor": "#374151"},
+        )
+        for index, patch in enumerate(box["boxes"]):
+            patch.set_facecolor(color_cycle[index % len(color_cycle)])
+            patch.set_alpha(0.65)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(
+            labels,
+            rotation=30 if len(labels) > 1 else 0,
+            ha="right" if len(labels) > 1 else "center",
+            fontsize="small" if len(labels) > 8 else "medium",
+        )
+        axis.set_ylabel(field_axis_label(fields, raw_labels=raw_labels))
+        axis.grid(True, axis="y", linestyle="--", alpha=0.35)
+        axis.set_axisbelow(True)
+    finish_standalone_plot(
+        fig, plt, title or "Summary distributions", output_path, save_figure
+    )
+
+
+def plot_summary_hist_panels(
+    series: SeriesData,
+    panels: Sequence[Sequence[str]],
+    output_path: Path,
+    title: Optional[str],
+    *,
+    input_label: Optional[str] = None,
+    raw_labels: bool = False,
+) -> None:
+    """Draw overlapped histograms for the fields sharing each panel."""
+    fields_by_panel = [list(fields) for fields in panels if fields]
+    if not fields_by_panel:
+        raise ValueError("At least one panel with fields is required.")
+    plt, fig, axes = new_distribution_axes(len(fields_by_panel))
+    color_cycle = summary_color_cycle(plt)
+    for axis, fields in zip(axes, fields_by_panel):
+        labels: List[str] = []
+        datasets: List[List[float]] = []
+        for field in fields:
+            values = _summary_finite_values(series, field)
+            if not values:
+                continue
+            labels.append(summary_series_display_label(
+                input_label, field, raw_labels=raw_labels
+            ))
+            datasets.append(values)
+        if not datasets:
+            axis.text(
+                0.5, 0.5, "No numeric data",
+                ha="center", va="center", transform=axis.transAxes,
+                color="#6b7280",
+            )
+            continue
+        combined = [value for values in datasets for value in values]
+        low, high = min(combined), max(combined)
+        if low == high:
+            low, high = low - 0.5, high + 0.5
+        largest = max(len(values) for values in datasets)
+        bins = min(60, max(8, int(math.sqrt(largest))))
+        colors = [
+            color_cycle[index % len(color_cycle)]
+            for index in range(len(datasets))
+        ]
+        axis.hist(
+            datasets,
+            bins=bins,
+            range=(low, high),
+            color=colors,
+            alpha=0.45,
+            label=labels if len(labels) > 1 else None,
+            edgecolor="white",
+            linewidth=0.4,
+        )
+        axis.set_xlabel(field_axis_label(fields, raw_labels=raw_labels))
+        axis.set_ylabel("Samples")
+        axis.grid(True, axis="y", linestyle="--", alpha=0.35)
+        axis.set_axisbelow(True)
+        if len(labels) > 1:
+            axis.legend(
+                loc="best",
+                frameon=False,
+                fontsize="x-small" if len(labels) > 8 else "small",
+                ncol=min(4, len(labels)),
+            )
+    finish_standalone_plot(
+        fig, plt, title or "Summary distributions", output_path, save_figure
     )
 
 
@@ -514,6 +669,7 @@ def plot_summary_comparison_panels(
     finish_panel_plot(
         fig, plt, mdates, axes, comparison_x,
         panel_handles, panel_labels, title, output_path, save_figure,
+        per_panel_legends=True,
     )
 
 
@@ -547,6 +703,8 @@ Common tasks:
   armstat-plot summary summary.json --y power00 --y2 temp0
   armstat-plot summary summary.json --y1 freq --y2 power00 --y3 temp0 \\
       --y4 ipc --y5 busy_percent
+  armstat-plot summary summary.json --preset busy --chart box
+  armstat-plot summary summary.json --preset temp --chart hist
   armstat-plot summary summary.json --last 5
   armstat-plot summary summary.json --list-fields
 
@@ -556,7 +714,8 @@ uncore00..uncore03 are grouped into the Freq panel in UID order and available
 numeric power00..power05 are grouped into the Power panel in sensor order.
 --y/--y1 selects the first panel and --y2..--y10 add up to nine more panels
 (ten total; 6-10 panels use two columns of up to five). Legends use
-human-readable names. Advanced:
+human-readable names; 1-5 panel charts put a legend beside each multi-series
+panel, while 6-10 panel grids share one legend. Advanced:
 --raw-labels restores raw field IDs for machine-oriented workflows.
 
 Preset captures:
@@ -570,6 +729,11 @@ Preset captures:
   Temperature is a summary-only field; CPU rows never carry temperature.
 
 Extensions (optional):
+  --chart line|box|hist    line (default) draws time-series panels; box draws
+                           box-and-whisker distributions per field; hist draws
+                           overlapped histograms for the fields in each panel.
+                           Non-line charts support one input only and do not
+                           use --smooth.
   --stats                  Print min/avg/max/p95 and peak time.
   --raw-labels             Restore raw machine field IDs (advanced).
   Multiple INPUTs          Compare captures: strict field matching, default
@@ -596,10 +760,10 @@ Time window:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Plot one armstat summary export as stacked time-series panels. "
-            "JSON, NDJSON, and current CSV exports carry timestamps. With no "
-            "--preset/--y, the available Freq/Uncore/Power/Temp/IPC/Busy% "
-            "overview is plotted."
+            "Plot one armstat summary export as time-series panels, box "
+            "plots, or histograms. JSON, NDJSON, and current CSV exports "
+            "carry timestamps. With no --preset/--y, the available "
+            "Freq/Uncore/Power/Temp/IPC/Busy% overview is plotted."
         ),
         epilog=SUMMARY_HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -617,6 +781,11 @@ def parse_args() -> argparse.Namespace:
         "freq, power, temp, busy, ipc, or throttle",
         value_type=casefold_choice,
     )
+    add_chart_argument(
+        parser, ("line", "box", "hist"),
+        "line (time-series panels, default), box (box-and-whisker distribution "
+        "per field), or hist (histogram per field)",
+    )
     add_metric_output_arguments(parser, "summary")
     add_help_alias(parser)
     return parse_plot_args(parser)
@@ -632,6 +801,12 @@ def _validate_mode_options(args, multiple_inputs):
         raise SystemExit(
             "The 'throttle' preset is single-input only. Plot each capture "
             "separately or use --y/--y2 for a comparison."
+        )
+    chart = getattr(args, "chart", "line")
+    if multiple_inputs and chart != "line":
+        raise SystemExit(
+            f"--chart {chart} only supports a single input; comparison "
+            "plots are line-only. Plot each capture separately."
         )
 
 
@@ -755,6 +930,7 @@ def _resolve_output_path(args, multiple_inputs, input_paths, labels, panels):
         lambda output_dir: build_output_path(
             input_paths[0], left_fields, right_fields,
             preset_label, output_dir, args.format, panels=panels,
+            chart=getattr(args, "chart", "line"),
         ),
     )
 
@@ -762,6 +938,30 @@ def _resolve_output_path(args, multiple_inputs, input_paths, labels, panels):
 def _render_summary(args, multiple_inputs, series_list, labels, input_paths,
                     panels, default_title, output_path):
     raw_labels = getattr(args, "raw_labels", False)
+    chart = getattr(args, "chart", "line")
+    if chart != "line":
+        input_label = labels[0] if args.label is not None else None
+        title = args.title
+        if title is None:
+            total_fields = sum(len(panel) for panel in panels)
+            if chart == "box":
+                noun = (
+                    "distribution" if total_fields == 1
+                    else "distributions"
+                )
+            else:
+                noun = "histogram" if total_fields == 1 else "histograms"
+            title = f"{default_title} — {noun}"
+        renderer = (
+            plot_summary_box_panels if chart == "box"
+            else plot_summary_hist_panels
+        )
+        renderer(
+            series_list[0], panels, output_path,
+            title,
+            input_label=input_label, raw_labels=raw_labels,
+        )
+        return
     if multiple_inputs:
         left_fields = panels[0]
         right_fields = panels[1] if len(panels) > 1 else []

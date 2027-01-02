@@ -578,6 +578,15 @@ hotspot (top 8 by max Busy%). \fB--y\fR/\fB--y1\fR plus
 grid); each field has its own x-sharing panel, never a second y-axis. Long
 options ignore case and treat '-'/'_' as equivalent; \fB-o\fR writes the
 image, \fB-f\fR selects png/svg/pdf, and preset names are case-insensitive.
+Single-column summary charts place a legend beside each multi-series panel;
+6-10 panel grids, panels over 16 series, and CPU/group panels share one legend.
+\fB--chart\fR selects the rendering: \fBline\fR (default) draws time-series
+panels; summary also accepts \fBbox\fR and \fBhist\fR distributions; CPU also
+accepts \fBheatmap\fR (CPU/group x time for one field; all selected CPUs by
+default), \fBbar\fR (average ranking with min-max whiskers), and \fBbox\fR
+(per-CPU/group distributions). Non-line charts are single-input, reject
+\fB--smooth\fR values other than 1, and append the chart type to auto-generated
+names.
 CPU temperature is summary-only (CPU \fB--preset temp\fR points to
 \fBarmstat-plot summary --preset temp\fR). Legacy plot names and removed
 presets are in the reference; comparisons require identical resolved fields,
@@ -585,8 +594,9 @@ use elapsed or wall alignment, and support at most 4 inputs and 8 common CPUs.
 .PP
 \fBarmstat-plot report\fR reads summary/CPU exports or one evidence bundle and
 writes a static, self-contained HTML report with overview charts, statistics
-tables (including uncore UID, power, and temperature fields), per-CPU
-statistics, warnings, and provenance. No server, external scripts, or network
+tables (including uncore UID, power, and temperature fields), Summary
+distribution box plots, a CPU heatmap, per-CPU statistics, warnings, and
+provenance. No server, external scripts, or network
 resources are used. One summary plus one CPU export, or one combined export,
 is supported; comparison reports are not supported. Options: \fB-c/--cpu\fR,
 \fB--last\fR, \fB--sample-range\fR, \fB--start-time\fR/\fB--end-time\fR,

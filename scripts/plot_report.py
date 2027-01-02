@@ -960,11 +960,22 @@ def _build_summary_section(
             series, panels, output_path, SUMMARY_TITLE, smooth
         )
     )
+    distribution_uri = _svg_data_uri(
+        lambda output_path: plot_sum.plot_summary_box_panels(
+            series, panels, output_path,
+            f"{SUMMARY_TITLE} — distributions",
+        )
+    )
     html_text = (
         '<section class="section" id="summary">'
         "<h2>Summary overview</h2>"
         + _cards_html(_summary_cards(series, fields, stats))
         + _figure_html(data_uri, "Summary overview chart")
+        + "<h3>Distributions</h3>"
+        + _figure_html(distribution_uri, "Summary distributions chart")
+        + '<p class="chart-note">Box plots show the median, interquartile '
+        "range, and 1.5×IQR whiskers for each overview field over the "
+        "selected samples; dots are outliers.</p>"
         + "<h3>Statistics</h3>"
         + _summary_table(fields, stats)
         + "</section>"
@@ -1218,6 +1229,12 @@ def _build_cpu_section(
             extra_fields=chart_fields[2:],
         )
     )
+    heatmap_uri = _svg_data_uri(
+        lambda output_path: plot_cpu.plot_cpu_heatmap(
+            series, data_cpu_ids, {}, None, primary_field, output_path,
+            f"CPU heatmap — {field_display_label(primary_field)}",
+        )
+    )
 
     table_fields = [
         field for field in CPU_TABLE_FIELDS
@@ -1242,21 +1259,29 @@ def _build_cpu_section(
         )
     elif top_note:
         note = (
-            f"Charts show the top {len(chart_cpu_ids)} of "
+            f"The line chart shows the top {len(chart_cpu_ids)} of "
             f"{len(data_cpu_ids)} CPUs by max "
-            f"{field_display_label(primary_field)}; the table lists all "
-            f"{len(data_cpu_ids)} CPUs with data for that field."
+            f"{field_display_label(primary_field)}; the heatmap and table "
+            f"list all {len(data_cpu_ids)} CPUs with data for that field."
         )
     else:
         note = (
             f"Charts and table use {len(data_cpu_ids)} CPU(s)."
         )
+    heatmap_note = (
+        f"Heatmap shows {len(data_cpu_ids)} CPU(s) with data for "
+        f"{field_display_label(primary_field)}; time buckets are averaged "
+        "for display."
+    )
     html_text = (
         '<section class="section" id="cpu">'
         "<h2>CPU overview</h2>"
         + _cards_html(cards)
         + _figure_html(data_uri, "CPU overview chart")
         + f'<p class="chart-note">{_escape(note)}</p>'
+        + "<h3>CPU heatmap</h3>"
+        + _figure_html(heatmap_uri, "CPU heatmap")
+        + f'<p class="chart-note">{_escape(heatmap_note)}</p>'
         + "<h3>Per-CPU statistics</h3>"
         + _cpu_table(
             series, data_cpu_ids, table_fields, primary_field, stats_by_cpu
@@ -1678,9 +1703,10 @@ def parse_args() -> argparse.Namespace:
             "\n"
             "Report contents:\n"
             "  Header metadata, key metric cards, Summary Overview chart and\n"
-            "  statistics (including available uncore UID fields, power\n"
-            "  fields, and temperature slots), CPU Overview\n"
-            "  chart and per-CPU table, warnings, and provenance. CPU charts\n"
+            "  distributions box plots, and statistics (including available\n"
+            "  uncore UID fields, power fields, and temperature slots), CPU\n"
+            "  Overview chart, CPU heatmap, and per-CPU table, warnings, and\n"
+            "  provenance. CPU charts\n"
             "  show the top 8 CPUs by max of the primary\n"
             "  overview field when no -c/--cpu selection is given and more than\n"
             "  8 CPUs are available; the table lists all selected CPUs. A\n"

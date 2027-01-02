@@ -213,7 +213,11 @@ def main() -> int:
             "<title>armstat-plot report</title>",
             '<p class="eyebrow">armstat-plot report</p>',
             "Summary overview",
+            "Distributions",
+            "Box plots show the median",
             "CPU overview",
+            "CPU heatmap",
+            "Heatmap shows",
             "Per-CPU statistics",
             "Statistics",
             "Provenance",
@@ -226,11 +230,11 @@ def main() -> int:
             "Temp (degC)",
             "max across 16 sensor(s)",
             "IPC (instructions/cycle)",
-            "Charts show the top 8 of 10 CPUs by max Busy%",
+            "The line chart shows the top 8 of 10 CPUs by max Busy%",
             "data:image/svg+xml;base64,",
         ):
             assert phrase in text, phrase
-        assert text.count("data:image/svg+xml;base64,") == 2
+        assert text.count("data:image/svg+xml;base64,") == 4
         assert "<script" not in text
         assert "<link" not in text
         assert "http://" not in text
@@ -295,6 +299,8 @@ def main() -> int:
         summary_text = summary_only.read_text(encoding="utf-8")
         assert 'id="summary"' in summary_text
         assert 'id="cpu"' not in summary_text
+        assert summary_text.count("data:image/svg+xml;base64,") == 2
+        assert "Distributions" in summary_text
 
         cpu_only = root / "cpu-only.html"
         result = run_report([
@@ -307,6 +313,8 @@ def main() -> int:
         assert ">CPU 0<" in cpu_text
         assert ">CPU 1<" not in cpu_text
         assert "Charts and table use the 1 selected CPU(s)" in cpu_text
+        assert cpu_text.count("data:image/svg+xml;base64,") == 2
+        assert "CPU heatmap" in cpu_text
 
         last_path = root / "last.html"
         result = run_report([

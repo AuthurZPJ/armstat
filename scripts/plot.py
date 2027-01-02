@@ -38,10 +38,12 @@ Common tasks:
   armstat -S -f json -o summary.json -i 1 -n 60
   armstat-plot summary summary.json
   armstat-plot summary summary.json --preset throttle
+  armstat-plot summary summary.json --preset temp --chart box
 
   armstat --with-cpu -f json -o cpus.json -i 1 -n 60
   armstat-plot cpu cpus.json
   armstat-plot cpu cpus.json --preset hotspot
+  armstat-plot cpu cpus.json --preset busy --chart heatmap
 
   armstat-plot report summary.json cpus.json -o report.html
   armstat-plot report summary.json -o report.html

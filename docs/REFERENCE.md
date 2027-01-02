@@ -911,9 +911,10 @@ CPU's column and at least one complete per-CPU count row; it is distinct from gl
 ## Plotting exports
 
 Plotting is an optional offline analysis layer: `armstat` collects/exports data,
-and `armstat-plot` turns one or more saved exports into time-series charts or a
-static HTML report. It does not sample live data and is not a dashboard, report
-platform, or field browser. It needs Python 3 and matplotlib, for example:
+and `armstat-plot` turns one or more saved exports into time-series,
+distribution, heatmap, or ranking charts, or a static HTML report. It does not
+sample live data and is not a dashboard, report platform, or field browser. It
+needs Python 3 and matplotlib, for example:
 
 ```bash
 python3 -m venv .venv
@@ -1020,6 +1021,57 @@ presets `idle`, `iowait`, `irq` were removed; use explicit fields (for example
 `--y irq`, `--y ctx_switches --y2 interrupts`). Capture hints for missing known
 fields still point to required `-S`/`-s`/`-p` options.
 
+### Chart types
+
+`--chart` selects the rendering. `line` (default) draws the stacked time-series
+panels described above. Non-line charts support a single input only, reject
+`--smooth` values other than 1, and append `__<chart>` to auto-generated file
+names; explicit `-o` paths are used unchanged. `--stats`, `--last`,
+`--sample-range`, `--start-time`/`--end-time`, `-c/--cpu`, `--top`,
+`--group-by`/`--aggregate`, `--raw-labels`, and `-f png|svg|pdf` continue to
+apply as described below.
+
+Summary charts:
+
+- `box` draws one box-and-whisker distribution per field in each resolved panel
+  (median, interquartile range, 1.5×IQR whiskers, outliers as dots). Panels use
+  the same field grouping and one-to-five / six-to-ten layout as line plots, so
+  fields sharing a unit (for example temperature or power slots) share one
+  panel. Titles append `— distribution` or `— distributions`.
+- `hist` overlays the fields of each panel as histograms with common bin edges,
+  using 8–60 bins based on the largest field sample count. Titles append
+  `— histogram` or `— histograms`. Overlapped histograms are clearest for one
+  field per panel; for many slots (for example all temperature sensors), `box`
+  is usually easier to read.
+
+CPU charts:
+
+- `heatmap` draws CPU (or group) rows against time for one field. The default
+  overview and `--preset hotspot` use Busy%, or the widest-coverage overview
+  field when Busy% is unavailable; explicit presets must resolve to one field,
+  and `--y`/`--y2` may name only one. Unlike line/bar/box charts, a heatmap does
+  not apply the automatic top-8 rule: all selected CPUs/groups are shown unless
+  `-c`/`--top`/`--group-by` narrows the selection. Captures wider than 720
+  samples are averaged into at most 720 time buckets per row; missing data is
+  drawn gray. A colorbar identifies the field and unit. Titles append `— heatmap`.
+- `bar` draws a horizontal ranking of selected CPUs/groups for one field: bar
+  length is the average, the whisker spans min–max across selected samples, and
+  rows are ordered by average descending. The active ranking value still
+  selects the top N (max by default for hotspot and default overview). The
+  automatic top-8 rule still applies, and the title records top selection and
+  `— ranking` (or `— average ranking` when top selection used max/last).
+  `--group-by` aggregates groups into one bar each. `heatmap` and `bar` choose
+  Busy% (or the primary overview field) when no preset/field is given, and
+  accept `--preset hotspot` as Busy%.
+- `box` draws per-CPU/group distributions for each resolved field panel; it
+  accepts multiple fields (for example `--preset hotspot` gives Busy% and Freq
+  panels), follows the automatic top-8 rule, supports `--group-by`, and titles
+  append `— distribution` or `— distributions`. Boxes are ordered by descending
+  average of the primary field.
+
+`--rank-by avg|max|last` selects the top-N ranking value as documented below;
+it does not change the bar/box display order.
+
 ### CPU selection and limits
 
 `-c/--cpu` accepts ascending IDs/ranges (`0-3`, `0..3`, or `0,1,4-7`). For one
@@ -1036,15 +1088,16 @@ automatic top-8 selection. `--group-by node|core` aggregates all CPUs in each gr
 `--aggregate avg|max|min` defaults to `avg` and requires `--group-by`. `--group-by`
 and `--top` are single-input.
 
-Without `-c`, `--top`, or `--group-by`, any CPU plot with more than 8 CPUs
-auto-selects the top 8: default overview and hotspot rank by max of the primary
-field (overview prefers Busy% when it covers the selected CPUs, otherwise the
-available overview field with the widest CPU coverage; ties follow overview
-field order);
+Without `-c`, `--top`, or `--group-by`, any line/bar/box CPU plot with more than
+8 CPUs auto-selects the top 8: default overview and hotspot rank by max of the
+primary field (overview prefers Busy% when it covers the selected CPUs,
+otherwise the available overview field with the widest CPU coverage; ties
+follow overview field order);
 other plots rank by avg (or `--rank-by`). The title records the rule. `-c`, `--top`,
-or `--group-by` overrides; explicit selections/groups may exceed 8. CPU plots warn
-when estimated line count exceeds 24 (entities × fields, or × inputs for
-comparisons); this is a warning, not a limit.
+or `--group-by` overrides; explicit selections/groups may exceed 8. Heatmaps are
+the exception: they show all selected CPUs/groups unless `--top` or `-c`
+narrows them. Line plots warn when estimated line count exceeds 24 (entities ×
+fields, or × inputs for comparisons); this is a warning, not a limit.
 
 ### Time windows
 
@@ -1061,8 +1114,13 @@ while streaming.
 
 Titles use human-readable labels; `--raw-labels` restores raw IDs (advanced). Axis
 labels include units (`Freq (MHz)`, `Busy%`, `Temp1 (degC)`). Single-series panels
-omit the legend; multi-series panels share one legend. CPU/group multi-panel legends
-list each entity once; panel ylabels identify fields. Each field family has its own
+omit the legend. Summary line charts with 1–5 panels place a compact legend beside
+each multi-series panel (outside its right edge; one column up to six labels, two
+columns above), widening the figure so the plot area keeps its size; single-series
+panels in the same figure leave that gutter empty. A 6–10 panel grid, a panel with
+more than 16 series, and CPU/group multi-panel charts keep one shared legend.
+CPU/group shared legends list each entity once; panel ylabels identify fields.
+Each field family has its own
 y-axis label; panels share x; there are no left/right axis hints or in-plot notes.
 Summary panels keep the ten dark hues first and lighter hues for fields 11–20, so all
 16 temperature slots get distinct colors. Warnings go to stderr.
@@ -1135,7 +1193,7 @@ armstat-plot report evidence/ -o report.html
 
 The report is one HTML file with inline CSS and embedded SVG charts; it starts no
 server, loads no external scripts/stylesheets, and accesses no network. It reuses
-summary/CPU loaders and overview renderers and does not collect live data.
+summary/CPU loaders and chart renderers and does not collect live data.
 
 **Inputs and options.** `INPUT...` may be one summary export, one CPU export, a
 combined export, or one evidence bundle directory. One summary plus one CPU export
@@ -1174,13 +1232,17 @@ and a `Temp (degC)` card when temperature slots are numeric, summarizing the max
 across sensors), the Summary Overview chart (uncore UIDs share Freq, power slots
 share Power, temperature slots share Temp), and a statistics table with sample
 count, min, avg, max, p95, peak time, and peak value for every overview field
-including each uncore UID, power field, and temperature slot. The CPU section
-contains metric cards, the CPU Overview chart, and a per-CPU table with
+including each uncore UID, power field, and temperature slot. It also embeds
+Summary distribution box plots for the same overview panels. The CPU section
+contains metric cards, the CPU Overview chart, a CPU heatmap of the primary
+overview field (Busy% when available), and a per-CPU table with
 CPU/package/core/node identity and avg/max for available `busy_percent`, `freq`,
 and `ipc` plus Busy% peak time. Without `-c` and with more than 8 CPUs, the CPU
-chart shows the top 8 by max of the primary overview field; the table lists all
-selected CPUs with data for that field, sorted by max primary value. `-c` applies to
-charts and table; chart fields are limited to fields with data on the chart CPUs.
+line chart shows the top 8 by max of the primary overview field, while the
+heatmap and table use all selected CPUs with data for that field; the table is
+sorted by max primary value. `-c` applies to charts and table; chart fields are
+limited to fields with data on the chart CPUs. The heatmap averages time buckets
+for display when the selected capture is wide.
 Warnings list skipped overview fields, skipped CPUs, chart-field skips, skipped
 sections, incomplete/interrupted bundle captures, and `--recover-tail` use.
 Provenance lists sources (including bundle manifest/probe/version sidecars), applied

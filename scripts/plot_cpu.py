@@ -18,6 +18,7 @@ import argparse
 import math
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -38,6 +39,7 @@ from armstat_loader import (  # noqa: E402
     resolve_field_name,
 )
 from plot_cli import (  # noqa: E402
+    add_chart_argument,
     add_help_alias,
     add_label_and_recovery_arguments,
     add_metric_output_arguments,
@@ -66,7 +68,11 @@ from plot_core import (  # noqa: E402
 )
 from plot_render import (  # noqa: E402
     comparison_line_style,
+    configure_time_axis,
+    finish_standalone_plot,
     finish_panel_plot,
+    load_plotting_modules,
+    new_distribution_axes,
     new_panel_axes,
     plot_series_line,
     save_figure,
@@ -714,7 +720,8 @@ def build_output_path(input_path: Path,
                       output_dir: Optional[Path],
                       extension: str,
                       *,
-                      fields: Optional[Sequence[str]] = None) -> Path:
+                      fields: Optional[Sequence[str]] = None,
+                      chart: str = "line") -> Path:
     if group_by is not None:
         cpu_label = f"{group_by}_{len(cpu_ids)}groups"
     else:
@@ -726,7 +733,11 @@ def build_output_path(input_path: Path,
         if fields is not None
         else cpu_metric_label(left_field, right_field, preset)
     )
-    filename = f"{input_path.stem}__{cpu_label}__{metric_label}.{extension}"
+    chart_suffix = f"__{chart}" if chart and chart != "line" else ""
+    filename = (
+        f"{input_path.stem}__{cpu_label}__{metric_label}{chart_suffix}."
+        f"{extension}"
+    )
     if output_dir is not None:
         return output_dir / filename
     return input_path.with_name(filename)
@@ -1032,6 +1043,355 @@ def plot_group_series(series: CpuSeriesData,
     )
 
 
+HEATMAP_MAX_COLUMNS = 720
+
+
+def _chart_entity_order(series: CpuSeriesData,
+                        cpu_ids: Sequence[int],
+                        groups: Dict[object, List[int]],
+                        group_label: Optional[str]) -> List[object]:
+    if group_label is not None:
+        return list(sort_entity_keys(groups.keys()))
+    return sorted(cpu_ids)
+
+
+def _chart_entity_values(series: CpuSeriesData,
+                         entity: object,
+                         field: str,
+                         groups: Dict[object, List[int]],
+                         group_label: Optional[str],
+                         aggregate_mode: str) -> List[float]:
+    if group_label is None:
+        return extract_series(series.samples, int(entity), field)
+    return aggregate_group_series(
+        series.samples, groups[entity], field, aggregate_mode
+    )
+
+
+def _chart_entity_label(entity: object,
+                        group_label: Optional[str],
+                        raw_labels: bool) -> str:
+    if group_label is None:
+        return f"cpu{entity}" if raw_labels else f"CPU {entity}"
+    return format_group_name(group_label, entity, raw_labels=raw_labels)
+
+
+def _average_chart_entities(series: CpuSeriesData,
+                            entities: Sequence[object],
+                            groups: Dict[object, List[int]],
+                            group_label: Optional[str],
+                            field: str,
+                            aggregate_mode: str) -> List[object]:
+    """Order entities by descending average of *field* for stable visuals."""
+    decorated = []
+    for index, entity in enumerate(entities):
+        values = _finite_values(_chart_entity_values(
+            series, entity, field, groups, group_label,
+            aggregate_mode,
+        ))
+        average = (
+            sum(values) / len(values) if values else float("-inf")
+        )
+        decorated.append((entity, index, average))
+    decorated.sort(key=lambda item: (-item[2], item[1]))
+    return [entity for entity, _index, _average in decorated]
+
+
+def _chart_colors(plt, count: int) -> List[object]:
+    name = "tab10" if count <= 10 else "tab20"
+    color_map = plt.get_cmap(name)
+    size = 10 if count <= 10 else 20
+    return [color_map(index % size) for index in range(count)]
+
+
+def _heatmap_numeric_x(x_values: Sequence[object], mdates) -> List[float]:
+    if x_values and all(
+        isinstance(value, datetime) for value in x_values
+    ):
+        return [float(value) for value in mdates.date2num(list(x_values))]
+    numeric: List[float] = []
+    for value in x_values:
+        try:
+            numeric.append(float(value))
+        except (TypeError, ValueError) as exc:
+            raise SystemExit(
+                f"Cannot place heatmap time values of type "
+                f"{type(value).__name__} on an axis."
+            ) from exc
+    return numeric
+
+
+def _heatmap_matrix(x_values: Sequence[object],
+                    rows: Sequence[Sequence[float]],
+                    mdates,
+                    max_columns: int = HEATMAP_MAX_COLUMNS):
+    """Downsample wide captures by averaging each time bucket per row."""
+    import numpy as np
+
+    numeric_x = _heatmap_numeric_x(x_values, mdates)
+    total = len(numeric_x)
+    if total == 0:
+        raise SystemExit("No samples are available for the heatmap.")
+    if total <= max_columns:
+        width = 1
+        columns = total
+    else:
+        width = (total + max_columns - 1) // max_columns
+        columns = (total + width - 1) // width
+    matrix = np.full((len(rows), columns), np.nan, dtype=float)
+    for column in range(columns):
+        start = column * width
+        end = min(start + width, total)
+        for row_index, values in enumerate(rows):
+            bucket = [
+                value for value in values[start:end]
+                if math.isfinite(value)
+            ]
+            if bucket:
+                matrix[row_index, column] = sum(bucket) / len(bucket)
+    if total == 1:
+        left, right = numeric_x[0] - 0.5, numeric_x[0] + 0.5
+    else:
+        step = (numeric_x[-1] - numeric_x[0]) / (total - 1)
+        if step == 0:
+            step = 1.0
+        left = numeric_x[0] - step / 2
+        right = numeric_x[-1] + step / 2
+    return matrix, left, right
+
+
+def plot_cpu_heatmap(series: CpuSeriesData,
+                     cpu_ids: Sequence[int],
+                     groups: Dict[object, List[int]],
+                     group_label: Optional[str],
+                     field: str,
+                     output_path: Path,
+                     title: Optional[str],
+                     *,
+                     aggregate_mode: str = "avg",
+                     raw_labels: bool = False) -> None:
+    """Draw CPU (or group) x time heatmap for one numeric field."""
+    plt, mdates = load_plotting_modules()
+    import numpy as np
+
+    entities = _chart_entity_order(series, cpu_ids, groups, group_label)
+    if not entities:
+        raise SystemExit("No CPUs or groups are available for the heatmap.")
+    rows = [
+        _chart_entity_values(
+            series, entity, field, groups, group_label, aggregate_mode
+        )
+        for entity in entities
+    ]
+    matrix, left, right = _heatmap_matrix(series.x_values, rows, mdates)
+    masked = np.ma.masked_invalid(matrix)
+    row_count = len(entities)
+    height = max(4.5, min(18.0, 0.34 * row_count + 2.6))
+    fig, axis = plt.subplots(figsize=(14, height))
+    color_map = plt.get_cmap("viridis").with_extremes(bad="#e5e7eb")
+    image = axis.imshow(
+        masked,
+        aspect="auto",
+        interpolation="nearest",
+        cmap=color_map,
+        origin="upper",
+        extent=(left, right, row_count - 0.5, -0.5),
+    )
+    colorbar = fig.colorbar(image, ax=axis, pad=0.015)
+    colorbar.set_label(field_axis_label([field], raw_labels=raw_labels))
+    labels = [
+        _chart_entity_label(entity, group_label, raw_labels)
+        for entity in entities
+    ]
+    if row_count > 32:
+        step = max(1, row_count // 20)
+        ticks = list(range(0, row_count, step))
+        if ticks[-1] != row_count - 1:
+            ticks.append(row_count - 1)
+        axis.set_yticks(ticks)
+        axis.set_yticklabels(
+            [labels[index] for index in ticks], fontsize="small"
+        )
+    else:
+        axis.set_yticks(range(row_count))
+        axis.set_yticklabels(labels)
+    axis.set_ylabel(
+        "CPU" if group_label is None else group_label.capitalize()
+    )
+    configure_time_axis(axis, series.x_values, mdates)
+    axis.set_xlabel(series.x_label)
+    finish_standalone_plot(
+        fig, plt,
+        title or f"CPU {field_display_label(field)} heatmap",
+        output_path, save_figure,
+    )
+
+
+def plot_cpu_bar(series: CpuSeriesData,
+                 cpu_ids: Sequence[int],
+                 groups: Dict[object, List[int]],
+                 group_label: Optional[str],
+                 field: str,
+                 output_path: Path,
+                 title: Optional[str],
+                 *,
+                 aggregate_mode: str = "avg",
+                 raw_labels: bool = False) -> None:
+    """Draw a horizontal ranking bar chart (average with min-max whisker)."""
+    plt, _mdates = load_plotting_modules()
+    entities = _chart_entity_order(series, cpu_ids, groups, group_label)
+    entities = _average_chart_entities(
+        series, entities, groups, group_label, field, aggregate_mode
+    )
+    labels: List[str] = []
+    averages: List[float] = []
+    minimums: List[float] = []
+    maximums: List[float] = []
+    for entity in entities:
+        values = _finite_values(_chart_entity_values(
+            series, entity, field, groups, group_label, aggregate_mode
+        ))
+        if not values:
+            continue
+        labels.append(_chart_entity_label(entity, group_label, raw_labels))
+        averages.append(sum(values) / len(values))
+        minimums.append(min(values))
+        maximums.append(max(values))
+    if not averages:
+        raise SystemExit(
+            f"Field '{field}' has no numeric values for the bar chart."
+        )
+    count = len(averages)
+    fig, axis = plt.subplots(
+        figsize=(12, max(4.0, min(22.0, 0.42 * count + 2.0)))
+    )
+    positions = list(range(count))
+    lower = [avg - low for avg, low in zip(averages, minimums)]
+    upper = [high - avg for avg, high in zip(averages, maximums)]
+    axis.barh(
+        positions,
+        averages,
+        height=0.62,
+        color=_chart_colors(plt, count),
+        alpha=0.82,
+        edgecolor="#374151",
+        xerr=[lower, upper],
+        error_kw={"ecolor": "#4b5563", "capsize": 3, "elinewidth": 1},
+    )
+    axis.set_yticks(positions)
+    axis.set_yticklabels(
+        labels, fontsize="small" if count > 24 else "medium"
+    )
+    axis.invert_yaxis()
+    axis.set_xlabel(field_axis_label([field], raw_labels=raw_labels))
+    axis.grid(True, axis="x", linestyle="--", alpha=0.35)
+    axis.set_axisbelow(True)
+    low, high = min(minimums), max(maximums)
+    span = high - low
+    left = 0.0 if low >= 0 else low - (span * 0.05 if span > 0 else 1.0)
+    right = high + (span * 0.18 if span > 0 else 1.0)
+    axis.set_xlim(left, right)
+    offset = span * 0.015 if span > 0 else 0.02
+    for position, average in zip(positions, averages):
+        axis.text(
+            average - offset, position, format_stat_number(average),
+            va="center", ha="right",
+            fontsize="x-small" if count > 16 else "small",
+            color="#111827",
+        )
+    finish_standalone_plot(
+        fig, plt,
+        title or f"CPU {field_display_label(field)} ranking",
+        output_path, save_figure,
+    )
+
+
+def plot_cpu_box(series: CpuSeriesData,
+                 cpu_ids: Sequence[int],
+                 groups: Dict[object, List[int]],
+                 group_label: Optional[str],
+                 fields: Sequence[str],
+                 output_path: Path,
+                 title: Optional[str],
+                 *,
+                 primary_field: Optional[str] = None,
+                 aggregate_mode: str = "avg",
+                 raw_labels: bool = False) -> None:
+    """Draw box-and-whisker distributions per CPU/group for each field."""
+    fields = [field for field in fields if field]
+    if not fields:
+        raise ValueError("At least one field is required.")
+    plt, fig, axes = new_distribution_axes(len(fields))
+    entities = _chart_entity_order(series, cpu_ids, groups, group_label)
+    entities = _average_chart_entities(
+        series, entities, groups, group_label,
+        primary_field or fields[0], aggregate_mode,
+    )
+    colors = _chart_colors(plt, len(entities))
+    color_by_entity = {
+        entity: colors[index % len(colors)]
+        for index, entity in enumerate(entities)
+    }
+    for axis, field in zip(axes, fields):
+        kept_entities: List[object] = []
+        labels: List[str] = []
+        datasets: List[List[float]] = []
+        for entity in entities:
+            values = _finite_values(_chart_entity_values(
+                series, entity, field, groups, group_label, aggregate_mode
+            ))
+            if not values:
+                continue
+            kept_entities.append(entity)
+            labels.append(_chart_entity_label(
+                entity, group_label, raw_labels
+            ))
+            datasets.append(values)
+        if not datasets:
+            axis.text(
+                0.5, 0.5, "No numeric data",
+                ha="center", va="center", transform=axis.transAxes,
+                color="#6b7280",
+            )
+            axis.set_ylabel(field_axis_label([field], raw_labels=raw_labels))
+            continue
+        positions = list(range(1, len(datasets) + 1))
+        box = axis.boxplot(
+            datasets,
+            positions=positions,
+            widths=0.55,
+            patch_artist=True,
+            showfliers=True,
+            flierprops={
+                "marker": ".",
+                "markersize": 2.5,
+                "alpha": 0.45,
+                "linestyle": "none",
+            },
+            medianprops={"color": "#111827", "linewidth": 1.4},
+            whiskerprops={"color": "#4b5563"},
+            capprops={"color": "#4b5563"},
+            boxprops={"edgecolor": "#374151"},
+        )
+        for entity, patch in zip(kept_entities, box["boxes"]):
+            patch.set_facecolor(color_by_entity[entity])
+            patch.set_alpha(0.65)
+        axis.set_xticks(positions)
+        axis.set_xticklabels(
+            labels,
+            rotation=30 if len(labels) > 1 else 0,
+            ha="right" if len(labels) > 1 else "center",
+            fontsize="small" if len(labels) > 12 else "medium",
+        )
+        axis.set_ylabel(field_axis_label([field], raw_labels=raw_labels))
+        axis.grid(True, axis="y", linestyle="--", alpha=0.35)
+        axis.set_axisbelow(True)
+    finish_standalone_plot(
+        fig, plt,
+        title or "CPU distributions", output_path, save_figure,
+    )
+
+
 CPU_HELP_EPILOG = """\
 Common tasks:
   armstat --with-cpu -f json -o cpus.json -i 1 -n 60
@@ -1040,6 +1400,9 @@ Common tasks:
   armstat-plot cpu cpus.json --preset freq -c 0-3
   armstat-plot cpu cpus.json --preset ipc -c 0-3
   armstat-plot cpu cpus.json --preset hotspot
+  armstat-plot cpu cpus.json --preset busy --chart heatmap
+  armstat-plot cpu cpus.json --preset busy --chart bar --top 8
+  armstat-plot cpu cpus.json --preset freq --chart box -c 0-3
   armstat-plot cpu cpus.json --y1 freq --y2 busy_percent --y3 ipc
   armstat-plot cpu cpus.json --last 5
   armstat-plot cpu cpus.json --list-fields
@@ -1078,6 +1441,16 @@ Selection and limits:
   --group-by and --top are single-input only.
 
 Extensions (optional):
+  --chart line|heatmap|bar|box
+                           line (default) draws time-series panels; heatmap
+                           draws CPU/group x time rows for the selected field
+                           (no automatic top-8, so all CPUs are visible); bar
+                           ranks CPUs/groups by average with min-max whiskers;
+                           box draws per-CPU/group distributions for the
+                           selected field panels. Non-line charts are
+                           single-input and do not use --smooth. heatmap/bar
+                           use one field (default Busy%); box supports
+                           multiple fields.
   --rank-by avg|max|last   Ranking value for --top (default avg; max for
                            hotspot and default overview). --rank-by normally
                            requires --top, or tunes an automatic top-8
@@ -1114,13 +1487,14 @@ Time window:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Plot one armstat per-CPU export as time-series charts. JSON, "
-            "NDJSON, and current CSV exports carry timestamps. With no "
-            "--preset/--y, the available Freq, Busy%, and IPC overview is "
-            "plotted. Without -c/--cpu, --top, or --group-by, more than 8 "
-            "CPUs select the top 8 (max of the primary field for the default "
-            "overview/hotspot, avg for other plots); the title records the "
-            "rule."
+            "Plot one armstat per-CPU export as time-series charts, a "
+            "heatmap, a ranking bar chart, or box plots. JSON, NDJSON, and "
+            "current CSV exports carry timestamps. With no --preset/--y, the "
+            "available Freq, Busy%, and IPC overview is plotted. Without "
+            "-c/--cpu, --top, or --group-by, more than 8 CPUs select the top "
+            "8 for line/bar/box charts (max of the primary field for the "
+            "default overview/hotspot, avg for other plots); heatmaps show "
+            "all selected CPUs unless --top is given."
         ),
         epilog=CPU_HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1137,6 +1511,11 @@ def parse_args() -> argparse.Namespace:
         parser, PRESET_NAMES,
         "freq, busy, ipc, or hotspot",
         value_type=parse_cpu_preset,
+    )
+    add_chart_argument(
+        parser, ("line", "heatmap", "bar", "box"),
+        "line (time-series panels, default), heatmap (CPU/group x time), "
+        "bar (ranking bar chart), or box (per-CPU/group distributions)",
     )
     parser.add_argument(
         "-c", "--cpu", dest="cpu_filter", metavar="CPU",
@@ -1187,6 +1566,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def _validate_mode_options(args, multiple_inputs):
+    chart = getattr(args, "chart", "line")
+    if multiple_inputs and chart != "line":
+        raise SystemExit(
+            f"--chart {chart} only supports a single input; comparison "
+            "plots are line-only. Plot each capture separately."
+        )
     if multiple_inputs and (args.list_fields or args.list_cpus):
         raise SystemExit(
             "--list-fields and --list-cpus only support a single input. "
@@ -1463,6 +1848,7 @@ def _filter_and_rank_cpus(args, series, cpu_ids, left_field):
         args.top is None
         and not args.cpu_filter
         and len(cpu_ids) > DEFAULT_CPU_PLOT_LIMIT
+        and getattr(args, "chart", "line") != "heatmap"
     ):
         raise SystemExit(
             f"The export contains {len(cpu_ids)} CPUs. Narrow the plot with "
@@ -1691,11 +2077,10 @@ def print_cpu_comparison_stats(series_list, labels, selected_cpu_ids,
 
 
 def _render_single(args, series, cpu_ids, groups, group_label, fields,
-                   output_path, default_title, input_label):
+                   output_path, default_title, input_label,
+                   primary_field=None):
     raw_labels = getattr(args, "raw_labels", False)
-    left_field = fields[0]
-    right_field = fields[1] if len(fields) > 1 else None
-    extra_fields = fields[2:]
+    chart = getattr(args, "chart", "line")
     title = args.title or default_title
     if args.title is None and group_label is not None:
         suffix = f" by {group_label}"
@@ -1703,6 +2088,51 @@ def _render_single(args, series, cpu_ids, groups, group_label, fields,
             title = f"{title}{suffix}"
         elif not title:
             title = f"CPU by {group_label}"
+    if args.title is None and chart != "line":
+        primary = primary_field or fields[0]
+        primary_label = (
+            primary if raw_labels else field_display_label(primary)
+        )
+        field_note = (
+            "" if primary_label in title else f" {primary_label}"
+        )
+        if chart == "heatmap":
+            title = f"{title} —{field_note} heatmap"
+        elif chart == "bar":
+            if (getattr(args, "rank_by", None) or "avg") == "avg":
+                title = f"{title} —{field_note} ranking"
+            else:
+                rank_label = (
+                    f"{primary_label} average ranking" if field_note
+                    else "average ranking"
+                )
+                title = f"{title} — {rank_label}"
+        elif len(fields) == 1:
+            title = f"{title} —{field_note} distribution"
+        else:
+            title = f"{title} — distributions"
+    if chart == "heatmap":
+        plot_cpu_heatmap(
+            series, cpu_ids, groups, group_label, fields[0], output_path,
+            title, aggregate_mode=args.aggregate, raw_labels=raw_labels,
+        )
+        return
+    if chart == "bar":
+        plot_cpu_bar(
+            series, cpu_ids, groups, group_label, fields[0], output_path,
+            title, aggregate_mode=args.aggregate, raw_labels=raw_labels,
+        )
+        return
+    if chart == "box":
+        plot_cpu_box(
+            series, cpu_ids, groups, group_label, fields, output_path,
+            title, primary_field=primary_field,
+            aggregate_mode=args.aggregate, raw_labels=raw_labels,
+        )
+        return
+    left_field = fields[0]
+    right_field = fields[1] if len(fields) > 1 else None
+    extra_fields = fields[2:]
     if group_label is None:
         plot_cpu_series(
             series, cpu_ids, left_field, right_field, output_path,
@@ -1732,6 +2162,7 @@ def _single_output_path(args, input_path, cpu_ids, groups, group_label,
             sort_entity_keys(groups.keys()) if group_label is not None else cpu_ids,
             left_field, right_field, preset_label, args.top, args.group_by,
             output_dir, args.format, fields=fields,
+            chart=getattr(args, "chart", "line"),
         ),
     )
 
@@ -1743,8 +2174,39 @@ def _run_single_mode(args, input_paths, labels, series):
     base_cpu_ids = list(cpu_ids)
     requested = requested_y_fields(args)
     overview = not args.preset and not requested
+    chart = getattr(args, "chart", "line")
 
-    if overview:
+    if chart in ("heatmap", "bar"):
+        if requested and len(requested) > 1:
+            raise SystemExit(
+                f"--chart {chart} plots one field; provide only --y/--y1."
+            )
+        if overview:
+            overview_fields, _skipped = build_cpu_overview(series, cpu_ids)
+            primary_field = choose_cpu_overview_primary(
+                series, cpu_ids, overview_fields
+            )
+            fields = [primary_field]
+            args.overview = True
+            if args.rank_by is None:
+                args.rank_by = "max"
+            default_title = "CPU Overview"
+        else:
+            fields, default_title = _resolve_single_fields(args, series)
+            if len(fields) != 1:
+                if args.preset == "hotspot":
+                    fields = [fields[0]]
+                else:
+                    raise SystemExit(
+                        f"--chart {chart} plots one field; pass a single "
+                        "--y/--y1 or a one-field preset (freq, busy, or ipc)."
+                    )
+            primary_field = fields[0]
+            if args.rank_by is None:
+                args.rank_by = (
+                    "max" if args.preset == "hotspot" else "avg"
+                )
+    elif overview:
         fields, skipped = build_cpu_overview(series, cpu_ids)
         if skipped:
             print(
@@ -1771,6 +2233,7 @@ def _run_single_mode(args, input_paths, labels, series):
         and not args.cpu_filter
         and args.group_by is None
         and len(base_cpu_ids) > DEFAULT_CPU_PLOT_LIMIT
+        and chart != "heatmap"
     ):
         args.top = DEFAULT_CPU_PLOT_LIMIT
 
@@ -1884,13 +2347,14 @@ def _run_single_mode(args, input_paths, labels, series):
         raise SystemExit(
             "--rank-by is only meaningful together with --top."
         )
-    _warn_if_many_lines(
-        args,
-        len(groups) if group_label is not None else len(cpu_ids),
-        "groups" if group_label is not None else "CPUs",
-        input_count=1,
-        fields=len(fields),
-    )
+    if chart == "line":
+        _warn_if_many_lines(
+            args,
+            len(groups) if group_label is not None else len(cpu_ids),
+            "groups" if group_label is not None else "CPUs",
+            input_count=1,
+            fields=len(fields),
+        )
     require_cpu_field_data(series, selected_cpu_ids, fields)
     _warn_single_fields(
         series, fields, primary_field, cpu_ids, groups, group_label,
@@ -1902,6 +2366,7 @@ def _run_single_mode(args, input_paths, labels, series):
     _render_single(
         args, series, cpu_ids, groups, group_label, fields,
         output_path, default_title, input_label,
+        primary_field=primary_field,
     )
     if args.stats:
         print_cpu_stats(
