@@ -1,8 +1,13 @@
-# armstat v1.0.0
+# armstat @TAG@
 
 `armstat` is a turbostat-style performance monitor and exporter for ARM64 Linux
-servers. v1.0.0 includes the `armstat` CLI, the `armstat-plot` offline
-plotting/HTML report tool, `armstat-mcp`, schemas, and documentation.
+servers. This release is version @VERSION@ and includes the `armstat` CLI, the
+`armstat-plot` offline plotting/HTML report tool, `armstat-mcp`, schemas, and
+documentation.
+
+## Changes
+
+@CHANGES@
 
 ## Highlights
 
@@ -17,20 +22,20 @@ plotting/HTML report tool, `armstat-mcp`, schemas, and documentation.
 
 ## Assets
 
-- `armstat-1.0.0-1.oe2403.aarch64.rpm` — RPM for **openEuler 24.03 LTS
-  (aarch64)**. Installs `armstat`, `armstat-plot`, `armstat-mcp`, Python
-  modules, schemas, man page, and documentation. Declares `python3` and
-  `python3-matplotlib` as dependencies.
-- `armstat-1.0.0-linux-aarch64.tar.gz` — relocatable install bundle for
-  compatible ARM64 Linux systems. Extracting it gives a `usr/` tree; Python 3
-  and matplotlib must be installed separately for `armstat-plot`.
+- `@RPM_NAME@` — RPM for **openEuler 24.03 LTS (aarch64)**. Installs
+  `armstat`, `armstat-plot`, `armstat-mcp`, Python modules, schemas, man page,
+  and documentation. Declares `python3` and `python3-matplotlib` as
+  dependencies.
+- `@TARBALL_NAME@` — relocatable install bundle for compatible ARM64 Linux
+  systems. Extracting it gives a `usr/` tree; Python 3 and matplotlib must be
+  installed separately for `armstat-plot`.
 - `SHA256SUMS` — checksums for the two assets above.
 
 ## Install on openEuler 24.03 LTS (RPM)
 
 ```sh
-sudo yum install ./armstat-1.0.0-1.oe2403.aarch64.rpm
-# or: sudo dnf install ./armstat-1.0.0-1.oe2403.aarch64.rpm
+sudo yum install ./@RPM_NAME@
+# or: sudo dnf install ./@RPM_NAME@
 armstat --version
 armstat-plot --help
 ```
@@ -60,8 +65,8 @@ policy.
 ## Install from the tarball
 
 ```sh
-tar xzf armstat-1.0.0-linux-aarch64.tar.gz -C /opt
-export PATH="/opt/armstat-1.0.0-linux-aarch64/usr/bin:$PATH"
+tar xzf @TARBALL_NAME@ -C /opt
+export PATH="/opt/armstat-@VERSION@-linux-aarch64/usr/bin:$PATH"
 # plotting dependencies (example for openEuler / RHEL-family systems):
 sudo dnf install -y python3-matplotlib
 armstat --version
@@ -71,8 +76,8 @@ armstat-plot --help
 Or extract and run directly without root:
 
 ```sh
-tar xzf armstat-1.0.0-linux-aarch64.tar.gz
-cd armstat-1.0.0-linux-aarch64
+tar xzf @TARBALL_NAME@
+cd armstat-@VERSION@-linux-aarch64
 export PATH="$PWD/usr/bin:$PATH"
 armstat -S -f json -o summary.json -i 1 -n 60
 armstat-plot summary summary.json --preset busy

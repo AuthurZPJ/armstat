@@ -46,7 +46,7 @@ Start from the owning file and its metadata table. Full ownership is in
 | Diagnostics/bundles | `diagnostics.c`, `evidence.c`, `armstat.c` | `test_cli_smoke.sh`, target tests, MCP self-test |
 | Export/loader/schema | `src/output/formatter_*`, `armstat_loader.py`, `plot_core.py`, `generate_schemas.py` | `test_plot_loaders.py`, `test_csv_streaming.py`, `make schema-check` |
 | Plot behavior | `plot_core.py`, `plot_validation.py`, `plot_cli.py`, `plot_render.py`, `plot_sum.py`, `plot_cpu.py`, `plot_report.py`, `plot.py` | `test_plot_loaders.py`, `test_plot_render.py`, `test_plot_charts.py`, `test_plot_report.py`, `test_plot_cli.py` |
-| Release packaging | `packaging/armstat.spec`, `packaging/build-release.sh`, `packaging/build-yum-repo.sh`, `packaging/verify-installed.sh`, `.github/workflows/release.yml` | release workflow installed-package smoke tests and GitHub Pages yum repo, `packaging/README.md` |
+| Release packaging | `packaging/armstat.spec`, `packaging/build-release.sh`, `packaging/build-yum-repo.sh`, `packaging/verify-installed.sh`, `packaging/render_release_notes.py`, `packaging/RELEASE_NOTES.md.in`, `.github/workflows/release.yml` | `test_release_notes.py`, release workflow installed-package smoke tests and GitHub Pages yum repo, `packaging/README.md` |
 
 ## Code and Documentation
 

@@ -256,6 +256,7 @@ test: $(TARGET) $(TEST_BINS)
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_charts.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_report.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_plot_cli.py
+	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_release_notes.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_csv_streaming.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/tests/test_target_resources.py
 	PYTHONDONTWRITEBYTECODE=1 python3 $(SRC_DIR)/scripts/armstat_mcp.py \

@@ -33,6 +33,16 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate release tag and render notes
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 packaging/render_release_notes.py \
+            --tag "$TAG" --output "$RUNNER_TEMP/RELEASE_NOTES.md"
+          test -s "$RUNNER_TEMP/RELEASE_NOTES.md"
 
       - name: Build and verify packages in openEuler 24.03 LTS
         run: |
@@ -119,12 +129,12 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "armstat $TAG" \
-              --notes-file packaging/RELEASE_NOTES.md
+              --notes-file "$RUNNER_TEMP/RELEASE_NOTES.md"
             gh release upload "$TAG" dist/armstat-*.rpm \
               dist/armstat-*.tar.gz dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" dist/armstat-*.rpm \
               dist/armstat-*.tar.gz dist/SHA256SUMS --verify-tag \
               --title "armstat $TAG" \
-              --notes-file packaging/RELEASE_NOTES.md
+              --notes-file "$RUNNER_TEMP/RELEASE_NOTES.md"
           fi

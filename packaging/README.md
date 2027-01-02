@@ -32,10 +32,17 @@ against `VERSION` and `packaging/armstat.spec`. `build-yum-repo.sh` copies the
 RPM into `pages/repo/`, generates `repodata`, and writes `pages/armstat.repo`
 and `pages/index.html`.
 
+`render_release_notes.py --tag vX.Y.Z --output FILE` validates that the tag is
+exactly `v$(cat VERSION)` and that `packaging/armstat.spec` has the same
+`Version`, then renders `packaging/RELEASE_NOTES.md.in` with the exact asset
+names and the commit list since the previous tag. No hand-edited
+`RELEASE_NOTES.md` is needed for a version bump.
+
 ## CI and GitHub Release
 
 `.github/workflows/release.yml` runs on `v*` tag pushes and on manual
-`workflow_dispatch`. It:
+`workflow_dispatch`. Before building it validates the tag against `VERSION` and
+the RPM spec, then renders the release notes. It:
 
 1. Builds the RPM, tarball, and Pages yum repository inside a pinned
    `openeuler/openeuler:24.03-lts` container on an ARM64 runner, with
